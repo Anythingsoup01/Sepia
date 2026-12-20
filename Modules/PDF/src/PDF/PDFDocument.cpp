@@ -48,6 +48,47 @@ bool PDFDocument::HasPDFHeader(const std::filesystem::path &path) {
   return head.find(HeaderMagic) != std::string_view::npos;
 }
 
+// Checks a document Poppler loaded; null if it can't be shown.
+static std::unique_ptr<poppler::document>
+CheckLoaded(std::unique_ptr<poppler::document> doc,
+            DocumentCore::OpenError &error) {
+  // Poppler gives no reason when loading fails. The data has a PDF header,
+  // so the likeliest cause is a damaged file.
+  if (!doc) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+  if (doc->is_locked()) {
+    error = DocumentCore::OpenError::PasswordRequired;
+    return nullptr;
+  }
+  if (doc->pages() <= 0) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+  error = DocumentCore::OpenError::None;
+  return doc;
+}
+
+std::unique_ptr<PDFDocument>
+PDFDocument::OpenMemory(std::shared_ptr<const std::string> data,
+                        const std::filesystem::path &path,
+                        DocumentCore::OpenError &error) {
+  std::string_view head(*data);
+  if (head.substr(0, HeaderSearchBytes).find(HeaderMagic) ==
+      std::string_view::npos) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+  // Poppler doesn't copy raw data, so the document keeps data alive.
+  std::unique_ptr<poppler::document> doc(poppler::document::load_from_raw_data(
+      data->data(), static_cast<int>(data->size())));
+  doc = CheckLoaded(std::move(doc), error);
+  if (!doc)
+    return nullptr;
+  return std::make_unique<PDFDocument>(doc.release(), path, std::move(data));
+}
+
 std::unique_ptr<PDFDocument>
 PDFDocument::Open(const std::filesystem::path &path,
                   DocumentCore::OpenError &error) {
@@ -61,29 +102,18 @@ PDFDocument::Open(const std::filesystem::path &path,
     return nullptr;
   }
 
-  // Poppler gives no reason when loading fails. The file exists and has a PDF
-  // header, so the likeliest cause is a damaged file.
   std::unique_ptr<poppler::document> doc(
       poppler::document::load_from_file(path.string()));
-  if (!doc) {
-    error = DocumentCore::OpenError::InvalidFormat;
+  doc = CheckLoaded(std::move(doc), error);
+  if (!doc)
     return nullptr;
-  }
-  if (doc->is_locked()) {
-    error = DocumentCore::OpenError::PasswordRequired;
-    return nullptr;
-  }
-  if (doc->pages() <= 0) {
-    error = DocumentCore::OpenError::InvalidFormat;
-    return nullptr;
-  }
-
-  error = DocumentCore::OpenError::None;
   return std::make_unique<PDFDocument>(doc.release(), path);
 }
 
-PDFDocument::PDFDocument(poppler::document *doc, std::filesystem::path path)
-    : m_Document(doc), m_Path(std::move(path)) {
+PDFDocument::PDFDocument(poppler::document *doc, std::filesystem::path path,
+                         std::shared_ptr<const void> keepAlive)
+    : m_KeepAlive(std::move(keepAlive)), m_Document(doc),
+      m_Path(std::move(path)) {
   int count = m_Document->pages();
   m_PageSizes.resize(count > 0 ? count : 0);
 

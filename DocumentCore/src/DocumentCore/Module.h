@@ -52,7 +52,8 @@ public:
 // against an older header is refused instead of crashing.
 // 2: IDocument::GetPageText
 // 3: annotations, IEditableDocument and edit modules
-#define DOCUMENT_MODULE_API_VERSION 3
+// 4: page edits, undo and saving in IEditableDocument
+#define DOCUMENT_MODULE_API_VERSION 4
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

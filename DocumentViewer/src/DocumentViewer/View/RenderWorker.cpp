@@ -15,8 +15,8 @@ RenderWorker::~RenderWorker() {
     m_Stop = true;
   }
   m_WorkAvailable.notify_one();
-  // Waits for a render in progress, and every task posted, to finish. Pages
-  // render in well under a second, so closing a document never hangs long.
+  // Waits for a render in progress to finish; pages render in well under a
+  // second, so closing a document never hangs for long.
   m_Thread.join();
 }
 
@@ -67,14 +67,6 @@ bool RenderWorker::IsRendering(uint32_t client) {
   return m_Clients[client].InFlight.has_value();
 }
 
-void RenderWorker::Post(std::function<void()> task) {
-  {
-    std::lock_guard lock(m_Mutex);
-    m_Tasks.push_back(std::move(task));
-  }
-  m_WorkAvailable.notify_one();
-}
-
 void RenderWorker::RequestText(uint32_t page) {
   {
     std::lock_guard lock(m_Mutex);
@@ -92,13 +84,12 @@ void RenderWorker::TakeText(std::vector<TextResult> &out) {
 
 void RenderWorker::WorkerLoop() {
   auto hasWork = [this] {
-    return !m_Tasks.empty() || !m_TextQueue.empty() ||
+    return !m_TextQueue.empty() ||
            std::any_of(m_Clients.begin(), m_Clients.end(),
                        [](const Client &c) { return !c.Queue.empty(); });
   };
 
   for (;;) {
-    std::function<void()> task;
     std::optional<uint32_t> textPage;
     Job job;
     uint32_t client = 0;
@@ -106,13 +97,10 @@ void RenderWorker::WorkerLoop() {
       std::unique_lock lock(m_Mutex);
       m_WorkAvailable.wait(lock, [&] { return m_Stop || hasWork(); });
 
-      if (!m_Tasks.empty()) {
-        // Tasks first, and still run when stopping.
-        task = std::move(m_Tasks.front());
-        m_Tasks.pop_front();
-      } else if (m_Stop) {
+      if (m_Stop)
         return;
-      } else if (!m_TextQueue.empty()) {
+
+      if (!m_TextQueue.empty()) {
         // Text first: the user is waiting on it to select.
         textPage = m_TextQueue.front();
         m_TextQueue.pop_front();
@@ -127,15 +115,13 @@ void RenderWorker::WorkerLoop() {
       }
     }
 
-    if (task) {
-      task();
-      continue;
-    }
-
     if (textPage) {
       TextResult result;
       result.Page = *textPage;
-      result.Ok = m_Document.GetPageText(*textPage, result.Words);
+      {
+        std::lock_guard document(m_DocumentMutex);
+        result.Ok = m_Document.GetPageText(*textPage, result.Words);
+      }
       std::lock_guard lock(m_Mutex);
       m_TextDone.push_back(std::move(result));
       continue;
@@ -144,7 +130,10 @@ void RenderWorker::WorkerLoop() {
     Result result;
     result.Request = job;
     auto start = std::chrono::steady_clock::now();
-    result.Ok = m_Document.RenderPage(job.Page, job.Scale, result.Bitmap);
+    {
+      std::lock_guard document(m_DocumentMutex);
+      result.Ok = m_Document.RenderPage(job.Page, job.Scale, result.Bitmap);
+    }
     auto end = std::chrono::steady_clock::now();
     result.Milliseconds =
         std::chrono::duration<float, std::milli>(end - start).count();

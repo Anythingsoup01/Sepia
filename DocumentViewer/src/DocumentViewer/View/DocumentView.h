@@ -9,8 +9,9 @@
 
 #include <imgui.h>
 
+#include <filesystem>
+#include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -32,7 +33,8 @@ enum class EditTool {
 class DocumentView {
 public:
   // Pass nullptr to clear. The view reads the page sizes and annotations up
-  // front; after that only the render worker's thread uses the document.
+  // front; after that only the render worker's thread uses the document,
+  // except while the view edits or saves it with rendering paused.
   void SetDocument(DocumentCore::IDocument *document, size_t cacheBudgetBytes,
                    size_t thumbnailBudgetBytes);
   bool HasDocument() const { return m_Cache != nullptr; }
@@ -72,10 +74,28 @@ public:
   ImVec2 GetScroll() const { return m_Scroll; }
   void SetScroll(ImVec2 scroll) { m_PendingScroll = scroll; }
 
+  // One history for annotation changes and page edits.
   bool CanUndo() const;
   bool CanRedo() const;
   void Undo();
   void Redo();
+
+  // Page edits, on the pages selected in the sidebar, or else the current
+  // page. Each reloads the pages afterwards.
+  bool CanEditPages() const;
+  void RotatePages(int degrees); // Clockwise, a multiple of 90
+  void DeletePages();
+  void InsertBlankPage(uint32_t before);
+  void InsertPagesFromFile(uint32_t before); // Asks for the file
+
+  // Edits not yet saved: page edits and annotation changes.
+  bool IsModified() const;
+  // Saves the document to path (its own, or another to save a copy, which
+  // becomes its path) and its annotations. On failure the toolbar says why.
+  bool Save(const std::filesystem::path &path);
+  // True once after the toolbar's Save button was pressed, for the owner,
+  // who knows where the document is.
+  bool TakeSaveRequest() { return std::exchange(m_SaveRequested, false); }
 
   const PageCacheStats *GetCacheStats() const;
   const PageCacheStats *GetThumbnailStats() const;
@@ -114,14 +134,29 @@ private:
     std::string Quote;
   };
 
+  using EditFunction =
+      std::function<bool(DocumentCore::IEditableDocument &, std::string &)>;
+
+  // The layout, render worker, caches and sidebar for the document's pages
+  // as they are now.
+  void StartRendering();
+  void StopRendering();
+  // Runs edit with rendering stopped, as the document may change entirely,
+  // then starts again from its new pages, keeping the place.
+  bool EditDocument(const EditFunction &edit);
+  std::vector<uint32_t> GetTargetPages() const;
+  void MovePages(const std::vector<uint32_t> &pages, uint32_t before);
+  void InsertPages(uint32_t before, const std::filesystem::path &source);
+  void HandleSidebarAction(const SidebarAction &action);
+  void DrawInsertDialog();
+  void ForgetMissingSelection();
+
   void DrawToolbar();
   void DrawEditTools();
   void DrawPages();
   void HandleShortcuts();
 
   // Annotations
-  void SaveAnnotations(const std::vector<DocumentCore::Annotation> &annotations);
-  void UpdateSaveStatus();
   void UpdateText();
   void HandlePageInput(float scale);
   void FinishDrag(float scale);
@@ -164,6 +199,10 @@ private:
   ImVec2 m_ViewSize{0.0f, 0.0f};
   ImVec2 m_Scroll{0.0f, 0.0f};
 
+  DocumentCore::IDocument *m_Document = nullptr;
+  size_t m_CacheBudget = 0;
+  size_t m_ThumbnailBudget = 0;
+
   // Annotations
   AnnotationStore m_Annotations;
   // Edit mode: the document's editing side, and what it supports.
@@ -171,12 +210,17 @@ private:
   uint32_t m_EditFeatures = 0; // DocumentCore::EditFeature flags
   bool m_EditAvailable = false;
   std::optional<bool> m_EditRequest;
-  // The last save's result, set by the render worker.
-  struct SaveStatus {
-    std::mutex Mutex;
-    std::optional<std::string> Error; // Empty string: saved
-  };
-  std::shared_ptr<SaveStatus> m_SaveStatus;
+  bool m_SaveRequested = false;
+  // Read from the document while nothing else uses it, after each edit.
+  bool m_DocumentModified = false;
+  bool m_DocumentCanUndo = false;
+  bool m_DocumentCanRedo = false;
+  // Why the last edit or save failed; empty when it worked.
+  std::string m_EditError;
+  // Inserting pages from a file: the dialog asking which
+  bool m_InsertRequested = false;
+  uint32_t m_InsertBefore = 0;
+  char m_InsertPath[1024] = {};
 
   std::vector<PageText> m_Text;        // One per page
   std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse

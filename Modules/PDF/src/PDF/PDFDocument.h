@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace poppler {
@@ -23,9 +24,16 @@ public:
   // Opens path; null with error set if it can't be.
   static std::unique_ptr<PDFDocument> Open(const std::filesystem::path &path,
                                            DocumentCore::OpenError &error);
+  // Opens a PDF held in memory, which the document keeps alive. path is
+  // where it came from, for its annotations.
+  static std::unique_ptr<PDFDocument>
+  OpenMemory(std::shared_ptr<const std::string> data,
+             const std::filesystem::path &path, DocumentCore::OpenError &error);
 
   // Takes ownership of doc, which must be unlocked and have at least one page.
-  PDFDocument(poppler::document *doc, std::filesystem::path path);
+  // keepAlive holds whatever doc reads from, if it reads from memory.
+  PDFDocument(poppler::document *doc, std::filesystem::path path,
+              std::shared_ptr<const void> keepAlive = nullptr);
   ~PDFDocument() override;
 
   const std::filesystem::path &GetPath() const { return m_Path; }
@@ -42,6 +50,8 @@ public:
                        std::string &error) override;
 
 private:
+  // Declared first, so it outlives m_Document, which reads from it.
+  std::shared_ptr<const void> m_KeepAlive;
   std::unique_ptr<poppler::document> m_Document;
   std::filesystem::path m_Path;
   // Read once in the constructor: the viewer asks for every page's size to

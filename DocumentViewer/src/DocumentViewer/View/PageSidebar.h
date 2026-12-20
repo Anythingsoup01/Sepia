@@ -4,12 +4,29 @@
 #include "DocumentViewer/View/PageLayout.h"
 
 #include <memory>
-#include <optional>
+#include <vector>
 
 namespace DocumentViewer {
 
+// What the user did in the sidebar this frame.
+struct SidebarAction {
+  enum Kind {
+    None,
+    GoTo,        // Page: the page clicked
+    Delete,      // The selected pages
+    RotateLeft,  // The selected pages
+    RotateRight, // The selected pages
+    InsertBlank, // Page: insert before this index
+    InsertFile,  // Page: insert before this index
+    Move,        // The selected pages, to before index Page
+  } Type = None;
+  uint32_t Page = 0;
+};
+
 // The page preview panel: a thumbnail of every page, the current one
-// highlighted. Clicking a thumbnail asks the main view to go to it.
+// highlighted. Clicking a thumbnail asks the main view to go to it. In edit
+// mode, pages can also be selected (Ctrl and Shift click), changed from a
+// right click menu, dragged to move them, and deleted with Delete.
 class PageSidebar {
 public:
   // Pass nullptrs to clear. The layout and worker must outlive the sidebar's
@@ -18,13 +35,24 @@ public:
                    size_t cacheBudgetBytes);
 
   // Draws the panel as a child window of the given starting width, which the
-  // user can drag to resize. Returns the page clicked this frame, if any.
-  std::optional<uint32_t> Draw(float defaultWidth, uint32_t currentPage);
+  // user can drag to resize.
+  SidebarAction Draw(float defaultWidth, uint32_t currentPage, bool editing);
+
+  // The selected pages, in order; empty outside edit mode.
+  std::vector<uint32_t> GetSelection() const;
+  void ClearSelection();
+  void SetSelection(const std::vector<uint32_t> &pages);
 
   const PageCacheStats *GetCacheStats() const;
 
 private:
+  void Select(uint32_t page); // Click: only this page
+  void DrawPageMenu(uint32_t page, SidebarAction &action);
+
+private:
   const PageLayout *m_Layout = nullptr;
+  std::vector<bool> m_Selected; // One per page
+  uint32_t m_Anchor = 0;        // Where a Shift click range starts
   std::unique_ptr<PageCache> m_Cache;
 
   // Scrolls to follow the main view's current page when it changes.

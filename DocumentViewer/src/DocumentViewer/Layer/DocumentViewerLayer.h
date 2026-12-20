@@ -3,6 +3,7 @@
 #include "DocumentViewer/Document/ModuleLoader.h"
 #include "DocumentViewer/View/DocumentView.h"
 
+#include "Ferret/Core/Event/ApplicationEvent.h"
 #include "Ferret/Core/Event/Event.h"
 #include "Ferret/Core/Event/KeyEvent.h"
 #include "Ferret/Layer/Layer.h"
@@ -26,16 +27,30 @@ public:
 
   bool OnKeyPressedEvent(KeyPressedEvent &e);
 
+  // These do it straight away, losing unsaved changes; the Request versions
+  // below ask first.
   void OpenDocument(const std::filesystem::path &path,
                     DocumentViewer::OpenMode mode = DocumentViewer::OpenMode::View);
   void CloseDocument();
-
   // Edit mode reopens the open document with its format's edit module, and
   // leaving it reopens it with the view module, keeping the place. If the
   // other module can't open it, the document stays open as it was.
+  void SetEditMode(bool edit);
+
+  // What the menus and keys call: with unsaved changes, these ask whether to
+  // save them first.
+  void RequestOpen(const std::filesystem::path &path);
+  void RequestClose();
+  void RequestEditMode(bool edit);
+  void RequestExit();
+
   bool IsEditMode() const { return m_Document && m_Document->IsEditable(); }
   bool CanEditDocument() const;
-  void SetEditMode(bool edit);
+  bool IsModified() const { return m_View.IsModified(); }
+  // Saves over the document's file; Save As asks where to save a copy, which
+  // then becomes the open document.
+  bool Save();
+  void RequestSaveAs();
   // Shows the Open dialog on the next frame. Safe to call from the menu bar.
   void RequestOpenDialog() { m_OpenDialogRequested = true; }
   bool HasDocument() const { return m_Document != nullptr; }
@@ -44,6 +59,14 @@ public:
   bool &ShowPerformance() { return m_ShowPerformance; }
 
 private:
+  // Something waiting on the unsaved changes question.
+  enum class PendingAction { None, Open, Close, LeaveEdit, Exit };
+  void ConfirmThen(PendingAction action, std::filesystem::path path = {});
+  void Perform(PendingAction action, const std::filesystem::path &path);
+  bool SaveAs(const std::filesystem::path &path);
+  void DrawUnsavedDialog();
+  void DrawSaveAsDialog();
+
   void DrawOpenDialog();
   void DrawPerformance();
   void UpdateMemoryUsage();
@@ -60,6 +83,12 @@ private:
   std::filesystem::path m_StartupPath;
   bool m_OpenDialogRequested = false;
   char m_PathBuffer[1024] = {};
+
+  PendingAction m_Pending = PendingAction::None;
+  std::filesystem::path m_PendingPath;
+  bool m_UnsavedDialogRequested = false;
+  bool m_SaveAsRequested = false;
+  char m_SaveAsBuffer[1024] = {};
 
   // Performance window
   bool m_ShowPerformance = false;

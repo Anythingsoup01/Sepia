@@ -8,6 +8,8 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
   spec.Title = "DocumentViewer";
   // Settings and the window layout are saved in ~/.config/DocumentViewer
   spec.AppID = "DocumentViewer";
+  // Closing the window asks the layer, which may need to save first.
+  spec.ClientControlsExitEvent = true;
 
   Ferret::Application *app = new Ferret::Application(spec);
 
@@ -16,15 +18,21 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
 
   DocumentViewerLayer *layer = new DocumentViewerLayer(startupPath);
   app->PushLayer(layer);
-  app->SetMenubarCallback([app, layer]() {
+  app->SetMenubarCallback([layer]() {
     if (ImGui::BeginMenu("File")) {
       if (ImGui::MenuItem("Open...", "Ctrl+O"))
         layer->RequestOpenDialog();
+      if (ImGui::MenuItem("Save", "Ctrl+S", false,
+                          layer->IsEditMode() && layer->IsModified()))
+        layer->Save();
+      if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false,
+                          layer->IsEditMode()))
+        layer->RequestSaveAs();
       if (ImGui::MenuItem("Close", "Ctrl+W", false, layer->HasDocument()))
-        layer->CloseDocument();
+        layer->RequestClose();
       ImGui::Separator();
       if (ImGui::MenuItem("Exit"))
-        app->OnApplicationExit();
+        layer->RequestExit();
 
       ImGui::EndMenu();
     }
@@ -38,7 +46,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       // Reopens the document with its edit module, or back with the viewer.
       if (ImGui::MenuItem("Edit Mode", "Ctrl+E", layer->IsEditMode(),
                           layer->CanEditDocument()))
-        layer->SetEditMode(!layer->IsEditMode());
+        layer->RequestEditMode(!layer->IsEditMode());
       using DocumentViewer::EditTool;
       if (ImGui::MenuItem("Select", "V", view.GetTool() == EditTool::Select,
                           view.HasTool(EditTool::Select)))
@@ -50,6 +58,25 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Note", "N", view.GetTool() == EditTool::Note,
                           view.HasTool(EditTool::Note)))
         view.SetTool(EditTool::Note);
+      ImGui::Separator();
+      // On the pages selected in the sidebar, or the current page.
+      if (ImGui::BeginMenu("Pages", view.CanEditPages())) {
+        if (ImGui::MenuItem("Rotate Left"))
+          view.RotatePages(-90);
+        if (ImGui::MenuItem("Rotate Right"))
+          view.RotatePages(90);
+        if (ImGui::MenuItem("Delete"))
+          view.DeletePages();
+        ImGui::Separator();
+        uint32_t page = view.GetCurrentPage();
+        if (ImGui::MenuItem("Insert Blank Page Before"))
+          view.InsertBlankPage(page);
+        if (ImGui::MenuItem("Insert Blank Page After"))
+          view.InsertBlankPage(page + 1);
+        if (ImGui::MenuItem("Insert Pages from File..."))
+          view.InsertPagesFromFile(page + 1);
+        ImGui::EndMenu();
+      }
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {

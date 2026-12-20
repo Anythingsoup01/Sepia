@@ -1,7 +1,8 @@
 -- The PDF edit module. A shared library the app loads with dlopen only when a
 -- PDF is reopened for editing, so editing code costs nothing while viewing.
 -- It compiles the view module's PDFDocument in for pages and text, and adds
--- the editing side. Only the DocumentModule_* functions are exported.
+-- the editing side, which uses qpdf (from the system) to change and write
+-- PDFs. Only the DocumentModule_* functions are exported.
 Project = {
 	name = "PDFEditModule",
 	language = "C++",
@@ -24,6 +25,7 @@ Project = {
 	links = {
 		"DocumentCore",
 		"poppler-cpp",
+		"qpdf",
 	},
 
 	flags = { "-fPIC", "-fvisibility=hidden" },

@@ -58,12 +58,9 @@ static bool ToggleButton(const char *label, bool on) {
 void DocumentView::SetDocument(DocumentCore::IDocument *document,
                                size_t cacheBudgetBytes,
                                size_t thumbnailBudgetBytes) {
-  // Everything that renders goes before the worker, and the worker (which
-  // may be rendering from the old document) before the layout.
-  m_Sidebar.SetDocument(nullptr, nullptr, 0);
-  m_Cache.reset();
-  m_Worker.reset();
+  StopRendering();
   m_Layout.Clear();
+  m_Document = nullptr;
   m_CurrentPage = 0;
   m_PendingScroll = ImVec2(0.0f, 0.0f);
 
@@ -71,9 +68,10 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_Editable = nullptr;
   m_EditFeatures = 0;
   m_EditRequest.reset();
-  m_SaveStatus.reset();
-  m_Text.clear();
-  m_Visible.clear();
+  m_SaveRequested = false;
+  m_DocumentModified = m_DocumentCanUndo = m_DocumentCanRedo = false;
+  m_EditError.clear();
+  m_InsertRequested = false;
   m_Selected = 0;
   m_Drag.reset();
   m_PendingNote.reset();
@@ -82,7 +80,9 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   if (!document)
     return;
 
-  m_Text.resize(document->GetPageCount());
+  m_Document = document;
+  m_CacheBudget = cacheBudgetBytes;
+  m_ThumbnailBudget = thumbnailBudgetBytes;
 
   // Read now, while no other thread uses the document.
   m_Editable = document->AsEditable();
@@ -92,28 +92,38 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   bool loaded = document->LoadAnnotations(annotations, error);
   if (!loaded && m_Editable)
     error += ". Editing them is off, so they aren't overwritten.";
-  m_SaveStatus = std::make_shared<SaveStatus>();
-  AnnotationStore::SaveFunction save;
-  if (m_Editable)
-    save = [this](const std::vector<DocumentCore::Annotation> &all) {
-      SaveAnnotations(all);
-    };
-  m_Annotations.Reset(annotations, m_Editable && loaded, error,
-                      std::move(save));
+  m_Annotations.Reset(annotations, m_Editable && loaded, error);
   if (IsEditing() && !HasTool(m_Tool))
     m_Tool = EditTool::Select;
 
-  std::vector<DocumentCore::PageSize> sizes;
-  sizes.reserve(document->GetPageCount());
-  for (uint32_t i = 0; i < document->GetPageCount(); ++i)
-    sizes.push_back(document->GetPageSize(i));
-  m_Layout.Build(std::move(sizes));
+  StartRendering();
+}
 
-  m_Worker = std::make_unique<RenderWorker>(*document);
+void DocumentView::StopRendering() {
+  // Everything that renders goes before the worker, which may be rendering
+  // from the document.
+  m_Sidebar.SetDocument(nullptr, nullptr, 0);
+  m_Cache.reset();
+  m_Worker.reset();
+  m_Text.clear();
+  m_Visible.clear();
+}
+
+void DocumentView::StartRendering() {
+  DocumentCore::IDocument &document = *m_Document;
+  std::vector<DocumentCore::PageSize> sizes;
+  sizes.reserve(document.GetPageCount());
+  for (uint32_t i = 0; i < document.GetPageCount(); ++i)
+    sizes.push_back(document.GetPageSize(i));
+  m_Layout.Build(std::move(sizes));
+  m_Text.assign(m_Layout.GetCount(), PageText{});
+  m_CurrentPage = std::min(m_CurrentPage, m_Layout.GetCount() - 1);
+
+  m_Worker = std::make_unique<RenderWorker>(document);
   // The main view's cache is made first, so its pages render first.
   m_Cache = std::make_unique<PageCache>(*m_Worker, m_Layout.GetCount(),
-                                        cacheBudgetBytes);
-  m_Sidebar.SetDocument(&m_Layout, m_Worker.get(), thumbnailBudgetBytes);
+                                        m_CacheBudget);
+  m_Sidebar.SetDocument(&m_Layout, m_Worker.get(), m_ThumbnailBudget);
 }
 
 const PageCacheStats *DocumentView::GetCacheStats() const {
@@ -125,6 +135,7 @@ const PageCacheStats *DocumentView::GetThumbnailStats() const {
 }
 
 void DocumentView::SetCacheBudget(size_t bytes) {
+  m_CacheBudget = bytes;
   if (m_Cache)
     m_Cache->SetBudget(bytes);
 }
@@ -206,17 +217,19 @@ void DocumentView::Draw() {
     return;
   }
 
-  UpdateSaveStatus();
   HandleShortcuts();
   DrawToolbar();
 
   if (m_ShowSidebar) {
-    if (auto clicked = m_Sidebar.Draw(SidebarWidth, m_CurrentPage))
-      GoToPage(*clicked);
+    // Page edits restart the sidebar, so they wait until it has drawn.
+    SidebarAction action =
+        m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages());
     ImGui::SameLine(0.0f, 0.0f);
+    HandleSidebarAction(action);
   }
   DrawPages();
   DrawEditor();
+  DrawInsertDialog();
 }
 
 void DocumentView::DrawToolbar() {
@@ -270,15 +283,25 @@ void DocumentView::DrawToolbar() {
                           "(Ctrl+E)"
             : m_EditAvailable ? "Reopen the document for editing (Ctrl+E)"
                               : "This kind of document can't be edited");
-  if (IsEditing())
+  if (IsEditing()) {
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!IsModified());
+    if (ImGui::Button("Save"))
+      m_SaveRequested = true;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip(IsModified() ? "Save changes (Ctrl+S)"
+                                       : "No unsaved changes");
     DrawEditTools();
+  }
 
-  // A save or load problem: shown until it is fixed.
-  if (!m_Annotations.GetError().empty()) {
+  // An edit, save or load problem: shown until the next one works.
+  const std::string &error =
+      !m_EditError.empty() ? m_EditError : m_Annotations.GetError();
+  if (!error.empty()) {
     ImGui::SameLine(0.0f, 16.0f);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "Annotation error");
-    ImGui::SetItemTooltip("%s", m_Annotations.GetError().c_str());
+    ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "Error");
+    ImGui::SetItemTooltip("%s", error.c_str());
   }
 
   ImGui::PopStyleVar();
@@ -491,55 +514,275 @@ void DocumentView::SetTool(EditTool tool) {
 }
 
 bool DocumentView::CanUndo() const {
-  return IsEditing() && m_Annotations.CanUndo();
+  if (!IsEditing() || !m_Annotations.CanUndo())
+    return false;
+  return !m_Annotations.UndoIsDocumentEdit() || m_DocumentCanUndo;
 }
 
 bool DocumentView::CanRedo() const {
-  return IsEditing() && m_Annotations.CanRedo();
-}
-
-void DocumentView::SaveAnnotations(
-    const std::vector<DocumentCore::Annotation> &annotations) {
-  if (!m_Worker || !m_Editable)
-    return;
-  // Saved by the edit module, on the worker: the only thread that may use the
-  // document. The worker runs every posted task before it stops, so closing
-  // the document right after a change still saves it.
-  m_Worker->Post([document = m_Editable, annotations, status = m_SaveStatus] {
-    std::string error;
-    if (!document->SaveAnnotations(annotations, error) && error.empty())
-      error = "Couldn't save annotations";
-    std::lock_guard lock(status->Mutex);
-    status->Error = std::move(error);
-  });
-}
-
-void DocumentView::UpdateSaveStatus() {
-  if (!m_SaveStatus)
-    return;
-  std::lock_guard lock(m_SaveStatus->Mutex);
-  if (m_SaveStatus->Error) {
-    m_Annotations.SetError(std::move(*m_SaveStatus->Error));
-    m_SaveStatus->Error.reset();
-  }
+  if (!IsEditing() || !m_Annotations.CanRedo())
+    return false;
+  return !m_Annotations.RedoIsDocumentEdit() || m_DocumentCanRedo;
 }
 
 void DocumentView::Undo() {
   if (!CanUndo())
     return;
   m_Drag.reset();
+  if (m_Annotations.UndoIsDocumentEdit() &&
+      !EditDocument([](DocumentCore::IEditableDocument &document,
+                       std::string &error) { return document.Undo(error); })) {
+    // The two histories no longer line up; neither can be trusted.
+    m_Annotations.ClearHistory();
+    return;
+  }
   m_Annotations.Undo();
-  if (m_Selected && !m_Annotations.Find(m_Selected))
-    m_Selected = 0;
+  ForgetMissingSelection();
 }
 
 void DocumentView::Redo() {
   if (!CanRedo())
     return;
   m_Drag.reset();
+  if (m_Annotations.RedoIsDocumentEdit() &&
+      !EditDocument([](DocumentCore::IEditableDocument &document,
+                       std::string &error) { return document.Redo(error); })) {
+    m_Annotations.ClearHistory();
+    return;
+  }
   m_Annotations.Redo();
+  ForgetMissingSelection();
+}
+
+void DocumentView::ForgetMissingSelection() {
   if (m_Selected && !m_Annotations.Find(m_Selected))
     m_Selected = 0;
+}
+
+bool DocumentView::IsModified() const {
+  return IsEditing() && (m_DocumentModified || (m_Annotations.CanEdit() &&
+                                                m_Annotations.IsModified()));
+}
+
+bool DocumentView::Save(const std::filesystem::path &path) {
+  if (!m_Editable || !m_Worker)
+    return false;
+  // Saving doesn't change the pages, so rendering only pauses.
+  std::unique_lock pause = m_Worker->Pause();
+  std::string error;
+  bool copy = path != m_Editable->GetPath();
+  if (!m_Editable->Save(path, error)) {
+    m_EditError = error;
+    return false;
+  }
+  m_DocumentModified = false;
+
+  // A copy gets every annotation, beside it; otherwise only if changed.
+  if (m_Annotations.CanEdit() && (copy || m_Annotations.IsModified())) {
+    if (!m_Editable->SaveAnnotations(m_Annotations.GetForSaving(), error)) {
+      m_EditError = "The document was saved, but its annotations weren't: " +
+                    error;
+      return false;
+    }
+    m_Annotations.MarkSaved();
+    m_Annotations.SetError({});
+  }
+  m_EditError.clear();
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Page edits
+
+bool DocumentView::EditDocument(const EditFunction &edit) {
+  if (!m_Editable)
+    return false;
+  m_Drag.reset();
+  StopRendering();
+
+  std::string error;
+  bool ok = edit(*m_Editable, error);
+  m_EditError = ok ? std::string() : error;
+  m_DocumentModified = m_Editable->IsModified();
+  m_DocumentCanUndo = m_Editable->CanUndo();
+  m_DocumentCanRedo = m_Editable->CanRedo();
+
+  StartRendering();
+  m_PendingScroll = m_Scroll; // The same place, if it still exists
+  return ok;
+}
+
+bool DocumentView::CanEditPages() const {
+  return (m_EditFeatures & DocumentCore::EditFeature_Pages) != 0;
+}
+
+std::vector<uint32_t> DocumentView::GetTargetPages() const {
+  std::vector<uint32_t> pages = m_Sidebar.GetSelection();
+  if (pages.empty() && HasDocument())
+    pages.push_back(m_CurrentPage);
+  return pages;
+}
+
+void DocumentView::RotatePages(int degrees) {
+  if (!CanEditPages())
+    return;
+  std::vector<uint32_t> pages = GetTargetPages();
+  // Annotations turn with their pages, from the sizes before turning.
+  std::vector<AnnotationStore::TurnedPage> turned;
+  for (uint32_t page : pages)
+    turned.push_back({page, m_Layout.GetSize(page)});
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.RotatePages(pages, degrees, error);
+      })) {
+    m_Annotations.PagesRotated(turned, degrees);
+    m_Sidebar.SetSelection(pages);
+  }
+}
+
+void DocumentView::DeletePages() {
+  if (!CanEditPages())
+    return;
+  std::vector<uint32_t> pages = GetTargetPages();
+  DocumentCore::PageMap map;
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.DeletePages(pages, map, error);
+      })) {
+    m_Annotations.PagesMoved(map);
+    ForgetMissingSelection();
+  }
+}
+
+void DocumentView::MovePages(const std::vector<uint32_t> &pages,
+                             uint32_t before) {
+  if (!CanEditPages() || pages.empty())
+    return;
+  // Dropping a run of pages onto itself changes nothing: not an edit.
+  bool run = pages.back() - pages.front() + 1 == pages.size();
+  if (run && before >= pages.front() && before <= pages.back() + 1)
+    return;
+
+  DocumentCore::PageMap map;
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.MovePages(pages, before, map, error);
+      })) {
+    m_Annotations.PagesMoved(map);
+    // The moved pages stay selected, and in sight.
+    std::vector<uint32_t> moved;
+    for (uint32_t page : pages)
+      moved.push_back(map[page]);
+    m_Sidebar.SetSelection(moved);
+    GoToPage(moved.front());
+  }
+}
+
+void DocumentView::InsertBlankPage(uint32_t before) {
+  if (!CanEditPages() || !HasDocument())
+    return;
+  before = std::min(before, GetPageCount());
+  // The same size as the page it goes next to.
+  DocumentCore::PageSize size =
+      m_Layout.GetSize(before < GetPageCount() ? before : before - 1);
+  DocumentCore::PageMap map;
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.InsertBlankPages(before, 1, size, map, error);
+      })) {
+    m_Annotations.PagesMoved(map);
+    m_Sidebar.SetSelection({before});
+    GoToPage(before);
+  }
+}
+
+void DocumentView::InsertPagesFromFile(uint32_t before) {
+  if (!CanEditPages() || !HasDocument())
+    return;
+  m_InsertBefore = std::min(before, GetPageCount());
+  if (m_InsertPath[0] == '\0' && m_Editable) {
+    // Start in the document's folder.
+    std::string folder = m_Editable->GetPath().parent_path().string() + "/";
+    std::snprintf(m_InsertPath, sizeof(m_InsertPath), "%s", folder.c_str());
+  }
+  m_InsertRequested = true;
+}
+
+void DocumentView::InsertPages(uint32_t before,
+                               const std::filesystem::path &source) {
+  DocumentCore::PageMap map;
+  uint32_t countBefore = GetPageCount();
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.InsertPagesFrom(source, before, map, error);
+      })) {
+    m_Annotations.PagesMoved(map);
+    std::vector<uint32_t> inserted;
+    for (uint32_t i = 0; i < GetPageCount() - countBefore; ++i)
+      inserted.push_back(before + i);
+    m_Sidebar.SetSelection(inserted);
+    GoToPage(before);
+  }
+}
+
+void DocumentView::DrawInsertDialog() {
+  static const char *popup = "Insert Pages from File";
+  if (m_InsertRequested) {
+    ImGui::OpenPopup(popup);
+    m_InsertRequested = false;
+  }
+  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_NoSavedSettings))
+    return;
+
+  ImGui::Text("Every page of this PDF goes before page %u:",
+              m_InsertBefore + 1);
+  if (m_InsertBefore >= GetPageCount())
+    ImGui::TextDisabled("(at the end)");
+  if (ImGui::IsWindowAppearing())
+    ImGui::SetKeyboardFocusHere();
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  bool submit = ImGui::InputText("##path", m_InsertPath, sizeof(m_InsertPath),
+                                 ImGuiInputTextFlags_EnterReturnsTrue);
+  bool insert = ImGui::Button("Insert") || submit;
+  ImGui::SameLine();
+  bool cancel = ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+  if (insert || cancel)
+    ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+
+  // After EndPopup: inserting restarts rendering.
+  if (insert)
+    InsertPages(m_InsertBefore, m_InsertPath);
+}
+
+void DocumentView::HandleSidebarAction(const SidebarAction &action) {
+  switch (action.Type) {
+  case SidebarAction::None:
+    break;
+  case SidebarAction::GoTo:
+    GoToPage(action.Page);
+    m_Selected = 0;
+    break;
+  case SidebarAction::Delete:
+    DeletePages();
+    break;
+  case SidebarAction::RotateLeft:
+    RotatePages(-90);
+    break;
+  case SidebarAction::RotateRight:
+    RotatePages(90);
+    break;
+  case SidebarAction::InsertBlank:
+    InsertBlankPage(action.Page);
+    break;
+  case SidebarAction::InsertFile:
+    InsertPagesFromFile(action.Page);
+    break;
+  case SidebarAction::Move:
+    MovePages(m_Sidebar.GetSelection(), action.Page);
+    break;
+  }
 }
 
 void DocumentView::SetColor(uint32_t color) {

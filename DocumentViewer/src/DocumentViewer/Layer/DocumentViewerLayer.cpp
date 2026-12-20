@@ -19,6 +19,15 @@ DocumentViewerLayer::DocumentViewerLayer(std::filesystem::path startupPath)
     : m_StartupPath(std::move(startupPath)) {}
 
 void DocumentViewerLayer::OnAttach() {
+  // Load a font before the first frame. Left to itself, ImGui picks its
+  // pixel or scalable default font from the display scale on the first
+  // frame, and asserts on the second if that scale changed, which Wayland
+  // can do as the window settles on a monitor. The scalable one stays sharp
+  // at any scale, fractional included.
+  ImGuiIO &io = ImGui::GetIO();
+  if (io.Fonts->Fonts.empty())
+    io.Fonts->AddFontDefaultVector();
+
   Settings &settings = Application::Get().GetSettings();
   std::string last = settings.Get("last-open-path", "");
   std::strncpy(m_PathBuffer, last.c_str(), sizeof(m_PathBuffer) - 1);
@@ -90,9 +99,172 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
 }
 
 void DocumentViewerLayer::CloseDocument() {
-  // Stops the render thread first, which finishes any annotation save.
-  m_View.SetDocument(nullptr, 0, 0);
+  m_View.SetDocument(nullptr, 0, 0); // Stops the render thread first
   m_Document.reset();
+}
+
+// ---------------------------------------------------------------------------
+// Saving, and asking before unsaved changes are lost
+
+void DocumentViewerLayer::RequestOpen(const std::filesystem::path &path) {
+  ConfirmThen(PendingAction::Open, path);
+}
+
+void DocumentViewerLayer::RequestClose() {
+  if (m_Document)
+    ConfirmThen(PendingAction::Close);
+}
+
+void DocumentViewerLayer::RequestEditMode(bool edit) {
+  // Only leaving edit mode can lose anything.
+  if (edit)
+    SetEditMode(true);
+  else if (IsEditMode())
+    ConfirmThen(PendingAction::LeaveEdit);
+}
+
+void DocumentViewerLayer::RequestExit() { ConfirmThen(PendingAction::Exit); }
+
+void DocumentViewerLayer::ConfirmThen(PendingAction action,
+                                      std::filesystem::path path) {
+  if (!IsModified()) {
+    Perform(action, path);
+    return;
+  }
+  m_Pending = action;
+  m_PendingPath = std::move(path);
+  m_UnsavedDialogRequested = true;
+}
+
+void DocumentViewerLayer::Perform(PendingAction action,
+                                  const std::filesystem::path &path) {
+  switch (action) {
+  case PendingAction::None:
+    break;
+  case PendingAction::Open:
+    OpenDocument(path);
+    break;
+  case PendingAction::Close:
+    CloseDocument();
+    break;
+  case PendingAction::LeaveEdit:
+    SetEditMode(false);
+    break;
+  case PendingAction::Exit:
+    Application::Get().OnApplicationExit();
+    break;
+  }
+}
+
+bool DocumentViewerLayer::Save() {
+  if (!IsEditMode())
+    return false;
+  bool saved = m_View.Save(m_Document->GetPath());
+  if (saved)
+    FE_CLI_INFO("Saved {}", m_Document->GetPath().string());
+  return saved;
+}
+
+void DocumentViewerLayer::RequestSaveAs() {
+  if (!IsEditMode())
+    return;
+  std::snprintf(m_SaveAsBuffer, sizeof(m_SaveAsBuffer), "%s",
+                m_Document->GetPath().c_str());
+  m_SaveAsRequested = true;
+}
+
+bool DocumentViewerLayer::SaveAs(const std::filesystem::path &path) {
+  if (!IsEditMode() || path.empty())
+    return false;
+  if (!m_View.Save(path))
+    return false;
+  // The open document is the copy now, as in other editors.
+  m_Document->SetPath(path);
+  Application::Get().GetSettings().Set("last-open-path", path.string());
+  FE_CLI_INFO("Saved as {}", path.string());
+  return true;
+}
+
+void DocumentViewerLayer::DrawUnsavedDialog() {
+  static const char *popup = "Unsaved Changes";
+  if (m_UnsavedDialogRequested) {
+    ImGui::OpenPopup(popup);
+    m_UnsavedDialogRequested = false;
+  }
+  if (!ImGui::BeginPopupModal(popup, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize |
+                                  ImGuiWindowFlags_NoSavedSettings))
+    return;
+
+  const char *doing = "closing it";
+  if (m_Pending == PendingAction::LeaveEdit)
+    doing = "leaving edit mode";
+  else if (m_Pending == PendingAction::Exit)
+    doing = "quitting";
+  std::string name =
+      m_Document ? m_Document->GetPath().filename().string() : "the document";
+  ImGui::Text("Save changes to %s before %s?", name.c_str(), doing);
+  ImGui::TextDisabled("Changes that aren't saved will be lost.");
+  ImGui::Spacing();
+
+  PendingAction run = PendingAction::None;
+  if (ImGui::Button("Save")) {
+    // If saving fails, nothing is lost: stay, and the toolbar says why.
+    if (Save())
+      run = m_Pending;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Don't Save")) {
+    run = m_Pending;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+    ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+
+  if (!ImGui::IsPopupOpen(popup)) {
+    std::filesystem::path path = std::move(m_PendingPath);
+    m_Pending = PendingAction::None;
+    Perform(run, path);
+  }
+}
+
+void DocumentViewerLayer::DrawSaveAsDialog() {
+  static const char *popup = "Save As";
+  if (m_SaveAsRequested) {
+    ImGui::OpenPopup(popup);
+    m_SaveAsRequested = false;
+  }
+  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_NoSavedSettings))
+    return;
+
+  ImGui::TextUnformatted("Save a copy to, and keep editing it:");
+  if (ImGui::IsWindowAppearing())
+    ImGui::SetKeyboardFocusHere();
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  bool submit = ImGui::InputText("##path", m_SaveAsBuffer,
+                                 sizeof(m_SaveAsBuffer),
+                                 ImGuiInputTextFlags_EnterReturnsTrue);
+  std::filesystem::path path = m_SaveAsBuffer;
+  std::error_code ec;
+  if (m_Document && path != m_Document->GetPath() &&
+      std::filesystem::exists(path, ec))
+    ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f},
+                       "A file with this name exists and will be replaced.");
+
+  bool save = ImGui::Button("Save") || submit;
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+    ImGui::CloseCurrentPopup();
+  // On failure the dialog closes too, and the toolbar says why.
+  if (save) {
+    SaveAs(path);
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 bool DocumentViewerLayer::CanEditDocument() const {
@@ -125,6 +297,8 @@ void DocumentViewerLayer::SetEditMode(bool edit) {
 
 void DocumentViewerLayer::OnUIRender() {
   DrawOpenDialog();
+  DrawUnsavedDialog();
+  DrawSaveAsDialog();
 
   // Always fill Ferret's dockspace. OnUIRender runs inside its "MyDockSpace"
   // window, so this gives the same ID. Docking into a split dockspace puts
@@ -146,7 +320,9 @@ void DocumentViewerLayer::OnUIRender() {
 
   // After drawing, not during: reopening replaces what the view drew from.
   if (std::optional<bool> edit = m_View.TakeEditRequest())
-    SetEditMode(*edit);
+    RequestEditMode(*edit);
+  if (m_View.TakeSaveRequest())
+    Save();
 
   if (m_ShowPerformance)
     DrawPerformance();
@@ -171,7 +347,7 @@ void DocumentViewerLayer::DrawOpenDialog() {
                                    ImGuiInputTextFlags_EnterReturnsTrue);
 
     if (ImGui::Button("Open") || submit) {
-      OpenDocument(m_PathBuffer);
+      RequestOpen(m_PathBuffer);
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -267,6 +443,12 @@ void DocumentViewerLayer::OnEvent(Event &e) {
 
   dispatcher.Dispatch<KeyPressedEvent>(
       BIND_EVENT_FN(DocumentViewerLayer::OnKeyPressedEvent));
+  // The app leaves closing to us (ClientControlsExitEvent), so unsaved
+  // changes can be saved first.
+  dispatcher.Dispatch<WindowCloseEvent>([this](WindowCloseEvent &) {
+    RequestExit();
+    return true;
+  });
 }
 
 bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
@@ -282,7 +464,13 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   if (ctrl) {
     switch (e.GetKeyCode()) {
     case KeyCode::E:
-      SetEditMode(!IsEditMode());
+      RequestEditMode(!IsEditMode());
+      return true;
+    case KeyCode::S:
+      if (shift)
+        RequestSaveAs();
+      else
+        Save();
       return true;
     case KeyCode::Z:
       if (shift)
@@ -297,7 +485,7 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
       RequestOpenDialog();
       return true;
     case KeyCode::W:
-      CloseDocument();
+      RequestClose();
       return true;
     case KeyCode::Equal: // Ctrl+= and Ctrl++ (same key)
     case KeyCode::KPAdd:

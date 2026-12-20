@@ -44,6 +44,8 @@ public:
   // True when opened by an edit module.
   bool IsEditable() const { return m_Document->AsEditable() != nullptr; }
   const std::filesystem::path &GetPath() const { return m_Path; }
+  // After Save As: the document now belongs to the new file.
+  void SetPath(std::filesystem::path path) { m_Path = std::move(path); }
 
 private:
   std::shared_ptr<LoadedModule> m_Module; // Must stay first

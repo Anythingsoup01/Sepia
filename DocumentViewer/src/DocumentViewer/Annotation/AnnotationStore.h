@@ -2,59 +2,91 @@
 
 #include "DocumentViewer/Annotation/Annotation.h"
 
-#include <functional>
+#include "DocumentCore/Edit.h"
+
 #include <string>
 #include <vector>
 
 namespace DocumentViewer {
 
-// The open document's highlights and notes, with undo. It doesn't know where
-// they are kept: the document loads them, and every change is handed to the
-// save function, which passes them back to the document's edit module.
+// The open document's highlights and notes, and the one undo history for
+// everything edited in it. Changes stay here until the document is saved;
+// the document loads them and its edit module stores them.
+//
+// A page edit (deleting, moving, rotating pages) moves annotations with
+// their pages, and is one undo step with that change. Undoing it here also
+// means undoing it in the document: Undo and Redo say when.
 class AnnotationStore {
 public:
-  using SaveFunction =
-      std::function<void(const std::vector<DocumentCore::Annotation> &)>;
-
   // Replaces everything, including undo. editable is false for a document
   // opened for viewing, or if its annotations couldn't be read (so they are
   // never overwritten); error says why, if anything went wrong.
   void Reset(const std::vector<DocumentCore::Annotation> &annotations,
-             bool editable, std::string error, SaveFunction save);
-  void Clear() { Reset({}, false, {}, {}); }
+             bool editable, std::string error);
+  void Clear() { Reset({}, false, {}); }
 
   bool CanEdit() const { return m_Editable; }
-  // Why loading or the last save failed; empty when all is well.
+  // Why loading or saving failed; empty when all is well.
   const std::string &GetError() const { return m_Error; }
   void SetError(std::string error) { m_Error = std::move(error); }
 
   const std::vector<Annotation> &GetAll() const { return m_Items; }
+  // The format neutral part, to save.
+  std::vector<DocumentCore::Annotation> GetForSaving() const;
   const Annotation *Find(uint64_t id) const;
+
+  // Changed since loading or MarkSaved.
+  bool IsModified() const { return m_Revision != m_SavedRevision; }
+  void MarkSaved() { m_SavedRevision = m_Revision; }
 
   // Each of these is one undo step. They do nothing unless CanEdit.
   uint64_t Add(Annotation annotation); // Returns the new id, or 0
   void Update(const Annotation &annotation); // Matched by Id
   void Remove(uint64_t id);
 
-  bool CanUndo() const { return m_Editable && !m_Undo.empty(); }
-  bool CanRedo() const { return m_Editable && !m_Redo.empty(); }
+  // Records a page edit the document has just made, as one undo step, and
+  // moves annotations with their pages: those on removed pages go.
+  void PagesMoved(const DocumentCore::PageMap &map);
+  // Records pages the document has just turned, as one undo step, turning
+  // their annotations with them. Each page comes with its size as shown
+  // before turning; degrees is a multiple of 90, clockwise.
+  struct TurnedPage {
+    uint32_t Page = 0;
+    DocumentCore::PageSize Size;
+  };
+  void PagesRotated(const std::vector<TurnedPage> &pages, int degrees);
+
+  // Page edit steps are kept even when annotations can't be edited.
+  bool CanUndo() const { return !m_Undo.empty(); }
+  bool CanRedo() const { return !m_Redo.empty(); }
+  // True when the next step was a page edit, which the document must undo
+  // (or redo) too, before Undo (or Redo) here.
+  bool UndoIsDocumentEdit() const;
+  bool RedoIsDocumentEdit() const;
   void Undo();
   void Redo();
+  // Forgets undo and redo, when the document can no longer follow them.
+  void ClearHistory();
 
 private:
-  void BeginChange(); // Records the state before a change, for undo
-  void Save();
+  struct Step {
+    std::vector<Annotation> Items; // As they were before the step
+    bool DocumentEdit = false;
+  };
+  void BeginChange(bool documentEdit);
 
 private:
   bool m_Editable = false;
   std::string m_Error;
-  SaveFunction m_Save;
 
   std::vector<Annotation> m_Items;
   uint64_t m_NextId = 1;
+  // Goes up with every change, undo or redo; saved state is a revision.
+  uint64_t m_Revision = 0;
+  uint64_t m_SavedRevision = 0;
 
-  std::vector<std::vector<Annotation>> m_Undo; // Oldest first
-  std::vector<std::vector<Annotation>> m_Redo;
+  std::vector<Step> m_Undo; // Oldest first
+  std::vector<Step> m_Redo;
 };
 
 } // namespace DocumentViewer

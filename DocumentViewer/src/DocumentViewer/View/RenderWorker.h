@@ -4,7 +4,6 @@
 
 #include <condition_variable>
 #include <deque>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -15,7 +14,8 @@ namespace DocumentViewer {
 // The one thread that renders pages from a document, shared by every view of
 // it (the main view, the thumbnails). Being the only thread that touches the
 // document is how the IDocument rule of one thread at a time is kept, so
-// nothing else may call the document while a RenderWorker for it exists.
+// nothing else may call the document while a RenderWorker for it exists,
+// except while holding the lock Pause returns.
 //
 // Each view is a client with its own queue. Clients added first go first: the
 // worker only picks from a client's queue when every earlier one is empty.
@@ -23,9 +23,8 @@ namespace DocumentViewer {
 // Page text, for selecting and highlighting, has a queue of its own that goes
 // before every render: it is asked for by the user and is quick to read.
 //
-// Tasks (saving annotations, say) go before everything, in order, and every
-// task posted runs, even if the worker is being destroyed: a save is never
-// lost by closing the document.
+// Pause lets another thread use the document for a moment (to save it),
+// without stopping the worker.
 class RenderWorker {
 public:
   struct Job {
@@ -61,8 +60,12 @@ public:
 
   bool IsRendering(uint32_t client);
 
-  // Runs task on the worker thread, where the document may be used.
-  void Post(std::function<void()> task);
+  // Waits for the document call in progress, then keeps the worker off the
+  // document until the returned lock is released. While it is held, the
+  // caller may use the document.
+  std::unique_lock<std::mutex> Pause() {
+    return std::unique_lock<std::mutex>(m_DocumentMutex);
+  }
 
   // Queues a page's text. The caller asks once per page.
   void RequestText(uint32_t page);
@@ -84,9 +87,9 @@ private:
   DocumentCore::IDocument &m_Document;
 
   std::mutex m_Mutex;
+  std::mutex m_DocumentMutex; // Held by whoever is using m_Document
   std::condition_variable m_WorkAvailable;
   std::vector<Client> m_Clients; // Guarded by m_Mutex
-  std::deque<std::function<void()>> m_Tasks; // Guarded by m_Mutex
   std::deque<uint32_t> m_TextQueue;   // Guarded by m_Mutex
   std::vector<TextResult> m_TextDone; // Guarded by m_Mutex
   bool m_Stop = false;

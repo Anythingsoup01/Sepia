@@ -19,6 +19,7 @@ ${PROJECT_SOURCE_DIR}/DocumentCore/src
 target_link_libraries(PDFEditModule
 DocumentCore
 poppler-cpp
+qpdf
 )
 
 target_compile_options(PDFEditModule PRIVATE

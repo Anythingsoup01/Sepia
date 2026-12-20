@@ -1,18 +1,31 @@
 #pragma once
 
 #include "DocumentCore/Edit.h"
+#include "DocumentCore/Module.h"
 #include "PDF/PDFDocument.h"
 
+#include <filesystem>
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
+
+class QPDF;
 
 namespace PDFEdit {
 
-// A PDF opened for editing. Viewing (pages, text) is the view module's
-// PDFDocument, compiled into this library too; editing is added here, and
-// is where PDF specific editing code goes.
+// A PDF opened for editing. Its state is the PDF's bytes in memory: qpdf
+// parses them to edit, and the view module's PDFDocument (Poppler) renders
+// from them. An edit changes the qpdf copy, writes new bytes and reloads
+// both, so what is drawn is always exactly what would be saved. Undo keeps
+// earlier versions' bytes.
+//
+// Neither reads the file on disk after opening, so saving over it is safe.
 class PDFEditDocument : public DocumentCore::IEditableDocument {
 public:
-  explicit PDFEditDocument(std::unique_ptr<PDF::PDFDocument> document);
+  static std::unique_ptr<PDFEditDocument>
+  Open(const std::filesystem::path &path, DocumentCore::OpenError &error);
+  ~PDFEditDocument() override;
 
   // IDocument, from the view side
   uint32_t GetPageCount() const override;
@@ -26,11 +39,57 @@ public:
 
   // IEditableDocument
   uint32_t GetEditFeatures() const override;
+
+  bool DeletePages(const std::vector<uint32_t> &pages,
+                   DocumentCore::PageMap &map, std::string &error) override;
+  bool RotatePages(const std::vector<uint32_t> &pages, int degrees,
+                   std::string &error) override;
+  bool MovePages(const std::vector<uint32_t> &pages, uint32_t before,
+                 DocumentCore::PageMap &map, std::string &error) override;
+  bool InsertBlankPages(uint32_t at, uint32_t count,
+                        DocumentCore::PageSize size,
+                        DocumentCore::PageMap &map,
+                        std::string &error) override;
+  bool InsertPagesFrom(const std::filesystem::path &source, uint32_t at,
+                       DocumentCore::PageMap &map,
+                       std::string &error) override;
+
+  bool CanUndo() const override { return !m_Undo.empty(); }
+  bool CanRedo() const override { return !m_Redo.empty(); }
+  bool Undo(std::string &error) override;
+  bool Redo(std::string &error) override;
+
+  bool IsModified() const override { return m_Bytes != m_Saved; }
+  const std::filesystem::path &GetPath() const override { return m_Path; }
+  bool Save(const std::filesystem::path &path, std::string &error) override;
+
   bool SaveAnnotations(const std::vector<DocumentCore::Annotation> &annotations,
                        std::string &error) override;
 
 private:
-  std::unique_ptr<PDF::PDFDocument> m_Document;
+  using Bytes = std::shared_ptr<const std::string>;
+
+  PDFEditDocument() = default;
+
+  // Makes bytes the current state: parses them with qpdf and Poppler.
+  bool Load(Bytes bytes, std::string &error);
+  // Runs edit on the qpdf copy as one undo step. If map is given, it is
+  // filled with where each page went. On failure nothing changes.
+  bool Edit(const std::function<void(QPDF &)> &edit,
+            DocumentCore::PageMap *map, std::string &error);
+  void TrimUndo();
+
+private:
+  std::filesystem::path m_Path;
+
+  // Members that read from bytes come after them, so they go first.
+  Bytes m_Bytes; // The current state
+  Bytes m_Saved; // What is on disk, to tell if there are changes
+  std::unique_ptr<QPDF> m_Pdf;              // Reads from m_Bytes
+  std::unique_ptr<PDF::PDFDocument> m_View; // Reads from m_Bytes
+
+  std::vector<Bytes> m_Undo; // Oldest first
+  std::vector<Bytes> m_Redo;
 };
 
 } // namespace PDFEdit

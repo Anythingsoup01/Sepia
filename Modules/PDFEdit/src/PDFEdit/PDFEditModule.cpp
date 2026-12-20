@@ -9,8 +9,7 @@ bool PDFEditModule::CanOpen(const std::filesystem::path &path) const {
 
 DocumentCore::OpenResult PDFEditModule::Open(const std::filesystem::path &path) {
   DocumentCore::OpenResult result;
-  if (auto document = PDF::PDFDocument::Open(path, result.Error))
-    result.Document = std::make_unique<PDFEditDocument>(std::move(document));
+  result.Document = PDFEditDocument::Open(path, result.Error);
   return result;
 }
 
