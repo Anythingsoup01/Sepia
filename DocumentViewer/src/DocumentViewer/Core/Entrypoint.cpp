@@ -28,6 +28,30 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
 
       ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Edit")) {
+      DocumentViewer::DocumentView &view = layer->GetView();
+      if (ImGui::MenuItem("Undo", "Ctrl+Z", false, view.CanUndo()))
+        view.Undo();
+      if (ImGui::MenuItem("Redo", "Ctrl+Y", false, view.CanRedo()))
+        view.Redo();
+      ImGui::Separator();
+      // Reopens the document with its edit module, or back with the viewer.
+      if (ImGui::MenuItem("Edit Mode", "Ctrl+E", layer->IsEditMode(),
+                          layer->CanEditDocument()))
+        layer->SetEditMode(!layer->IsEditMode());
+      using DocumentViewer::EditTool;
+      if (ImGui::MenuItem("Select", "V", view.GetTool() == EditTool::Select,
+                          view.HasTool(EditTool::Select)))
+        view.SetTool(EditTool::Select);
+      if (ImGui::MenuItem("Highlight", "H",
+                          view.GetTool() == EditTool::Highlight,
+                          view.HasTool(EditTool::Highlight)))
+        view.SetTool(EditTool::Highlight);
+      if (ImGui::MenuItem("Note", "N", view.GetTool() == EditTool::Note,
+                          view.HasTool(EditTool::Note)))
+        view.SetTool(EditTool::Note);
+      ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("View")) {
       DocumentViewer::DocumentView &view = layer->GetView();
       bool open = view.HasDocument();

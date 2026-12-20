@@ -20,5 +20,7 @@ add_subdirectory(DocumentCore)
 
 add_subdirectory(Modules/PDF)
 
+add_subdirectory(Modules/PDFEdit)
+
 add_subdirectory(DocumentViewer)
 

@@ -15,8 +15,8 @@ RenderWorker::~RenderWorker() {
     m_Stop = true;
   }
   m_WorkAvailable.notify_one();
-  // Waits for a render in progress to finish; pages render in well under a
-  // second, so closing a document never hangs for long.
+  // Waits for a render in progress, and every task posted, to finish. Pages
+  // render in well under a second, so closing a document never hangs long.
   m_Thread.join();
 }
 
@@ -67,27 +67,78 @@ bool RenderWorker::IsRendering(uint32_t client) {
   return m_Clients[client].InFlight.has_value();
 }
 
+void RenderWorker::Post(std::function<void()> task) {
+  {
+    std::lock_guard lock(m_Mutex);
+    m_Tasks.push_back(std::move(task));
+  }
+  m_WorkAvailable.notify_one();
+}
+
+void RenderWorker::RequestText(uint32_t page) {
+  {
+    std::lock_guard lock(m_Mutex);
+    m_TextQueue.push_back(page);
+  }
+  m_WorkAvailable.notify_one();
+}
+
+void RenderWorker::TakeText(std::vector<TextResult> &out) {
+  std::lock_guard lock(m_Mutex);
+  for (TextResult &result : m_TextDone)
+    out.push_back(std::move(result));
+  m_TextDone.clear();
+}
+
 void RenderWorker::WorkerLoop() {
   auto hasWork = [this] {
-    return std::any_of(m_Clients.begin(), m_Clients.end(),
+    return !m_Tasks.empty() || !m_TextQueue.empty() ||
+           std::any_of(m_Clients.begin(), m_Clients.end(),
                        [](const Client &c) { return !c.Queue.empty(); });
   };
 
   for (;;) {
+    std::function<void()> task;
+    std::optional<uint32_t> textPage;
     Job job;
     uint32_t client = 0;
     {
       std::unique_lock lock(m_Mutex);
       m_WorkAvailable.wait(lock, [&] { return m_Stop || hasWork(); });
-      if (m_Stop)
+
+      if (!m_Tasks.empty()) {
+        // Tasks first, and still run when stopping.
+        task = std::move(m_Tasks.front());
+        m_Tasks.pop_front();
+      } else if (m_Stop) {
         return;
-      // The first client with work, so the main view beats the thumbnails.
-      while (m_Clients[client].Queue.empty())
-        ++client;
-      Client &c = m_Clients[client];
-      job = c.Queue.front();
-      c.Queue.pop_front();
-      c.InFlight = job;
+      } else if (!m_TextQueue.empty()) {
+        // Text first: the user is waiting on it to select.
+        textPage = m_TextQueue.front();
+        m_TextQueue.pop_front();
+      } else {
+        // The first client with work, so the main view beats the thumbnails.
+        while (m_Clients[client].Queue.empty())
+          ++client;
+        Client &c = m_Clients[client];
+        job = c.Queue.front();
+        c.Queue.pop_front();
+        c.InFlight = job;
+      }
+    }
+
+    if (task) {
+      task();
+      continue;
+    }
+
+    if (textPage) {
+      TextResult result;
+      result.Page = *textPage;
+      result.Ok = m_Document.GetPageText(*textPage, result.Words);
+      std::lock_guard lock(m_Mutex);
+      m_TextDone.push_back(std::move(result));
+      continue;
     }
 
     Result result;

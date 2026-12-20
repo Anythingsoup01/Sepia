@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace DocumentViewer {
@@ -40,6 +41,8 @@ public:
 
   DocumentCore::IDocument *operator->() { return m_Document.get(); }
   DocumentCore::IDocument &Get() { return *m_Document; }
+  // True when opened by an edit module.
+  bool IsEditable() const { return m_Document->AsEditable() != nullptr; }
   const std::filesystem::path &GetPath() const { return m_Path; }
 
 private:
@@ -48,31 +51,51 @@ private:
   std::filesystem::path m_Path;
 };
 
+enum class OpenMode {
+  View, // The format's view module: read only
+  Edit, // The format's edit module, loaded only for this
+};
+
 struct OpenDocumentResult {
   std::unique_ptr<Document> Doc; // Null on failure
   std::string Error;             // Why it failed, for the user
 };
 
 // Finds the module for a file by its extension, loads it the first time it is
-// needed, and lets it unload when its last document closes.
+// needed, and lets it unload when its last document closes. Each format has
+// a view module and may have an edit module; which one opens a file depends
+// on the OpenMode.
 class ModuleLoader {
 public:
   ModuleLoader();
 
-  OpenDocumentResult Open(const std::filesystem::path &path);
+  OpenDocumentResult Open(const std::filesystem::path &path,
+                          OpenMode mode = OpenMode::View);
 
   // True while the module's library is loaded, for the debug overlay.
   bool IsLoaded(const std::string &libraryName) const;
 
+  // One shared library, view or edit.
+  struct Library {
+    std::string Name;                   // "PDFModule" is libPDFModule.so
+    std::weak_ptr<LoadedModule> Loaded; // Empty while unloaded
+  };
   struct ModuleInfo {
-    std::string LibraryName;             // "PDFModule" is libPDFModule.so
     std::vector<std::string> Extensions; // Lowercase, with the dot
-    std::weak_ptr<LoadedModule> Loaded;  // Empty while unloaded
+    Library View;
+    Library Edit; // Empty Name: the format can't be edited
   };
   const std::vector<ModuleInfo> &GetModules() const { return m_Modules; }
 
+  // True if files like path have an edit module.
+  bool CanEdit(const std::filesystem::path &path) const;
+
 private:
-  std::shared_ptr<LoadedModule> Load(ModuleInfo &info, std::string &error);
+  const ModuleInfo *FindModule(const std::filesystem::path &path) const;
+  ModuleInfo *FindModule(const std::filesystem::path &path) {
+    return const_cast<ModuleInfo *>(std::as_const(*this).FindModule(path));
+  }
+  std::shared_ptr<LoadedModule> Load(Library &library, std::string &error);
   std::filesystem::path FindLibrary(const std::string &fileName) const;
 
 private:

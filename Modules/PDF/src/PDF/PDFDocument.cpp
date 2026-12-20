@@ -1,9 +1,15 @@
 #include "PDF/PDFDocument.h"
 
+#include "DocumentCore/AnnotationFile.h"
+
 #include <poppler/cpp/poppler-document.h>
 #include <poppler/cpp/poppler-image.h>
 #include <poppler/cpp/poppler-page-renderer.h>
 #include <poppler/cpp/poppler-page.h>
+
+#include <array>
+#include <fstream>
+#include <string_view>
 
 namespace PDF {
 
@@ -26,7 +32,58 @@ static DocumentCore::PageSize GetDisplaySize(const poppler::page &page) {
   return size;
 }
 
-PDFDocument::PDFDocument(poppler::document *doc) : m_Document(doc) {
+// The PDF spec says a file starts with "%PDF-", but readers accept it
+// anywhere in the first 1024 bytes, since some files have junk before it.
+static constexpr size_t HeaderSearchBytes = 1024;
+static constexpr std::string_view HeaderMagic = "%PDF-";
+
+bool PDFDocument::HasPDFHeader(const std::filesystem::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file)
+    return false;
+
+  std::array<char, HeaderSearchBytes> buffer{};
+  file.read(buffer.data(), buffer.size());
+  std::string_view head(buffer.data(), static_cast<size_t>(file.gcount()));
+  return head.find(HeaderMagic) != std::string_view::npos;
+}
+
+std::unique_ptr<PDFDocument>
+PDFDocument::Open(const std::filesystem::path &path,
+                  DocumentCore::OpenError &error) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) {
+    error = DocumentCore::OpenError::FileNotFound;
+    return nullptr;
+  }
+  if (!HasPDFHeader(path)) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+
+  // Poppler gives no reason when loading fails. The file exists and has a PDF
+  // header, so the likeliest cause is a damaged file.
+  std::unique_ptr<poppler::document> doc(
+      poppler::document::load_from_file(path.string()));
+  if (!doc) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+  if (doc->is_locked()) {
+    error = DocumentCore::OpenError::PasswordRequired;
+    return nullptr;
+  }
+  if (doc->pages() <= 0) {
+    error = DocumentCore::OpenError::InvalidFormat;
+    return nullptr;
+  }
+
+  error = DocumentCore::OpenError::None;
+  return std::make_unique<PDFDocument>(doc.release(), path);
+}
+
+PDFDocument::PDFDocument(poppler::document *doc, std::filesystem::path path)
+    : m_Document(doc), m_Path(std::move(path)) {
   int count = m_Document->pages();
   m_PageSizes.resize(count > 0 ? count : 0);
 
@@ -95,6 +152,45 @@ bool PDFDocument::RenderPage(uint32_t index, float scale,
     }
   }
   return true;
+}
+
+bool PDFDocument::GetPageText(uint32_t index,
+                              std::vector<DocumentCore::TextWord> &out) {
+  out.clear();
+  if (index >= m_PageSizes.size())
+    return false;
+
+  std::unique_ptr<poppler::page> page(
+      m_Document->create_page(static_cast<int>(index)));
+  if (!page)
+    return false;
+
+  // text_list lays the page out at 72 DPI with its rotation applied, from the
+  // crop box's top left: the same points and orientation render_page uses.
+  std::vector<poppler::text_box> boxes = page->text_list();
+  out.reserve(boxes.size());
+  for (const poppler::text_box &box : boxes) {
+    poppler::rectf r = box.bbox();
+    DocumentCore::TextWord word;
+    word.Box = {static_cast<float>(r.left()), static_cast<float>(r.top()),
+                static_cast<float>(r.right()), static_cast<float>(r.bottom())};
+    if (word.Box.Width() <= 0.0f || word.Box.Height() <= 0.0f)
+      continue;
+
+    poppler::byte_array utf8 = box.text().to_utf8();
+    while (!utf8.empty() && utf8.back() == '\0')
+      utf8.pop_back();
+    word.Text.assign(utf8.begin(), utf8.end());
+    word.SpaceAfter = box.has_space_after();
+    out.push_back(std::move(word));
+  }
+  return true;
+}
+
+bool PDFDocument::LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
+                                  std::string &error) {
+  return DocumentCore::AnnotationFile::Load(
+      DocumentCore::AnnotationFile::For(m_Path), out, error);
 }
 
 } // namespace PDF

@@ -1,7 +1,8 @@
 #pragma once
 
-#include "DocumentCore/Document.h"
+#include "DocumentCore/Module.h"
 
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -12,21 +13,37 @@ class page;
 
 namespace PDF {
 
-// A PDF opened with poppler-cpp. Poppler reads the file on demand, so opening
-// costs the cross reference table and page tree, not the page contents.
+// A PDF opened with poppler-cpp, for viewing. Poppler reads the file on
+// demand, so opening costs the cross reference table and page tree, not the
+// page contents. The edit module builds on it (PDFEditDocument).
 class PDFDocument : public DocumentCore::IDocument {
 public:
+  // True if the file has a PDF header. Doesn't parse it.
+  static bool HasPDFHeader(const std::filesystem::path &path);
+  // Opens path; null with error set if it can't be.
+  static std::unique_ptr<PDFDocument> Open(const std::filesystem::path &path,
+                                           DocumentCore::OpenError &error);
+
   // Takes ownership of doc, which must be unlocked and have at least one page.
-  explicit PDFDocument(poppler::document *doc);
+  PDFDocument(poppler::document *doc, std::filesystem::path path);
   ~PDFDocument() override;
+
+  const std::filesystem::path &GetPath() const { return m_Path; }
 
   uint32_t GetPageCount() const override;
   DocumentCore::PageSize GetPageSize(uint32_t index) const override;
   bool RenderPage(uint32_t index, float scale,
                   DocumentCore::PageBitmap &out) override;
+  bool GetPageText(uint32_t index,
+                   std::vector<DocumentCore::TextWord> &out) override;
+  // Poppler can't write PDFs, so annotations are kept beside the file
+  // (DocumentCore::AnnotationFile) for now.
+  bool LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
+                       std::string &error) override;
 
 private:
   std::unique_ptr<poppler::document> m_Document;
+  std::filesystem::path m_Path;
   // Read once in the constructor: the viewer asks for every page's size to
   // lay out the document, often every frame.
   std::vector<DocumentCore::PageSize> m_PageSizes;

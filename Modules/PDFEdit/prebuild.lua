@@ -1,0 +1,30 @@
+-- The PDF edit module. A shared library the app loads with dlopen only when a
+-- PDF is reopened for editing, so editing code costs nothing while viewing.
+-- It compiles the view module's PDFDocument in for pages and text, and adds
+-- the editing side. Only the DocumentModule_* functions are exported.
+Project = {
+	name = "PDFEditModule",
+	language = "C++",
+	dialect = "20",
+	kind = "SharedLib",
+
+	files = {
+		"src/**.cpp",
+		"src/**.h",
+		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFDocument.cpp",
+		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFDocument.h",
+	},
+
+	includedirs = {
+		"src",
+		"${WORKSPACEDIR}/Modules/PDF/src",
+		"${WORKSPACEDIR}/DocumentCore/src",
+	},
+
+	links = {
+		"DocumentCore",
+		"poppler-cpp",
+	},
+
+	flags = { "-fPIC", "-fvisibility=hidden" },
+}

@@ -24,8 +24,11 @@ struct OpenResult {
   OpenError Error = OpenError::None;
 };
 
-// One file format (PDF, and later others). Each module is its own shared
-// library, loaded only when a file of its type is opened.
+// One file format (PDF, and later others). Each format has a view module,
+// loaded when a file of its type is opened, and may have an edit module,
+// loaded only when a document is reopened for editing. Both are their own
+// shared library with the same entry points; an edit module's documents are
+// IEditableDocuments (IDocument::AsEditable is not null).
 class IDocumentModule {
 public:
   virtual ~IDocumentModule() = default;
@@ -47,7 +50,9 @@ public:
 // What a module's shared library exports, found with dlsym by name.
 // Raise the version when the classes above change, so a module built
 // against an older header is refused instead of crashing.
-#define DOCUMENT_MODULE_API_VERSION 1
+// 2: IDocument::GetPageText
+// 3: annotations, IEditableDocument and edit modules
+#define DOCUMENT_MODULE_API_VERSION 3
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

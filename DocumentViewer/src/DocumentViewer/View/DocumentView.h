@@ -1,5 +1,7 @@
 #pragma once
 
+#include "DocumentCore/Edit.h"
+#include "DocumentViewer/Annotation/AnnotationStore.h"
 #include "DocumentViewer/View/PageCache.h"
 #include "DocumentViewer/View/PageLayout.h"
 #include "DocumentViewer/View/PageSidebar.h"
@@ -8,17 +10,29 @@
 #include <imgui.h>
 
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace DocumentViewer {
 
+// What a click or drag on a page does in edit mode.
+enum class EditTool {
+  Select,    // Pick an annotation to move, recolour, edit or delete
+  Highlight, // Drag across text to highlight it
+  Note,      // Click to place a note
+};
+
 // The document area: the page sidebar on the left, and every page in a
 // vertical strip on the right, drawn only where it is on screen, with zoom
-// and page navigation.
+// and page navigation. Annotations are drawn over the pages. When the document
+// was opened by its format's edit module, the view is in edit mode and they
+// can be added and changed.
 class DocumentView {
 public:
-  // Pass nullptr to clear. The view copies the page sizes up front; after
-  // that only the render worker's thread uses the document.
+  // Pass nullptr to clear. The view reads the page sizes and annotations up
+  // front; after that only the render worker's thread uses the document.
   void SetDocument(DocumentCore::IDocument *document, size_t cacheBudgetBytes,
                    size_t thumbnailBudgetBytes);
   bool HasDocument() const { return m_Cache != nullptr; }
@@ -39,6 +53,30 @@ public:
 
   bool &ShowSidebar() { return m_ShowSidebar; }
 
+  // Edit mode is a document opened by an edit module. The view can't reopen
+  // the document itself: the Edit button leaves a request for its owner.
+  bool IsEditing() const { return m_Editable != nullptr; }
+  // Whether this kind of document has an edit module, for the Edit button.
+  void SetEditAvailable(bool available) { m_EditAvailable = available; }
+  // The mode the user asked for with the Edit button, once.
+  std::optional<bool> TakeEditRequest() {
+    return std::exchange(m_EditRequest, std::nullopt);
+  }
+
+  // Tools come from the edit module's features.
+  bool HasTool(EditTool tool) const;
+  EditTool GetTool() const { return m_Tool; }
+  void SetTool(EditTool tool);
+
+  // To keep the place when the document is reopened in the other mode.
+  ImVec2 GetScroll() const { return m_Scroll; }
+  void SetScroll(ImVec2 scroll) { m_PendingScroll = scroll; }
+
+  bool CanUndo() const;
+  bool CanRedo() const;
+  void Undo();
+  void Redo();
+
   const PageCacheStats *GetCacheStats() const;
   const PageCacheStats *GetThumbnailStats() const;
   void SetCacheBudget(size_t bytes);
@@ -47,8 +85,60 @@ public:
   static constexpr float MaxZoom = 5.0f;
 
 private:
+  // A page on screen this frame.
+  struct VisiblePage {
+    uint32_t Page = 0;
+    ImVec2 Min, Max; // Screen position
+  };
+  // A position on a page, in points.
+  struct PagePoint {
+    uint32_t Page = 0;
+    ImVec2 Point;
+  };
+  // A page's words, read by the render worker when first needed.
+  struct PageText {
+    bool Requested = false;
+    bool Ready = false;
+    std::vector<DocumentCore::TextWord> Words;
+  };
+  // A mouse drag on a page, started this frame or earlier.
+  struct Drag {
+    enum Kind { Highlight, MoveNote } Type = Highlight;
+    uint32_t Page = 0;
+    ImVec2 Start, Current; // Page points
+    uint64_t Note = 0;     // MoveNote: the note and where it started
+    ImVec2 NoteStart;
+  };
+  struct HighlightShape {
+    std::vector<DocumentCore::Rect> Rects;
+    std::string Quote;
+  };
+
   void DrawToolbar();
+  void DrawEditTools();
   void DrawPages();
+  void HandleShortcuts();
+
+  // Annotations
+  void SaveAnnotations(const std::vector<DocumentCore::Annotation> &annotations);
+  void UpdateSaveStatus();
+  void UpdateText();
+  void HandlePageInput(float scale);
+  void FinishDrag(float scale);
+  HighlightShape GetHighlightShape(const Drag &drag, float scale) const;
+  void DrawAnnotations(ImDrawList *drawList, const VisiblePage &page,
+                       float scale);
+  void DrawNote(ImDrawList *drawList, ImVec2 min, uint32_t color,
+                bool selected) const;
+  void OpenEditor(uint64_t id, ImVec2 screenPos); // 0: m_PendingNote
+  void DrawEditor();
+  void CloseEditor();
+  void SetColor(uint32_t color);
+
+  const VisiblePage *FindVisible(uint32_t page) const;
+  std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
+  uint64_t HitTest(const PagePoint &at, float scale) const;
+  ImVec2 NotePosition(const Annotation &note) const; // Moved while dragged
 
   float GetScale() const; // View units per point at the current zoom
   float GetPageTop(uint32_t page) const;
@@ -73,6 +163,37 @@ private:
   ImVec2 m_ViewPos{0.0f, 0.0f};
   ImVec2 m_ViewSize{0.0f, 0.0f};
   ImVec2 m_Scroll{0.0f, 0.0f};
+
+  // Annotations
+  AnnotationStore m_Annotations;
+  // Edit mode: the document's editing side, and what it supports.
+  DocumentCore::IEditableDocument *m_Editable = nullptr;
+  uint32_t m_EditFeatures = 0; // DocumentCore::EditFeature flags
+  bool m_EditAvailable = false;
+  std::optional<bool> m_EditRequest;
+  // The last save's result, set by the render worker.
+  struct SaveStatus {
+    std::mutex Mutex;
+    std::optional<std::string> Error; // Empty string: saved
+  };
+  std::shared_ptr<SaveStatus> m_SaveStatus;
+
+  std::vector<PageText> m_Text;        // One per page
+  std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse
+  EditTool m_Tool = EditTool::Highlight;
+  uint32_t m_Color = DefaultAnnotationColor;
+  uint64_t m_Selected = 0; // 0: none
+  std::optional<Drag> m_Drag;
+
+  // The note being placed: only added once it has text.
+  std::optional<Annotation> m_PendingNote;
+  // The text editor popup
+  uint64_t m_EditorId = 0; // 0: m_PendingNote
+  bool m_EditorOpen = false;
+  bool m_EditorRequested = false;
+  bool m_EditorDelete = false;
+  ImVec2 m_EditorPos;
+  char m_EditorBuffer[4096] = {};
 };
 
 } // namespace DocumentViewer

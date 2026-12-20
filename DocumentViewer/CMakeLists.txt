@@ -2,6 +2,7 @@ add_executable(DocumentViewer)
 
 set_property(TARGET DocumentViewer PROPERTY CXX_STANDARD 20)
 target_sources(DocumentViewer PRIVATE
+src/DocumentViewer/Annotation/AnnotationStore.cpp
 src/DocumentViewer/Core/Entrypoint.cpp
 src/DocumentViewer/Document/ModuleLoader.cpp
 src/DocumentViewer/Layer/DocumentViewerLayer.cpp
@@ -9,6 +10,9 @@ src/DocumentViewer/View/DocumentView.cpp
 src/DocumentViewer/View/PageCache.cpp
 src/DocumentViewer/View/PageSidebar.cpp
 src/DocumentViewer/View/RenderWorker.cpp
+src/DocumentViewer/View/TextSelection.cpp
+src/DocumentViewer/Annotation/Annotation.h
+src/DocumentViewer/Annotation/AnnotationStore.h
 src/DocumentViewer/Document/ModuleLoader.h
 src/DocumentViewer/Layer/DocumentViewerLayer.h
 src/DocumentViewer/View/DocumentView.h
@@ -16,6 +20,7 @@ src/DocumentViewer/View/PageCache.h
 src/DocumentViewer/View/PageLayout.h
 src/DocumentViewer/View/PageSidebar.h
 src/DocumentViewer/View/RenderWorker.h
+src/DocumentViewer/View/TextSelection.h
 )
 
 target_include_directories(DocumentViewer PRIVATE

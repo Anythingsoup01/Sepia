@@ -61,13 +61,14 @@ void DocumentViewerLayer::UpdateMemoryUsage() {
     m_ResidentBytes = resident * static_cast<size_t>(sysconf(_SC_PAGESIZE));
 }
 
-void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path) {
+void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
+                                       DocumentViewer::OpenMode mode) {
   // Close the current document first, so opening a file of the same type
   // reuses the loaded module while one of another type lets it unload.
   CloseDocument();
 
   auto start = std::chrono::steady_clock::now();
-  DocumentViewer::OpenDocumentResult result = m_Loader.Open(path);
+  DocumentViewer::OpenDocumentResult result = m_Loader.Open(path, mode);
   auto end = std::chrono::steady_clock::now();
   m_OpenTimeMs = std::chrono::duration<float, std::milli>(end - start).count();
 
@@ -81,14 +82,45 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path) {
   m_Document = std::move(result.Doc);
   m_View.SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
                      ThumbnailBudgetBytes);
+  m_View.SetEditAvailable(m_Loader.CanEdit(path));
   Application::Get().GetSettings().Set("last-open-path", path.string());
-  FE_CLI_INFO("Opened {} ({} pages) in {:.2f} ms", path.string(),
-              m_View.GetPageCount(), m_OpenTimeMs);
+  FE_CLI_INFO("Opened {} ({} pages{}) in {:.2f} ms", path.string(),
+              m_View.GetPageCount(), IsEditMode() ? ", for editing" : "",
+              m_OpenTimeMs);
 }
 
 void DocumentViewerLayer::CloseDocument() {
-  m_View.SetDocument(nullptr, 0, 0); // Stops the render thread first
+  // Stops the render thread first, which finishes any annotation save.
+  m_View.SetDocument(nullptr, 0, 0);
   m_Document.reset();
+}
+
+bool DocumentViewerLayer::CanEditDocument() const {
+  return m_Document && m_Loader.CanEdit(m_Document->GetPath());
+}
+
+void DocumentViewerLayer::SetEditMode(bool edit) {
+  if (!m_Document || edit == IsEditMode() || (edit && !CanEditDocument()))
+    return;
+
+  std::filesystem::path path = m_Document->GetPath();
+  ImVec2 scroll = m_View.GetScroll();
+  auto mode = edit ? DocumentViewer::OpenMode::Edit
+                   : DocumentViewer::OpenMode::View;
+
+  // Close before reopening: the worker finishes pending saves, so the other
+  // module reads the latest annotations, and the old module can unload.
+  OpenDocument(path, mode);
+  if (!m_Document) {
+    // The other module couldn't open it: go back to how it was.
+    std::string error = m_LastError;
+    OpenDocument(path, edit ? DocumentViewer::OpenMode::View
+                            : DocumentViewer::OpenMode::Edit);
+    m_LastError = error;
+  }
+  // Zoom is the view's own, so the same scroll is the same place.
+  if (m_Document)
+    m_View.SetScroll(scroll);
 }
 
 void DocumentViewerLayer::OnUIRender() {
@@ -111,6 +143,10 @@ void DocumentViewerLayer::OnUIRender() {
     ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", m_LastError.c_str());
   m_View.Draw();
   ImGui::End();
+
+  // After drawing, not during: reopening replaces what the view drew from.
+  if (std::optional<bool> edit = m_View.TakeEditRequest())
+    SetEditMode(*edit);
 
   if (m_ShowPerformance)
     DrawPerformance();
@@ -212,11 +248,15 @@ void DocumentViewerLayer::DrawPerformance() {
 
   ImGui::SeparatorText("Modules");
   for (const auto &info : m_Loader.GetModules()) {
-    auto loaded = info.Loaded.lock();
-    ImGui::Text("%s: %s", info.LibraryName.c_str(),
-                loaded ? "loaded" : "not loaded");
-    if (loaded && ImGui::IsItemHovered())
-      ImGui::SetTooltip("%s", loaded->GetPath().c_str());
+    for (const auto *library : {&info.View, &info.Edit}) {
+      if (library->Name.empty())
+        continue;
+      auto loaded = library->Loaded.lock();
+      ImGui::Text("%s: %s", library->Name.c_str(),
+                  loaded ? "loaded" : "not loaded");
+      if (loaded && ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", loaded->GetPath().c_str());
+    }
   }
 
   ImGui::End();
@@ -230,11 +270,29 @@ void DocumentViewerLayer::OnEvent(Event &e) {
 }
 
 bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
+  // Keys typed into a text box (a note, the page number) are its own.
+  if (ImGui::GetIO().WantTextInput)
+    return false;
+
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
               Input::IsKeyPressed(KeyCode::LeftControl);
+  bool shift = Input::IsKeyPressed(KeyCode::RightShift) ||
+               Input::IsKeyPressed(KeyCode::LeftShift);
 
   if (ctrl) {
     switch (e.GetKeyCode()) {
+    case KeyCode::E:
+      SetEditMode(!IsEditMode());
+      return true;
+    case KeyCode::Z:
+      if (shift)
+        m_View.Redo();
+      else
+        m_View.Undo();
+      return true;
+    case KeyCode::Y:
+      m_View.Redo();
+      return true;
     case KeyCode::O:
       RequestOpenDialog();
       return true;

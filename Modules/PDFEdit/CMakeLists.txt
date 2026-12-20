@@ -1,0 +1,30 @@
+add_library(PDFEditModule SHARED)
+
+set_property(TARGET PDFEditModule PROPERTY CXX_STANDARD 20)
+target_sources(PDFEditModule PRIVATE
+src/PDFEdit/PDFEditDocument.cpp
+src/PDFEdit/PDFEditModule.cpp
+${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.cpp
+src/PDFEdit/PDFEditDocument.h
+src/PDFEdit/PDFEditModule.h
+${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.h
+)
+
+target_include_directories(PDFEditModule PRIVATE
+src
+${PROJECT_SOURCE_DIR}/Modules/PDF/src
+${PROJECT_SOURCE_DIR}/DocumentCore/src
+)
+
+target_link_libraries(PDFEditModule
+DocumentCore
+poppler-cpp
+)
+
+target_compile_options(PDFEditModule PRIVATE
+-fPIC
+-fvisibility=hidden
+)
+
+
+

@@ -52,7 +52,7 @@ static std::string ToLower(std::string text) {
 ModuleLoader::ModuleLoader() {
   // Which module opens which files. Only this table is known up front: a
   // module's library is not touched until a matching file is opened.
-  m_Modules.push_back({"PDFModule", {".pdf"}, {}});
+  m_Modules.push_back({{".pdf"}, {"PDFModule", {}}, {"PDFEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. DOCUMENTVIEWER_MODULE_PATH, colon separated, to test other builds
@@ -98,13 +98,13 @@ ModuleLoader::FindLibrary(const std::string &fileName) const {
   return {};
 }
 
-std::shared_ptr<LoadedModule> ModuleLoader::Load(ModuleInfo &info,
+std::shared_ptr<LoadedModule> ModuleLoader::Load(Library &library,
                                                  std::string &error) {
   // Already loaded by another open document: share it.
-  if (auto loaded = info.Loaded.lock())
+  if (auto loaded = library.Loaded.lock())
     return loaded;
 
-  std::string fileName = "lib" + info.LibraryName + ".so";
+  std::string fileName = "lib" + library.Name + ".so";
   std::filesystem::path path = FindLibrary(fileName);
   if (path.empty()) {
     error = "Couldn't find " + fileName;
@@ -149,26 +149,41 @@ std::shared_ptr<LoadedModule> ModuleLoader::Load(ModuleInfo &info,
 
   FE_CLI_INFO("Loaded module {}", path.string());
   auto loaded = std::make_shared<LoadedModule>(handle, module, destroy, path);
-  info.Loaded = loaded;
+  library.Loaded = loaded;
   return loaded;
 }
 
-OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path) {
+const ModuleLoader::ModuleInfo *
+ModuleLoader::FindModule(const std::filesystem::path &path) const {
   std::string extension = ToLower(path.extension().string());
+  for (const ModuleInfo &info : m_Modules)
+    if (std::find(info.Extensions.begin(), info.Extensions.end(), extension) !=
+        info.Extensions.end())
+      return &info;
+  return nullptr;
+}
 
-  auto it = std::find_if(m_Modules.begin(), m_Modules.end(),
-                         [&](const ModuleInfo &info) {
-                           return std::find(info.Extensions.begin(),
-                                            info.Extensions.end(),
-                                            extension) != info.Extensions.end();
-                         });
-  if (it == m_Modules.end())
+bool ModuleLoader::CanEdit(const std::filesystem::path &path) const {
+  const ModuleInfo *info = FindModule(path);
+  return info && !info->Edit.Name.empty();
+}
+
+OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path,
+                                      OpenMode mode) {
+  ModuleInfo *info = FindModule(path);
+  if (!info) {
+    std::string extension = ToLower(path.extension().string());
     return {nullptr, "No module opens " +
                          (extension.empty() ? "files without an extension"
                                             : extension + " files")};
+  }
+
+  Library &library = mode == OpenMode::Edit ? info->Edit : info->View;
+  if (library.Name.empty())
+    return {nullptr, "This kind of document can't be edited"};
 
   std::string error;
-  std::shared_ptr<LoadedModule> module = Load(*it, error);
+  std::shared_ptr<LoadedModule> module = Load(library, error);
   if (!module)
     return {nullptr, error};
 
@@ -178,15 +193,24 @@ OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path) {
   if (!result.Document)
     return {nullptr, DocumentCore::OpenErrorToString(result.Error)};
 
+  if (mode == OpenMode::Edit && !result.Document->AsEditable()) {
+    // Destroy the document while its library is surely still loaded.
+    result.Document.reset();
+    return {nullptr, module->GetPath().string() + " is not an edit module"};
+  }
+
   return {std::make_unique<Document>(std::move(module),
                                      std::move(result.Document), path),
           {}};
 }
 
 bool ModuleLoader::IsLoaded(const std::string &libraryName) const {
-  for (const auto &info : m_Modules)
-    if (info.LibraryName == libraryName)
-      return !info.Loaded.expired();
+  for (const auto &info : m_Modules) {
+    if (info.View.Name == libraryName)
+      return !info.View.Loaded.expired();
+    if (info.Edit.Name == libraryName)
+      return !info.Edit.Loaded.expired();
+  }
   return false;
 }
 

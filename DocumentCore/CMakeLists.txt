@@ -2,8 +2,13 @@ add_library(DocumentCore STATIC)
 
 set_property(TARGET DocumentCore PROPERTY CXX_STANDARD 20)
 target_sources(DocumentCore PRIVATE
+src/DocumentCore/AnnotationFile.cpp
 src/DocumentCore/Document.cpp
+src/DocumentCore/Annotation.h
+src/DocumentCore/AnnotationFile.h
 src/DocumentCore/Document.h
+src/DocumentCore/Edit.h
+src/DocumentCore/Geometry.h
 src/DocumentCore/Module.h
 )
 

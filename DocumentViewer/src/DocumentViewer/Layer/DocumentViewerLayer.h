@@ -26,8 +26,16 @@ public:
 
   bool OnKeyPressedEvent(KeyPressedEvent &e);
 
-  void OpenDocument(const std::filesystem::path &path);
+  void OpenDocument(const std::filesystem::path &path,
+                    DocumentViewer::OpenMode mode = DocumentViewer::OpenMode::View);
   void CloseDocument();
+
+  // Edit mode reopens the open document with its format's edit module, and
+  // leaving it reopens it with the view module, keeping the place. If the
+  // other module can't open it, the document stays open as it was.
+  bool IsEditMode() const { return m_Document && m_Document->IsEditable(); }
+  bool CanEditDocument() const;
+  void SetEditMode(bool edit);
   // Shows the Open dialog on the next frame. Safe to call from the menu bar.
   void RequestOpenDialog() { m_OpenDialogRequested = true; }
   bool HasDocument() const { return m_Document != nullptr; }
