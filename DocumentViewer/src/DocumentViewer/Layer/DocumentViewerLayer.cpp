@@ -321,8 +321,6 @@ void DocumentViewerLayer::OnUIRender() {
   // After drawing, not during: reopening replaces what the view drew from.
   if (std::optional<bool> edit = m_View.TakeEditRequest())
     RequestEditMode(*edit);
-  if (m_View.TakeSaveRequest())
-    Save();
 
   if (m_ShowPerformance)
     DrawPerformance();

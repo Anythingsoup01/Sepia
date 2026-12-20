@@ -95,7 +95,6 @@ public:
   bool Save(const std::filesystem::path &path);
   // True once after the toolbar's Save button was pressed, for the owner,
   // who knows where the document is.
-  bool TakeSaveRequest() { return std::exchange(m_SaveRequested, false); }
 
   const PageCacheStats *GetCacheStats() const;
   const PageCacheStats *GetThumbnailStats() const;
@@ -152,6 +151,7 @@ private:
   void ForgetMissingSelection();
 
   void DrawToolbar();
+  void DrawStatusBar(); // Zoom and page number, under the pages
   void DrawEditTools();
   void DrawPages();
   void HandleShortcuts();
@@ -210,7 +210,7 @@ private:
   uint32_t m_EditFeatures = 0; // DocumentCore::EditFeature flags
   bool m_EditAvailable = false;
   std::optional<bool> m_EditRequest;
-  bool m_SaveRequested = false;
+  float m_EditToolsWidth = 0.0f; // As last drawn, to centre them
   // Read from the document while nothing else uses it, after each edit.
   bool m_DocumentModified = false;
   bool m_DocumentCanUndo = false;

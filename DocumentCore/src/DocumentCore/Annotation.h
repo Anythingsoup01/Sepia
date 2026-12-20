@@ -30,6 +30,11 @@ struct Annotation {
 
   // A note's text, or a comment on a highlight. May be empty for highlights.
   std::string Text;
+
+  // Where the module read it from, so saving can keep what this struct
+  // doesn't hold (an author, dates). Only the module that set it knows what
+  // it means; 0 is a new annotation. Everyone else copies it untouched.
+  uint64_t SourceKey = 0;
 };
 
 } // namespace DocumentCore

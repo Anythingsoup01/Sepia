@@ -53,7 +53,8 @@ public:
 // 2: IDocument::GetPageText
 // 3: annotations, IEditableDocument and edit modules
 // 4: page edits, undo and saving in IEditableDocument
-#define DOCUMENT_MODULE_API_VERSION 4
+// 5: Annotation::SourceKey, annotations saved by IEditableDocument::Save
+#define DOCUMENT_MODULE_API_VERSION 5
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

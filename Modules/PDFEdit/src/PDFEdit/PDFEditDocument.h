@@ -3,6 +3,7 @@
 #include "DocumentCore/Edit.h"
 #include "DocumentCore/Module.h"
 #include "PDF/PDFDocument.h"
+#include "PDFEdit/PDFAnnotations.h"
 
 #include <filesystem>
 #include <functional>
@@ -21,6 +22,10 @@ namespace PDFEdit {
 // earlier versions' bytes.
 //
 // Neither reads the file on disk after opening, so saving over it is safe.
+//
+// Highlights and notes are taken out of the working copy when it opens, for
+// the viewer to edit and draw, and written back into the file on saving.
+// Annotations from an older sidecar file are moved into the PDF the same way.
 class PDFEditDocument : public DocumentCore::IEditableDocument {
 public:
   static std::unique_ptr<PDFEditDocument>
@@ -59,12 +64,14 @@ public:
   bool Undo(std::string &error) override;
   bool Redo(std::string &error) override;
 
-  bool IsModified() const override { return m_Bytes != m_Saved; }
+  // Sidecar annotations count as a change until saved into the PDF.
+  bool IsModified() const override {
+    return m_Bytes != m_Saved || m_SidecarPending;
+  }
   const std::filesystem::path &GetPath() const override { return m_Path; }
-  bool Save(const std::filesystem::path &path, std::string &error) override;
-
-  bool SaveAnnotations(const std::vector<DocumentCore::Annotation> &annotations,
-                       std::string &error) override;
+  bool Save(const std::filesystem::path &path,
+            const std::vector<DocumentCore::Annotation> &annotations,
+            std::string &error) override;
 
 private:
   using Bytes = std::shared_ptr<const std::string>;
@@ -78,6 +85,11 @@ private:
   bool Edit(const std::function<void(QPDF &)> &edit,
             DocumentCore::PageMap *map, std::string &error);
   void TrimUndo();
+  // Takes the annotations out of the working copy, and reads the sidecar.
+  void LoadAnnotationsOnOpen();
+  // The words under each highlight read from the PDF, for the viewer.
+  void FillQuotes();
+  static Bytes Write(QPDF &pdf);
 
 private:
   std::filesystem::path m_Path;
@@ -90,6 +102,12 @@ private:
 
   std::vector<Bytes> m_Undo; // Oldest first
   std::vector<Bytes> m_Redo;
+
+  // Annotations as opened, and what saving keeps of those from the PDF.
+  std::vector<DocumentCore::Annotation> m_Annotations;
+  std::vector<Annotations::Source> m_Sources;
+  bool m_SidecarPending = false; // Sidecar annotations not in the PDF yet
+  std::string m_SidecarError;    // Set if the sidecar couldn't be read
 };
 
 } // namespace PDFEdit

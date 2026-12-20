@@ -27,7 +27,9 @@ using PageMap = std::vector<uint32_t>;
 //
 // Edits change the document in memory only, until Save. Each page edit is
 // one undo step. After any edit, page count, sizes and contents may all have
-// changed, so the caller reads them again.
+// changed, so the caller reads them again. Annotations are the viewer's to
+// edit: LoadAnnotations gives them, and Save stores them, in the file itself
+// where the format allows.
 //
 // The same one thread at a time rule as IDocument applies to every call.
 // Every call that fails sets error to say why, for the user.
@@ -66,14 +68,12 @@ public:
   virtual bool IsModified() const = 0;
   // Where it was opened from, or last saved to.
   virtual const std::filesystem::path &GetPath() const = 0;
-  // Writes the document to path: its own path to save, another to save a
-  // copy, which then becomes its path. Never leaves a half written file.
-  virtual bool Save(const std::filesystem::path &path, std::string &error) = 0;
-
-  // Stores every annotation, replacing what was stored, for the document at
-  // GetPath. The viewer calls it as part of saving.
-  virtual bool SaveAnnotations(const std::vector<Annotation> &annotations,
-                               std::string &error) = 0;
+  // Writes the document to path, with these annotations replacing those
+  // LoadAnnotations gave: its own path to save, another to save a copy,
+  // which then becomes its path. Never leaves a half written file.
+  virtual bool Save(const std::filesystem::path &path,
+                    const std::vector<Annotation> &annotations,
+                    std::string &error) = 0;
 };
 
 } // namespace DocumentCore

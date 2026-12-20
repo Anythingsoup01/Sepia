@@ -71,9 +71,72 @@ PDFEditDocument::Open(const std::filesystem::path &path,
     error = DocumentCore::OpenError::Unsupported; // Poppler can, qpdf can't
     return nullptr;
   }
+  document->LoadAnnotationsOnOpen();
   document->m_Saved = document->m_Bytes;
   error = DocumentCore::OpenError::None;
   return document;
+}
+
+PDFEditDocument::Bytes PDFEditDocument::Write(QPDF &pdf) {
+  QPDFWriter writer(pdf);
+  writer.setOutputMemory();
+  writer.write();
+  std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
+  return std::make_shared<const std::string>(
+      reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
+}
+
+void PDFEditDocument::LoadAnnotationsOnOpen() {
+  // Not an edit: the working copy starts without them, as if saved so.
+  try {
+    if (Annotations::Extract(*m_Pdf, m_Annotations, m_Sources) > 0) {
+      std::string error;
+      if (!Load(Write(*m_Pdf), error))
+        throw std::runtime_error(error);
+    }
+  } catch (const std::exception &) {
+    // Leave them in the PDF, drawn but not editable, rather than lose them.
+    m_Annotations.clear();
+    m_Sources.clear();
+    std::string ignored;
+    Load(m_Bytes, ignored);
+  }
+  FillQuotes();
+
+  std::vector<DocumentCore::Annotation> sidecar;
+  if (!DocumentCore::AnnotationFile::Load(
+          DocumentCore::AnnotationFile::For(m_Path), sidecar, m_SidecarError)) {
+    m_SidecarError += ". Its annotations aren't shown, and the file is kept.";
+    return;
+  }
+  m_SidecarPending = !sidecar.empty();
+  for (DocumentCore::Annotation &a : sidecar) {
+    a.SourceKey = 0; // New to the PDF
+    m_Annotations.push_back(std::move(a));
+  }
+}
+
+void PDFEditDocument::FillQuotes() {
+  std::map<uint32_t, std::vector<DocumentCore::TextWord>> text;
+  for (DocumentCore::Annotation &a : m_Annotations) {
+    if (a.Type != DocumentCore::AnnotationType::Highlight || !a.Quote.empty())
+      continue;
+    auto it = text.find(a.Page);
+    if (it == text.end()) {
+      it = text.emplace(a.Page, std::vector<DocumentCore::TextWord>()).first;
+      m_View->GetPageText(a.Page, it->second);
+    }
+    // Words whose middle is under the highlight.
+    for (const DocumentCore::TextWord &word : it->second) {
+      float x = (word.Box.X0 + word.Box.X1) * 0.5f;
+      float y = (word.Box.Y0 + word.Box.Y1) * 0.5f;
+      bool under = std::any_of(
+          a.Rects.begin(), a.Rects.end(),
+          [&](const DocumentCore::Rect &r) { return r.Contains(x, y); });
+      if (under)
+        a.Quote += (a.Quote.empty() ? "" : " ") + word.Text;
+    }
+  }
 }
 
 PDFEditDocument::~PDFEditDocument() = default;
@@ -127,13 +190,7 @@ bool PDFEditDocument::Edit(const std::function<void(QPDF &)> &edit,
           (*map)[i] = it->second;
     }
 
-    QPDFWriter writer(*m_Pdf);
-    writer.setOutputMemory();
-    writer.write();
-    std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
-    auto bytes = std::make_shared<const std::string>(
-        reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
-    if (!Load(std::move(bytes), error))
+    if (!Load(Write(*m_Pdf), error))
       throw std::runtime_error(error);
   } catch (const std::exception &e) {
     error = e.what();
@@ -183,8 +240,10 @@ bool PDFEditDocument::GetPageText(uint32_t index,
 
 bool PDFEditDocument::LoadAnnotations(
     std::vector<DocumentCore::Annotation> &out, std::string &error) {
-  return DocumentCore::AnnotationFile::Load(
-      DocumentCore::AnnotationFile::For(m_Path), out, error);
+  out = m_Annotations;
+  // A sidecar that couldn't be read is a warning: the PDF's own are here.
+  error = m_SidecarError;
+  return true;
 }
 
 uint32_t PDFEditDocument::GetEditFeatures() const {
@@ -378,15 +437,32 @@ bool PDFEditDocument::Redo(std::string &error) {
   return true;
 }
 
-bool PDFEditDocument::Save(const std::filesystem::path &path,
-                           std::string &error) {
+bool PDFEditDocument::Save(
+    const std::filesystem::path &path,
+    const std::vector<DocumentCore::Annotation> &annotations,
+    std::string &error) {
+  // The working copy plus the annotations, in a copy made for writing: the
+  // working copy stays without them, as the viewer draws them.
+  Bytes bytes;
+  try {
+    QPDF pdf;
+    pdf.setSuppressWarnings(true);
+    pdf.processMemoryFile(path.filename().string().c_str(), m_Bytes->data(),
+                          m_Bytes->size());
+    Annotations::Write(pdf, annotations, m_Sources);
+    bytes = Write(pdf);
+  } catch (const std::exception &e) {
+    error = std::string("Couldn't write the annotations: ") + e.what();
+    return false;
+  }
+
   // A hidden temporary file in the same folder, renamed over the target, so
   // a crash or full disk never leaves half a PDF.
   std::filesystem::path temp =
       path.parent_path() / ("." + path.filename().string() + ".saving");
   {
     std::ofstream file(temp, std::ios::binary | std::ios::trunc);
-    file.write(m_Bytes->data(), static_cast<std::streamsize>(m_Bytes->size()));
+    file.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
     file.close();
     if (!file) {
       std::error_code ignored;
@@ -410,17 +486,18 @@ bool PDFEditDocument::Save(const std::filesystem::path &path,
     return false;
   }
 
+  // The file now holds every annotation, so a sidecar beside it would draw
+  // them twice in view mode. One that couldn't be read is kept, unless this
+  // is a copy elsewhere.
+  bool sameFile = path == m_Path;
+  if (!sameFile || m_SidecarError.empty()) {
+    std::error_code ignored;
+    std::filesystem::remove(DocumentCore::AnnotationFile::For(path), ignored);
+  }
+  m_SidecarPending = false;
   m_Path = path;
   m_Saved = m_Bytes;
   return true;
-}
-
-bool PDFEditDocument::SaveAnnotations(
-    const std::vector<DocumentCore::Annotation> &annotations,
-    std::string &error) {
-  // Beside the file until stage 2 writes them into the PDF.
-  return DocumentCore::AnnotationFile::Save(
-      DocumentCore::AnnotationFile::For(m_Path), annotations, error);
 }
 
 } // namespace PDFEdit

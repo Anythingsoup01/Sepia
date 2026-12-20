@@ -61,8 +61,10 @@ public:
     return false;
   }
 
-  // The document's annotations, to show them. Returns false, with error set,
-  // if they exist but can't be read; having none is true with out empty.
+  // The document's annotations, to show them, or to edit them for an edit
+  // module's document. Returns false, with error set, if they exist but
+  // can't be read; having none is true with out empty. True with error set
+  // is a warning: some couldn't be read, the rest are in out.
   virtual bool LoadAnnotations(std::vector<Annotation> &out,
                                std::string &error) {
     (void)error;
