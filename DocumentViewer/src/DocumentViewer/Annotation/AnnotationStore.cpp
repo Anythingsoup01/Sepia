@@ -38,7 +38,7 @@ const Annotation *AnnotationStore::Find(uint64_t id) const {
 uint64_t AnnotationStore::Add(Annotation annotation) {
   if (!m_Editable)
     return 0;
-  BeginChange(false);
+  BeginChange(StepKind::Annotations);
   annotation.Id = m_NextId++;
   m_Items.push_back(std::move(annotation));
   return m_Items.back().Id;
@@ -52,21 +52,21 @@ void AnnotationStore::Update(const Annotation &annotation) {
       [&](const Annotation &a) { return a.Id == annotation.Id; });
   if (it == m_Items.end())
     return;
-  BeginChange(false);
+  BeginChange(StepKind::Annotations);
   *it = annotation;
 }
 
 void AnnotationStore::Remove(uint64_t id) {
   if (!m_Editable || !Find(id))
     return;
-  BeginChange(false);
+  BeginChange(StepKind::Annotations);
   std::erase_if(m_Items, [id](const Annotation &a) { return a.Id == id; });
 }
 
 void AnnotationStore::PagesMoved(const DocumentCore::PageMap &map) {
   // Recorded even when not editable: the document's undo has the step, and
   // the two histories must stay in line.
-  BeginChange(true);
+  BeginChange(StepKind::Pages);
   std::erase_if(m_Items, [&](const Annotation &a) {
     return a.Page >= map.size() || map[a.Page] == DocumentCore::PageRemoved;
   });
@@ -76,7 +76,7 @@ void AnnotationStore::PagesMoved(const DocumentCore::PageMap &map) {
 
 void AnnotationStore::PagesRotated(const std::vector<TurnedPage> &pages,
                                    int degrees) {
-  BeginChange(true);
+  BeginChange(StepKind::Pages);
   degrees = ((degrees % 360) + 360) % 360;
   for (const TurnedPage &turned : pages) {
     const uint32_t page = turned.Page;
@@ -114,12 +114,12 @@ void AnnotationStore::PagesRotated(const std::vector<TurnedPage> &pages,
   }
 }
 
-bool AnnotationStore::UndoIsDocumentEdit() const {
-  return !m_Undo.empty() && m_Undo.back().DocumentEdit;
+AnnotationStore::StepKind AnnotationStore::UndoKind() const {
+  return m_Undo.empty() ? StepKind::Annotations : m_Undo.back().Kind;
 }
 
-bool AnnotationStore::RedoIsDocumentEdit() const {
-  return !m_Redo.empty() && m_Redo.back().DocumentEdit;
+AnnotationStore::StepKind AnnotationStore::RedoKind() const {
+  return m_Redo.empty() ? StepKind::Annotations : m_Redo.back().Kind;
 }
 
 void AnnotationStore::Undo() {
@@ -127,7 +127,7 @@ void AnnotationStore::Undo() {
     return;
   Step step = std::move(m_Undo.back());
   m_Undo.pop_back();
-  m_Redo.push_back({std::move(m_Items), step.DocumentEdit});
+  m_Redo.push_back({std::move(m_Items), step.Kind});
   m_Items = std::move(step.Items);
   ++m_Revision;
 }
@@ -137,7 +137,7 @@ void AnnotationStore::Redo() {
     return;
   Step step = std::move(m_Redo.back());
   m_Redo.pop_back();
-  m_Undo.push_back({std::move(m_Items), step.DocumentEdit});
+  m_Undo.push_back({std::move(m_Items), step.Kind});
   m_Items = std::move(step.Items);
   ++m_Revision;
 }
@@ -147,8 +147,8 @@ void AnnotationStore::ClearHistory() {
   m_Redo.clear();
 }
 
-void AnnotationStore::BeginChange(bool documentEdit) {
-  m_Undo.push_back({m_Items, documentEdit});
+void AnnotationStore::BeginChange(StepKind kind) {
+  m_Undo.push_back({m_Items, kind});
   if (m_Undo.size() > MaxUndo)
     m_Undo.erase(m_Undo.begin());
   m_Redo.clear();

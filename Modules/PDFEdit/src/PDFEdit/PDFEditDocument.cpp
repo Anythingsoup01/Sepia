@@ -1,4 +1,5 @@
 #include "PDFEdit/PDFEditDocument.h"
+#include "PDFEdit/PDFForms.h"
 
 #include "DocumentCore/AnnotationFile.h"
 
@@ -248,7 +249,8 @@ bool PDFEditDocument::LoadAnnotations(
 
 uint32_t PDFEditDocument::GetEditFeatures() const {
   return DocumentCore::EditFeature_Highlights |
-         DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages;
+         DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages |
+         DocumentCore::EditFeature_Forms;
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +412,23 @@ bool PDFEditDocument::InsertPagesFrom(const std::filesystem::path &source,
 
 // ---------------------------------------------------------------------------
 // Undo and saving
+
+void PDFEditDocument::GetForm(std::vector<DocumentCore::FormField> &fields,
+                              std::vector<DocumentCore::FormWidget> &widgets) {
+  try {
+    Forms::Read(*m_Pdf, fields, widgets);
+  } catch (const std::exception &) {
+    // A broken form: shown as Poppler draws it, but not fillable.
+    fields.clear();
+    widgets.clear();
+  }
+}
+
+bool PDFEditDocument::SetFieldValue(uint32_t field, const std::string &value,
+                                    std::string &error) {
+  return Edit([&](QPDF &pdf) { Forms::SetValue(pdf, field, value); }, nullptr,
+              error);
+}
 
 bool PDFEditDocument::Undo(std::string &error) {
   if (m_Undo.empty()) {

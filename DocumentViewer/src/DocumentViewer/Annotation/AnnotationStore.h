@@ -57,12 +57,21 @@ public:
   void PagesRotated(const std::vector<TurnedPage> &pages, int degrees);
 
   // Page edit steps are kept even when annotations can't be edited.
+  // A change to what's drawn on pages (a form field's value), which leaves
+  // annotations alone but is a step in the same history.
+  void ContentEdited() { BeginChange(StepKind::Content); }
+
   bool CanUndo() const { return !m_Undo.empty(); }
   bool CanRedo() const { return !m_Redo.empty(); }
-  // True when the next step was a page edit, which the document must undo
-  // (or redo) too, before Undo (or Redo) here.
-  bool UndoIsDocumentEdit() const;
-  bool RedoIsDocumentEdit() const;
+  // What the next step was. Anything but Annotations is a document edit,
+  // which the document must undo (or redo) too, before Undo (or Redo) here.
+  enum class StepKind : uint8_t {
+    Annotations, // Only here
+    Pages,       // Pages added, removed, moved or turned
+    Content,     // Pages kept, what's on them changed
+  };
+  StepKind UndoKind() const;
+  StepKind RedoKind() const;
   void Undo();
   void Redo();
   // Forgets undo and redo, when the document can no longer follow them.
@@ -71,9 +80,9 @@ public:
 private:
   struct Step {
     std::vector<Annotation> Items; // As they were before the step
-    bool DocumentEdit = false;
+    StepKind Kind = StepKind::Annotations;
   };
-  void BeginChange(bool documentEdit);
+  void BeginChange(StepKind kind);
 
 private:
   bool m_Editable = false;

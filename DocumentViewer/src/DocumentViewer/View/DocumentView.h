@@ -93,8 +93,6 @@ public:
   // Saves the document to path (its own, or another to save a copy, which
   // becomes its path) and its annotations. On failure the toolbar says why.
   bool Save(const std::filesystem::path &path);
-  // True once after the toolbar's Save button was pressed, for the owner,
-  // who knows where the document is.
 
   const PageCacheStats *GetCacheStats() const;
   const PageCacheStats *GetThumbnailStats() const;
@@ -141,8 +139,12 @@ private:
   void StartRendering();
   void StopRendering();
   // Runs edit with rendering stopped, as the document may change entirely,
-  // then starts again from its new pages, keeping the place.
-  bool EditDocument(const EditFunction &edit);
+  // then starts again from its new pages, keeping the place. If the edit
+  // keeps every page and its size, rendering only pauses, and what's on
+  // screen stays until it has rendered again.
+  bool EditDocument(const EditFunction &edit, bool pagesKept = false);
+  // Reads what the view caches of the document; it must not be rendering.
+  void ReadDocumentState();
   std::vector<uint32_t> GetTargetPages() const;
   void MovePages(const std::vector<uint32_t> &pages, uint32_t before);
   void InsertPages(uint32_t before, const std::filesystem::path &source);
@@ -169,6 +171,18 @@ private:
   void DrawEditor();
   void CloseEditor();
   void SetColor(uint32_t color);
+
+  // Forms (DocumentViewForms.cpp)
+  bool CanFillForms() const;
+  // The fillable widget under a point, or -1.
+  int FormWidgetAt(const PagePoint &at) const;
+  // A click on a widget: toggles, picks, or opens the text box over it.
+  void ClickFormWidget(uint32_t widget, ImVec2 screenPos);
+  void SetFieldValue(uint32_t field, const std::string &value);
+  void DrawForm(ImDrawList *drawList, float scale);
+  void DrawFieldEditor(float scale);
+  void CommitField();
+  void CloseField(); // Without saving what was typed
 
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
@@ -238,6 +252,22 @@ private:
   bool m_EditorDelete = false;
   ImVec2 m_EditorPos;
   char m_EditorBuffer[4096] = {};
+
+  // Forms, read after every edit
+  std::vector<DocumentCore::FormField> m_FormFields;
+  std::vector<DocumentCore::FormWidget> m_FormWidgets;
+  // The text field being typed in, over one of its widgets.
+  struct FieldEdit {
+    uint32_t Widget = 0;
+    std::vector<char> Buffer;
+    bool Focus = true; // Take keyboard focus next frame
+  };
+  std::optional<FieldEdit> m_Field;
+  // The choice field whose list is open, and where.
+  std::optional<uint32_t> m_ChoiceField;
+  int m_HoveredWidget = -1; // Under the mouse this frame, or -1
+  ImVec2 m_ChoicePos;
+  bool m_ChoiceRequested = false;
 };
 
 } // namespace DocumentViewer

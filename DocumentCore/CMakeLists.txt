@@ -8,6 +8,7 @@ src/DocumentCore/Annotation.h
 src/DocumentCore/AnnotationFile.h
 src/DocumentCore/Document.h
 src/DocumentCore/Edit.h
+src/DocumentCore/Form.h
 src/DocumentCore/Geometry.h
 src/DocumentCore/Module.h
 )

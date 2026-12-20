@@ -31,6 +31,11 @@ class PageSidebar {
 public:
   // Pass nullptrs to clear. The layout and worker must outlive the sidebar's
   // use of them; DocumentView owns all three.
+  // See PageCache::Invalidate.
+  void InvalidatePages() {
+    if (m_Cache)
+      m_Cache->Invalidate();
+  }
   void SetDocument(const PageLayout *layout, RenderWorker *worker,
                    size_t cacheBudgetBytes);
 

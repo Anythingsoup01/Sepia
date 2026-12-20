@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DocumentCore/Document.h"
+#include "DocumentCore/Form.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -15,6 +16,7 @@ enum EditFeature : uint32_t {
   EditFeature_Highlights = 1 << 0,
   EditFeature_Notes = 1 << 1,
   EditFeature_Pages = 1 << 2, // Delete, rotate, move and insert pages
+  EditFeature_Forms = 1 << 3, // Fill in form fields
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
@@ -58,7 +60,17 @@ public:
                                uint32_t at, PageMap &map,
                                std::string &error) = 0;
 
-  // Undoes and redoes page edits.
+  // The document's form, for an EditFeature_Forms document. Read again after
+  // any edit: indices and boxes may change.
+  virtual void GetForm(std::vector<FormField> &fields,
+                       std::vector<FormWidget> &widgets) = 0;
+  // Sets a field's value, as one undo step: text, a choice's OptionValue, or
+  // for check boxes and radio buttons a widget's OnValue, or "Off". Pages
+  // keep their count and sizes; only what's drawn on them changes.
+  virtual bool SetFieldValue(uint32_t field, const std::string &value,
+                             std::string &error) = 0;
+
+  // Undoes and redoes page edits and field values.
   virtual bool CanUndo() const = 0;
   virtual bool CanRedo() const = 0;
   virtual bool Undo(std::string &error) = 0;

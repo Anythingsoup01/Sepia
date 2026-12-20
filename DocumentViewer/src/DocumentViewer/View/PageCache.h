@@ -47,6 +47,11 @@ public:
   // Hands this frame's requests to the worker and frees memory over budget.
   void EndFrame();
 
+  // The document's pages changed under the same layout: every page renders
+  // again, showing the old pixels until then, so nothing flashes. Call while
+  // the worker is paused, so no render from before the change arrives after.
+  void Invalidate();
+
   void SetBudget(size_t bytes) { m_Budget = bytes; }
   const PageCacheStats &GetStats() const { return m_Stats; }
 
@@ -56,6 +61,7 @@ private:
     float Scale = 0.0f;
     size_t Bytes = 0;
     uint64_t LastUsedFrame = 0;
+    bool Stale = false; // From before an Invalidate
   };
 
   void Evict();

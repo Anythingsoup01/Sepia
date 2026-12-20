@@ -59,6 +59,11 @@ public:
                        DocumentCore::PageMap &map,
                        std::string &error) override;
 
+  void GetForm(std::vector<DocumentCore::FormField> &fields,
+               std::vector<DocumentCore::FormWidget> &widgets) override;
+  bool SetFieldValue(uint32_t field, const std::string &value,
+                     std::string &error) override;
+
   bool CanUndo() const override { return !m_Undo.empty(); }
   bool CanRedo() const override { return !m_Redo.empty(); }
   bool Undo(std::string &error) override;

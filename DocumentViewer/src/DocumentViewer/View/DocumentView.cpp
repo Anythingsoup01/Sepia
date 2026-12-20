@@ -78,6 +78,10 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_Drag.reset();
   m_PendingNote.reset();
   m_EditorOpen = m_EditorRequested = false;
+  m_FormFields.clear();
+  m_FormWidgets.clear();
+  m_Field.reset();
+  m_ChoiceField.reset();
 
   if (!document)
     return;
@@ -99,7 +103,8 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
     m_Tool = EditTool::Select;
   // An edit module may start with changes to save (annotations to move into
   // the file, say).
-  m_DocumentModified = m_Editable && m_Editable->IsModified();
+  if (m_Editable)
+    ReadDocumentState();
 
   StartRendering();
 }
@@ -583,8 +588,10 @@ void DocumentView::DrawPages() {
   }
 
   HandlePageInput(scale);
+  DrawForm(drawList, scale);
   for (const VisiblePage &visible : m_Visible)
     DrawAnnotations(drawList, visible, scale);
+  DrawFieldEditor(scale);
 
   ImGui::EndChild();
 }
@@ -614,22 +621,28 @@ void DocumentView::SetTool(EditTool tool) {
 bool DocumentView::CanUndo() const {
   if (!IsEditing() || !m_Annotations.CanUndo())
     return false;
-  return !m_Annotations.UndoIsDocumentEdit() || m_DocumentCanUndo;
+  return m_Annotations.UndoKind() == AnnotationStore::StepKind::Annotations ||
+         m_DocumentCanUndo;
 }
 
 bool DocumentView::CanRedo() const {
   if (!IsEditing() || !m_Annotations.CanRedo())
     return false;
-  return !m_Annotations.RedoIsDocumentEdit() || m_DocumentCanRedo;
+  return m_Annotations.RedoKind() == AnnotationStore::StepKind::Annotations ||
+         m_DocumentCanRedo;
 }
 
 void DocumentView::Undo() {
   if (!CanUndo())
     return;
   m_Drag.reset();
-  if (m_Annotations.UndoIsDocumentEdit() &&
-      !EditDocument([](DocumentCore::IEditableDocument &document,
-                       std::string &error) { return document.Undo(error); })) {
+  AnnotationStore::StepKind kind = m_Annotations.UndoKind();
+  if (kind != AnnotationStore::StepKind::Annotations &&
+      !EditDocument(
+          [](DocumentCore::IEditableDocument &document, std::string &error) {
+            return document.Undo(error);
+          },
+          kind == AnnotationStore::StepKind::Content)) {
     // The two histories no longer line up; neither can be trusted.
     m_Annotations.ClearHistory();
     return;
@@ -642,9 +655,13 @@ void DocumentView::Redo() {
   if (!CanRedo())
     return;
   m_Drag.reset();
-  if (m_Annotations.RedoIsDocumentEdit() &&
-      !EditDocument([](DocumentCore::IEditableDocument &document,
-                       std::string &error) { return document.Redo(error); })) {
+  AnnotationStore::StepKind kind = m_Annotations.RedoKind();
+  if (kind != AnnotationStore::StepKind::Annotations &&
+      !EditDocument(
+          [](DocumentCore::IEditableDocument &document, std::string &error) {
+            return document.Redo(error);
+          },
+          kind == AnnotationStore::StepKind::Content)) {
     m_Annotations.ClearHistory();
     return;
   }
@@ -663,6 +680,7 @@ bool DocumentView::IsModified() const {
 }
 
 bool DocumentView::Save(const std::filesystem::path &path) {
+  CommitField(); // What's being typed is part of what's saved
   if (!m_Editable || !m_Worker)
     return false;
   // Saving doesn't change the pages, so rendering only pauses. The document
@@ -682,22 +700,41 @@ bool DocumentView::Save(const std::filesystem::path &path) {
 // ---------------------------------------------------------------------------
 // Page edits
 
-bool DocumentView::EditDocument(const EditFunction &edit) {
+bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
   if (!m_Editable)
     return false;
   m_Drag.reset();
-  StopRendering();
+  CloseField();
 
   std::string error;
-  bool ok = edit(*m_Editable, error);
+  bool ok = false;
+  if (pagesKept) {
+    // Same pages, same sizes: rendering pauses, and the pages already shown
+    // stay until their new versions arrive.
+    std::unique_lock pause = m_Worker->Pause();
+    ok = edit(*m_Editable, error);
+    ReadDocumentState();
+    m_Cache->Invalidate();
+    m_Sidebar.InvalidatePages();
+  } else {
+    StopRendering();
+    ok = edit(*m_Editable, error);
+    ReadDocumentState();
+    StartRendering();
+    m_PendingScroll = m_Scroll; // The same place, if it still exists
+  }
   m_EditError = ok ? std::string() : error;
+  return ok;
+}
+
+void DocumentView::ReadDocumentState() {
   m_DocumentModified = m_Editable->IsModified();
   m_DocumentCanUndo = m_Editable->CanUndo();
   m_DocumentCanRedo = m_Editable->CanRedo();
-
-  StartRendering();
-  m_PendingScroll = m_Scroll; // The same place, if it still exists
-  return ok;
+  m_FormFields.clear();
+  m_FormWidgets.clear();
+  if (CanFillForms())
+    m_Editable->GetForm(m_FormFields, m_FormWidgets);
 }
 
 bool DocumentView::CanEditPages() const {
@@ -1006,15 +1043,30 @@ void DocumentView::HandlePageInput(float scale) {
     ImGui::EndTooltip();
   }
 
+  m_HoveredWidget = -1;
   if (!IsEditing())
     return;
 
   const bool onNote =
       hitAnnotation && hitAnnotation->Type == AnnotationType::Note;
+  // Form fields can be filled in with the Select tool, unless an annotation
+  // is over them.
+  if (under && !hit && !m_Drag && m_Tool == EditTool::Select &&
+      CanFillForms())
+    m_HoveredWidget = FormWidgetAt(*under);
+  const DocumentCore::FormField *hoveredField =
+      m_HoveredWidget >= 0
+          ? &m_FormFields[m_FormWidgets[m_HoveredWidget].Field]
+          : nullptr;
 
   // The cursor says what a click will do.
   if (m_Drag && m_Drag->Type == Drag::MoveNote)
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  else if (hoveredField)
+    ImGui::SetMouseCursor(hoveredField->Type ==
+                                  DocumentCore::FormFieldType::Text
+                              ? ImGuiMouseCursor_TextInput
+                              : ImGuiMouseCursor_Hand);
   else if (under && (onNote || (m_Tool == EditTool::Select && hit)))
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   else if (under && m_Tool == EditTool::Highlight)
@@ -1022,7 +1074,10 @@ void DocumentView::HandlePageInput(float scale) {
 
   if (under && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     // Notes can be picked up with any tool; otherwise the tool decides.
-    if (m_Tool == EditTool::Select || onNote) {
+    if (hoveredField) {
+      m_Selected = 0;
+      ClickFormWidget(static_cast<uint32_t>(m_HoveredWidget), io.MousePos);
+    } else if (m_Tool == EditTool::Select || onNote) {
       m_Selected = hit;
       if (hitAnnotation && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         OpenEditor(hit, io.MousePos);

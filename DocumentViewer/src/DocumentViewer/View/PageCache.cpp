@@ -1,6 +1,7 @@
 #include "DocumentViewer/View/PageCache.h"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace DocumentViewer {
 
@@ -50,6 +51,7 @@ void PageCache::BeginFrame() {
     entry.Bytes = bitmap.Pixels.size();
     m_Bytes += entry.Bytes;
     entry.Scale = result.Request.Scale;
+    entry.Stale = false;
     entry.LastUsedFrame = m_Frame;
     ++m_Stats.UploadsLastFrame;
   }
@@ -66,9 +68,18 @@ Ferret::Ref<Ferret::Texture2D> PageCache::Request(uint32_t page, float scale) {
     entry.LastUsedFrame = m_Frame;
 
   RenderWorker::Job job{page, scale};
-  if (!entry.Texture || !RenderWorker::SameJob({page, entry.Scale}, job))
+  if (!entry.Texture || entry.Stale ||
+      !RenderWorker::SameJob({page, entry.Scale}, job))
     m_Wanted.push_back(job);
   return entry.Texture;
+}
+
+void PageCache::Invalidate() {
+  for (Entry &entry : m_Entries)
+    entry.Stale = true;
+  // Finished, but rendered before the change.
+  std::vector<RenderWorker::Result> old;
+  m_Worker.TakeResults(m_Client, SIZE_MAX, old);
 }
 
 void PageCache::EndFrame() {
