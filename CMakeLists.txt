@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-project(FerretAppTemplate LANGUAGES CXX)
+project(DocumentViewer LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 set(PREBUILD_CONFIGURATIONS Debug Release)
@@ -14,11 +14,7 @@ message(FATAL_ERROR "Unknown configuration ${CMAKE_BUILD_TYPE}, expected one of:
 endif()
 endif()
 
-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-enable_testing()
-endif()
-
 add_subdirectory(Ferret)
 
-add_subdirectory(FerretApp)
+add_subdirectory(DocumentViewer)
 

@@ -1,5 +1,5 @@
 Project = {
-	name = "FerretApp",
+	name = "DocumentViewer",
 	language = "C++",
 	dialect = "20",
 	kind = "ConsoleApp",

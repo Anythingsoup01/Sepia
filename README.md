@@ -9,7 +9,7 @@ First install the packages listed in [Ferret's README](https://github.com/Anythi
 ### 1. Clone
 
 ```
-git clone --recursive https://github.com/Anythingsoup01/FerretAppTemplate MyApp
+git clone --recursive https://github.com/Anythingsoup01/DocumentViewer MyApp
 cd MyApp
 ```
 
@@ -28,16 +28,16 @@ This renames the folders, files, classes and build targets. You only run it once
 ```
 cmake -B build
 cmake --build build -j
-./build/FerretApp/FerretApp
+./build/DocumentViewer/DocumentViewer
 ```
 
 This makes a Debug build. For a Release build, use `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
 
 ## Where things are
 
-- `FerretApp/src/FerretApp/Core/Entrypoint.cpp` sets the window options and the menu bar, and adds your layers.
-- `FerretApp/src/FerretApp/Layer/FerretLayer.cpp` is your first layer. Draw your UI in `OnUIRender`.
-- Use `Application::Get().GetSettings()` to remember values between runs. They are saved in `~/.config/FerretApp/settings.yaml`.
+- `DocumentViewer/src/DocumentViewer/Core/Entrypoint.cpp` sets the window options and the menu bar, and adds your layers.
+- `DocumentViewer/src/DocumentViewer/Layer/DocumentViewerLayer.cpp` is your first layer. Draw your UI in `OnUIRender`.
+- Use `Application::Get().GetSettings()` to remember values between runs. They are saved in `~/.config/DocumentViewer/settings.yaml`.
 
 ## Adding files
 

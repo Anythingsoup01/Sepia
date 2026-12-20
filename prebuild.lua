@@ -1,9 +1,9 @@
 Workspace = {
-    name = "FerretAppTemplate",
+    name = "DocumentViewer",
 
     -- The first one is used when no build type is given.
     configurations = { "Debug", "Release" },
 }
 
-External = "Ferret"
-External = "FerretApp"
+External = { path = "Ferret", ignore_prebuild_files = true }
+External = "DocumentViewer"

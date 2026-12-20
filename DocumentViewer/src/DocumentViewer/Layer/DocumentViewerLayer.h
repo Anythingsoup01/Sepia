@@ -6,7 +6,7 @@
 
 namespace Ferret
 {
-    class FerretLayer : public Layer
+    class DocumentViewerLayer : public Layer
     {
     public:
         // OnDetach can be overridden too.

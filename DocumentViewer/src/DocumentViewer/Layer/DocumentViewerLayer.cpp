@@ -1,16 +1,16 @@
-#include "FerretLayer.h"
+#include "DocumentViewerLayer.h"
 #include "Ferret.h"
 #include "imgui.h"
 
 namespace Ferret {
 
-void FerretLayer::OnAttach() {
+void DocumentViewerLayer::OnAttach() {
   m_ShowDemo = Application::Get().GetSettings().Get("show-demo", true);
 }
 
-void FerretLayer::OnUpdate(float deltaTime) { m_DeltaTime = deltaTime; }
+void DocumentViewerLayer::OnUpdate(float deltaTime) { m_DeltaTime = deltaTime; }
 
-void FerretLayer::OnUIRender() {
+void DocumentViewerLayer::OnUIRender() {
   ImGui::Begin("##MAINPAGE");
   {
     ImGui::Text("Welcome to Ferret");
@@ -27,14 +27,14 @@ void FerretLayer::OnUIRender() {
     ImGui::ShowDemoWindow();
 }
 
-void FerretLayer::OnEvent(Event &e) {
+void DocumentViewerLayer::OnEvent(Event &e) {
   EventDispatcher dispatcher(e);
 
   dispatcher.Dispatch<KeyPressedEvent>(
-      BIND_EVENT_FN(FerretLayer::OnKeyPressedEvent));
+      BIND_EVENT_FN(DocumentViewerLayer::OnKeyPressedEvent));
 }
 
-bool FerretLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
+bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
               Input::IsKeyPressed(KeyCode::LeftControl);
 
@@ -52,5 +52,5 @@ bool FerretLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   return false;
 }
 
-void FerretLayer::LogExample() { FE_CLI_INFO("Logging from MenuBar"); }
+void DocumentViewerLayer::LogExample() { FE_CLI_INFO("Logging from MenuBar"); }
 } // namespace Ferret
