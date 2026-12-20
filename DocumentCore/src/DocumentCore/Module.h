@@ -1,0 +1,59 @@
+#pragma once
+
+#include "DocumentCore/Document.h"
+
+#include <filesystem>
+#include <memory>
+#include <string_view>
+
+namespace DocumentCore {
+
+enum class OpenError {
+  None = 0,
+  FileNotFound,
+  InvalidFormat,    // Not a file this module understands, or it is corrupt
+  PasswordRequired, // Encrypted; passwords are not supported yet
+  Unsupported,      // Valid, but uses a feature the module can't handle
+  Unknown,
+};
+
+const char *OpenErrorToString(OpenError error);
+
+struct OpenResult {
+  std::unique_ptr<IDocument> Document; // Null when Error is not None
+  OpenError Error = OpenError::None;
+};
+
+// One file format (PDF, and later others). Each module is its own shared
+// library, loaded only when a file of its type is opened.
+class IDocumentModule {
+public:
+  virtual ~IDocumentModule() = default;
+
+  // A display name, such as "PDF".
+  virtual std::string_view GetName() const = 0;
+
+  // A quick check, such as the file's first bytes. It must not parse the
+  // whole file.
+  virtual bool CanOpen(const std::filesystem::path &path) const = 0;
+
+  // Reads only what is needed to know the pages and their sizes. Page
+  // contents are read later, in RenderPage.
+  virtual OpenResult Open(const std::filesystem::path &path) = 0;
+};
+
+} // namespace DocumentCore
+
+// What a module's shared library exports, found with dlsym by name.
+// Raise the version when the classes above change, so a module built
+// against an older header is refused instead of crashing.
+#define DOCUMENT_MODULE_API_VERSION 1
+
+#define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
+
+// uint32_t DocumentModule_GetAPIVersion();
+using DocumentModuleGetAPIVersionFn = uint32_t (*)();
+// DocumentCore::IDocumentModule *DocumentModule_Create();
+using DocumentModuleCreateFn = DocumentCore::IDocumentModule *(*)();
+// void DocumentModule_Destroy(DocumentCore::IDocumentModule *);
+using DocumentModuleDestroyFn = void (*)(DocumentCore::IDocumentModule *);

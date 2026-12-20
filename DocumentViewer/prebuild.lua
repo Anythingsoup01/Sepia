@@ -11,6 +11,7 @@ Project = {
 
 	includedirs = {
 		"src",
+		"${WORKSPACEDIR}/DocumentCore/src",
 		"${WORKSPACEDIR}/Ferret/Ferret/src",
 		"${WORKSPACEDIR}/Ferret/vendor/glfw/include",
 		"${WORKSPACEDIR}/Ferret/vendor/spdlog/include",
@@ -20,5 +21,6 @@ Project = {
 
 	links = {
 		"Ferret",
+		"DocumentCore",
 	},
 }

@@ -1,30 +1,225 @@
 #include "DocumentViewerLayer.h"
 #include "Ferret.h"
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiDockNodeFlags_NoTabBar
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <unistd.h>
 
 namespace Ferret {
 
+static constexpr size_t BytesPerMB = 1024 * 1024;
+// Thumbnails are small; this holds a few hundred of them.
+static constexpr size_t ThumbnailBudgetBytes = 48 * BytesPerMB;
+
+DocumentViewerLayer::DocumentViewerLayer(std::filesystem::path startupPath)
+    : m_StartupPath(std::move(startupPath)) {}
+
 void DocumentViewerLayer::OnAttach() {
-  m_ShowDemo = Application::Get().GetSettings().Get("show-demo", true);
+  Settings &settings = Application::Get().GetSettings();
+  std::string last = settings.Get("last-open-path", "");
+  std::strncpy(m_PathBuffer, last.c_str(), sizeof(m_PathBuffer) - 1);
+  m_ShowPerformance = settings.Get("show-performance", false);
+  m_CacheBudgetMB = settings.Get("page-cache-mb", 256);
+  m_View.SetZoom(settings.Get("zoom", 1.0f));
+  m_View.ShowSidebar() = settings.Get("show-sidebar", true);
+  Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
+
+  if (!m_StartupPath.empty())
+    OpenDocument(m_StartupPath);
 }
 
-void DocumentViewerLayer::OnUpdate(float deltaTime) { m_DeltaTime = deltaTime; }
+void DocumentViewerLayer::OnDetach() {
+  Settings &settings = Application::Get().GetSettings();
+  settings.Set("show-performance", m_ShowPerformance);
+  settings.Set("page-cache-mb", m_CacheBudgetMB);
+  settings.Set("zoom", m_View.GetZoom());
+  settings.Set("show-sidebar", m_View.ShowSidebar());
+  settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
+  CloseDocument();
+}
 
-void DocumentViewerLayer::OnUIRender() {
-  ImGui::Begin("##MAINPAGE");
-  {
-    ImGui::Text("Welcome to Ferret");
-    ImGui::Text("Frame time: %.2f ms", m_DeltaTime * 1000.0f);
+void DocumentViewerLayer::OnUpdate(float deltaTime) {
+  m_FrameTimes[m_FrameIndex] = deltaTime * 1000.0f;
+  m_FrameIndex = (m_FrameIndex + 1) % m_FrameTimes.size();
 
-    // Saved when the app closes, and read again in OnAttach
-    if (ImGui::Checkbox("Show the ImGui demo", &m_ShowDemo))
-      Application::Get().GetSettings().Set("show-demo", m_ShowDemo);
+  m_MemoryTimer -= deltaTime;
+  if (m_MemoryTimer <= 0.0f) {
+    UpdateMemoryUsage();
+    m_MemoryTimer = 0.25f;
+  }
+}
 
-    ImGui::End();
+void DocumentViewerLayer::UpdateMemoryUsage() {
+  // /proc/self/statm: total and resident sizes, in pages.
+  std::ifstream statm("/proc/self/statm");
+  size_t total = 0, resident = 0;
+  if (statm >> total >> resident)
+    m_ResidentBytes = resident * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+}
+
+void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path) {
+  // Close the current document first, so opening a file of the same type
+  // reuses the loaded module while one of another type lets it unload.
+  CloseDocument();
+
+  auto start = std::chrono::steady_clock::now();
+  DocumentViewer::OpenDocumentResult result = m_Loader.Open(path);
+  auto end = std::chrono::steady_clock::now();
+  m_OpenTimeMs = std::chrono::duration<float, std::milli>(end - start).count();
+
+  if (!result.Doc) {
+    m_LastError = path.string() + ": " + result.Error;
+    FE_CLI_ERROR("{}", m_LastError);
+    return;
   }
 
-  if (m_ShowDemo)
-    ImGui::ShowDemoWindow();
+  m_LastError.clear();
+  m_Document = std::move(result.Doc);
+  m_View.SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
+                     ThumbnailBudgetBytes);
+  Application::Get().GetSettings().Set("last-open-path", path.string());
+  FE_CLI_INFO("Opened {} ({} pages) in {:.2f} ms", path.string(),
+              m_View.GetPageCount(), m_OpenTimeMs);
+}
+
+void DocumentViewerLayer::CloseDocument() {
+  m_View.SetDocument(nullptr, 0, 0); // Stops the render thread first
+  m_Document.reset();
+}
+
+void DocumentViewerLayer::OnUIRender() {
+  DrawOpenDialog();
+
+  // Always fill Ferret's dockspace. OnUIRender runs inside its "MyDockSpace"
+  // window, so this gives the same ID. Docking into a split dockspace puts
+  // the window in the central node, so this still works once there are side
+  // panels.
+  ImGui::SetNextWindowDockID(ImGui::GetID("MyDockSpace"), ImGuiCond_Always);
+
+  // No tab bar on the node hosting this window, and so no way to drag it out.
+  ImGuiWindowClass windowClass;
+  windowClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoTabBar;
+  ImGui::SetNextWindowClass(&windowClass);
+
+  ImGui::Begin("Document", nullptr,
+               ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNavInputs);
+  if (!m_LastError.empty())
+    ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", m_LastError.c_str());
+  m_View.Draw();
+  ImGui::End();
+
+  if (m_ShowPerformance)
+    DrawPerformance();
+}
+
+void DocumentViewerLayer::DrawOpenDialog() {
+  // OpenPopup and BeginPopupModal must run under the same ID stack, which
+  // the menu bar doesn't share, so the menu only sets a flag.
+  if (m_OpenDialogRequested) {
+    ImGui::OpenPopup("Open Document");
+    m_OpenDialogRequested = false;
+  }
+
+  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
+  if (ImGui::BeginPopupModal("Open Document", nullptr,
+                             ImGuiWindowFlags_NoSavedSettings)) {
+    ImGui::TextUnformatted("Path to a PDF file:");
+    if (ImGui::IsWindowAppearing())
+      ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    bool submit = ImGui::InputText("##path", m_PathBuffer, sizeof(m_PathBuffer),
+                                   ImGuiInputTextFlags_EnterReturnsTrue);
+
+    if (ImGui::Button("Open") || submit) {
+      OpenDocument(m_PathBuffer);
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+      ImGui::CloseCurrentPopup();
+
+    ImGui::EndPopup();
+  }
+}
+
+void DocumentViewerLayer::DrawPerformance() {
+  ImGui::SetNextWindowSize({380.0f, 0.0f}, ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Performance", &m_ShowPerformance)) {
+    ImGui::End();
+    return;
+  }
+
+  // Frame times
+  float average = 0.0f, worst = 0.0f;
+  for (float ms : m_FrameTimes) {
+    average += ms;
+    worst = std::max(worst, ms);
+  }
+  average /= static_cast<float>(m_FrameTimes.size());
+  float latest =
+      m_FrameTimes[(m_FrameIndex + m_FrameTimes.size() - 1) % m_FrameTimes.size()];
+
+  ImGui::Text("Frame: %.2f ms (%.0f FPS)", latest,
+              latest > 0.0f ? 1000.0f / latest : 0.0f);
+  ImGui::Text("Last %zu frames: avg %.2f ms, worst %.2f ms",
+              m_FrameTimes.size(), average, worst);
+  char overlay[32];
+  std::snprintf(overlay, sizeof(overlay), "worst %.1f ms", worst);
+  ImGui::PlotLines("##frames", m_FrameTimes.data(),
+                   static_cast<int>(m_FrameTimes.size()),
+                   static_cast<int>(m_FrameIndex), overlay, 0.0f,
+                   std::max(worst, 33.3f), ImVec2(-FLT_MIN, 60.0f));
+  bool vsync = Application::Get().GetWindow()->IsVSync();
+  if (ImGui::Checkbox("VSync", &vsync))
+    Application::Get().GetWindow()->SetVSync(vsync);
+  ImGui::SameLine();
+  ImGui::TextDisabled(vsync ? "(frames wait for the display)"
+                            : "(lowest latency, uses more CPU and GPU)");
+
+  ImGui::SeparatorText("Memory");
+  ImGui::Text("Process (resident): %.1f MB",
+              static_cast<double>(m_ResidentBytes) / BytesPerMB);
+
+  ImGui::SeparatorText("Document");
+  if (const DocumentViewer::PageCacheStats *stats = m_View.GetCacheStats()) {
+    ImGui::Text("Opened in %.2f ms, %u pages", m_OpenTimeMs,
+                m_View.GetPageCount());
+    ImGui::Text("Page textures: %u, %.1f / %.0f MB", stats->Textures,
+                static_cast<double>(stats->TextureBytes) / BytesPerMB,
+                static_cast<double>(stats->BudgetBytes) / BytesPerMB);
+    ImGui::Text("Renders: %llu done, %u queued%s",
+                static_cast<unsigned long long>(stats->RendersDone),
+                stats->Queued, stats->Rendering ? ", rendering" : "");
+    ImGui::Text("Render time: last %.1f ms, avg %.1f ms", stats->LastRenderMs,
+                stats->AverageRenderMs);
+    if (const DocumentViewer::PageCacheStats *thumbs =
+            m_View.GetThumbnailStats())
+      ImGui::Text("Thumbnails: %u, %.1f / %.0f MB, %u queued", thumbs->Textures,
+                  static_cast<double>(thumbs->TextureBytes) / BytesPerMB,
+                  static_cast<double>(thumbs->BudgetBytes) / BytesPerMB,
+                  thumbs->Queued);
+  } else {
+    ImGui::TextDisabled("No document open");
+  }
+
+  ImGui::SetNextItemWidth(160.0f);
+  if (ImGui::SliderInt("Cache budget (MB)", &m_CacheBudgetMB, 32, 2048))
+    m_View.SetCacheBudget(static_cast<size_t>(m_CacheBudgetMB) * BytesPerMB);
+
+  ImGui::SeparatorText("Modules");
+  for (const auto &info : m_Loader.GetModules()) {
+    auto loaded = info.Loaded.lock();
+    ImGui::Text("%s: %s", info.LibraryName.c_str(),
+                loaded ? "loaded" : "not loaded");
+    if (loaded && ImGui::IsItemHovered())
+      ImGui::SetTooltip("%s", loaded->GetPath().c_str());
+  }
+
+  ImGui::End();
 }
 
 void DocumentViewerLayer::OnEvent(Event &e) {
@@ -38,19 +233,54 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
               Input::IsKeyPressed(KeyCode::LeftControl);
 
+  if (ctrl) {
+    switch (e.GetKeyCode()) {
+    case KeyCode::O:
+      RequestOpenDialog();
+      return true;
+    case KeyCode::W:
+      CloseDocument();
+      return true;
+    case KeyCode::Equal: // Ctrl+= and Ctrl++ (same key)
+    case KeyCode::KPAdd:
+      m_View.ZoomIn();
+      return true;
+    case KeyCode::Minus:
+    case KeyCode::KPSubtract:
+      m_View.ZoomOut();
+      return true;
+    case KeyCode::D0:
+    case KeyCode::KP0:
+      m_View.SetZoom(1.0f);
+      return true;
+    default:
+      return false;
+    }
+  }
+
   switch (e.GetKeyCode()) {
-  case KeyCode::C: {
-    if (ctrl)
-      FE_CLI_INFO("Ctrl + C Pressed");
-    else
-      FE_CLI_INFO("C Pressed");
-    break;
-  }
+  case KeyCode::F3:
+    m_ShowPerformance = !m_ShowPerformance;
+    return true;
+  case KeyCode::F4:
+    m_View.ShowSidebar() = !m_View.ShowSidebar();
+    return true;
+  case KeyCode::PageDown:
+    m_View.ScrollByPage(1);
+    return true;
+  case KeyCode::PageUp:
+    m_View.ScrollByPage(-1);
+    return true;
+  case KeyCode::Home:
+    m_View.GoToPage(0);
+    return true;
+  case KeyCode::End:
+    if (m_View.GetPageCount() > 0)
+      m_View.GoToPage(m_View.GetPageCount() - 1);
+    return true;
   default:
-    break;
+    return false;
   }
-  return false;
 }
 
-void DocumentViewerLayer::LogExample() { FE_CLI_INFO("Logging from MenuBar"); }
 } // namespace Ferret

@@ -6,4 +6,6 @@ Workspace = {
 }
 
 External = { path = "Ferret", ignore_prebuild_files = true }
+External = "DocumentCore"
+External = "Modules/PDF"
 External = "DocumentViewer"

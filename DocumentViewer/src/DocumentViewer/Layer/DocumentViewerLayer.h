@@ -1,25 +1,64 @@
 #pragma once
 
+#include "DocumentViewer/Document/ModuleLoader.h"
+#include "DocumentViewer/View/DocumentView.h"
+
 #include "Ferret/Core/Event/Event.h"
 #include "Ferret/Core/Event/KeyEvent.h"
 #include "Ferret/Layer/Layer.h"
 
-namespace Ferret
-{
-    class DocumentViewerLayer : public Layer
-    {
-    public:
-        // OnDetach can be overridden too.
-        virtual void OnAttach() override;
-        virtual void OnUpdate(float deltaTime) override;
-        virtual void OnUIRender() override;
-        virtual void OnEvent(Event& event) override;
+#include <array>
+#include <filesystem>
+#include <memory>
+#include <string>
 
-        bool OnKeyPressedEvent(KeyPressedEvent& e);
+namespace Ferret {
+class DocumentViewerLayer : public Layer {
+public:
+  // startupPath is opened once the layer is attached; empty opens nothing.
+  explicit DocumentViewerLayer(std::filesystem::path startupPath = {});
 
-        static void LogExample();
-    private:
-        float m_DeltaTime = 0.0f;
-        bool m_ShowDemo = true;
-    };
-}
+  virtual void OnAttach() override;
+  virtual void OnDetach() override;
+  virtual void OnUpdate(float deltaTime) override;
+  virtual void OnUIRender() override;
+  virtual void OnEvent(Event &event) override;
+
+  bool OnKeyPressedEvent(KeyPressedEvent &e);
+
+  void OpenDocument(const std::filesystem::path &path);
+  void CloseDocument();
+  // Shows the Open dialog on the next frame. Safe to call from the menu bar.
+  void RequestOpenDialog() { m_OpenDialogRequested = true; }
+  bool HasDocument() const { return m_Document != nullptr; }
+
+  DocumentViewer::DocumentView &GetView() { return m_View; }
+  bool &ShowPerformance() { return m_ShowPerformance; }
+
+private:
+  void DrawOpenDialog();
+  void DrawPerformance();
+  void UpdateMemoryUsage();
+
+private:
+  DocumentViewer::ModuleLoader m_Loader;
+  // Declared after m_Loader and before m_View, so destruction goes view
+  // (stops the render thread), then document, then modules.
+  std::unique_ptr<DocumentViewer::Document> m_Document;
+  DocumentViewer::DocumentView m_View;
+  float m_OpenTimeMs = 0.0f;
+  std::string m_LastError;
+
+  std::filesystem::path m_StartupPath;
+  bool m_OpenDialogRequested = false;
+  char m_PathBuffer[1024] = {};
+
+  // Performance window
+  bool m_ShowPerformance = false;
+  int m_CacheBudgetMB = 256;
+  std::array<float, 240> m_FrameTimes{}; // Milliseconds, a ring buffer
+  size_t m_FrameIndex = 0;
+  float m_MemoryTimer = 0.0f;
+  size_t m_ResidentBytes = 0; // The process's memory in RAM
+};
+} // namespace Ferret

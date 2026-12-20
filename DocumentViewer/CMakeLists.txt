@@ -3,12 +3,24 @@ add_executable(DocumentViewer)
 set_property(TARGET DocumentViewer PROPERTY CXX_STANDARD 20)
 target_sources(DocumentViewer PRIVATE
 src/DocumentViewer/Core/Entrypoint.cpp
+src/DocumentViewer/Document/ModuleLoader.cpp
 src/DocumentViewer/Layer/DocumentViewerLayer.cpp
+src/DocumentViewer/View/DocumentView.cpp
+src/DocumentViewer/View/PageCache.cpp
+src/DocumentViewer/View/PageSidebar.cpp
+src/DocumentViewer/View/RenderWorker.cpp
+src/DocumentViewer/Document/ModuleLoader.h
 src/DocumentViewer/Layer/DocumentViewerLayer.h
+src/DocumentViewer/View/DocumentView.h
+src/DocumentViewer/View/PageCache.h
+src/DocumentViewer/View/PageLayout.h
+src/DocumentViewer/View/PageSidebar.h
+src/DocumentViewer/View/RenderWorker.h
 )
 
 target_include_directories(DocumentViewer PRIVATE
 src
+${PROJECT_SOURCE_DIR}/DocumentCore/src
 ${PROJECT_SOURCE_DIR}/Ferret/Ferret/src
 ${PROJECT_SOURCE_DIR}/Ferret/vendor/glfw/include
 ${PROJECT_SOURCE_DIR}/Ferret/vendor/spdlog/include
@@ -18,6 +30,7 @@ ${PROJECT_SOURCE_DIR}/Ferret/vendor/imgui
 
 target_link_libraries(DocumentViewer
 Ferret
+DocumentCore
 )
 
 

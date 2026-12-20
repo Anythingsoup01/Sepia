@@ -16,5 +16,9 @@ endif()
 
 add_subdirectory(Ferret)
 
+add_subdirectory(DocumentCore)
+
+add_subdirectory(Modules/PDF)
+
 add_subdirectory(DocumentViewer)
 
