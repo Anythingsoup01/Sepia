@@ -1,0 +1,8 @@
+build
+
+# Per-distro container builds (scripts/distro-build.sh)
+build-distros/
+
+# Runtime output: written to the working directory on every run
+imgui.ini
+profiler/
