@@ -8,6 +8,11 @@ First install the packages listed in [Ferret's README](https://github.com/Anythi
 
 DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them), nlohmann-json (to save annotations), GTK 3 (for the file dialogs), and fontconfig and HarfBuzz (to find system fonts, lay out text in them and embed them):
 
+Ubuntu 24.04 or newer, Debian 13 or newer:
+```
+sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev
+```
+
 Fedora:
 ```
 sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-devel harfbuzz-devel
@@ -44,6 +49,91 @@ cmake --build build -j
 ```
 
 This makes a Debug build. For a Release build, use `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
+
+## Running on Windows (WSL2)
+
+DocumentViewer only runs on Linux. On Windows, run it inside WSL2, which runs a real Linux system next to Windows. Its windows open on your Windows desktop like any other app.
+
+You need Windows 11, or Windows 10 version 21H2 (build 19044) or newer. Older versions of Windows 10 can't show Linux windows.
+
+### 1. Install WSL2 and Ubuntu
+
+Open PowerShell **as administrator** and run:
+
+```
+wsl --install -d Ubuntu-24.04
+```
+
+Restart your computer when asked. After the restart, an Ubuntu window opens and asks you to choose a user name and password for Linux. They don't have to match your Windows account.
+
+If WSL was already installed, update it instead, so it can show Linux windows:
+
+```
+wsl --update
+```
+
+Use Ubuntu 24.04 or newer. Older versions have versions of HarfBuzz and qpdf that are too old to build DocumentViewer.
+
+### 2. Update your graphics driver
+
+DocumentViewer draws with Vulkan. WSL2 can use your graphics card through the normal Windows driver, so install the latest driver from NVIDIA, AMD or Intel on **Windows**. Don't install a graphics driver inside Ubuntu.
+
+### 3. Install the packages
+
+Open **Ubuntu** from the Start menu. Everything from here on is typed in that window.
+
+```
+sudo apt update
+sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-bin libxkbcommon-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libvulkan-dev mesa-vulkan-drivers
+sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev
+```
+
+The first `apt install` line is Ferret's packages, the second is DocumentViewer's.
+
+### 4. Build and run
+
+Clone into your Linux home folder, not a Windows drive under `/mnt/c`. Building from a Windows drive is many times slower.
+
+```
+cd ~
+git clone --recursive https://github.com/Anythingsoup01/DocumentViewer
+cd DocumentViewer
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/DocumentViewer/DocumentViewer
+```
+
+The window opens on your Windows desktop.
+
+### Opening your Windows files
+
+Your Windows drives are under `/mnt`. `C:\Users\You\Documents` is `/mnt/c/Users/You/Documents`. In the Open dialog, type `/` to enter a path, or open one straight from the command line:
+
+```
+./build/DocumentViewer/DocumentViewer "/mnt/c/Users/You/Documents/report.pdf"
+```
+
+Settings and the recent documents list are kept inside Linux, in `~/.config/DocumentViewer`.
+
+### Using your Windows fonts
+
+Ubuntu only comes with a few fonts. To pick from your Windows fonts in text boxes too, create `~/.config/fontconfig/fonts.conf` with:
+
+```xml
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/mnt/c/Windows/Fonts</dir>
+</fontconfig>
+```
+
+Then run `fc-cache -f` and start DocumentViewer again.
+
+### If something goes wrong
+
+- **No window appears.** In PowerShell, run `wsl --update`, then `wsl --shutdown`, and open Ubuntu again. In Ubuntu, `echo $WAYLAND_DISPLAY $DISPLAY` should print something like `wayland-0 :0`. If it prints nothing, your Windows version is too old to show Linux windows.
+- **It runs slowly, or fails to start with a Vulkan error.** Run `sudo apt install vulkan-tools`, then `vulkaninfo --summary`, to see which devices Vulkan found. If it only lists `llvmpipe`, drawing happens on the processor instead of the graphics card. That still works, but more slowly. Updating your Windows graphics driver usually fixes it.
+- **The build fails on a missing package.** Check that Ubuntu is 24.04 or newer with `lsb_release -a`.
 
 ## Where things are
 
