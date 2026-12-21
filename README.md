@@ -50,6 +50,20 @@ cmake --build build -j
 
 This makes a Debug build. For a Release build, use `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
 
+## Installing
+
+To put it in the applications menu and open PDFs from the file manager:
+
+```
+scripts/install.sh
+```
+
+It builds a release copy and installs it in `~/.local`, with its icon and desktop entry. Add `--default-pdf` to make it the app PDFs open with, `--prefix /usr/local` to install for everyone (with `sudo`), or `--uninstall` to remove it. Tesseract is needed only to recognize text in scanned pages (`sudo pacman -S tesseract tesseract-data-eng`).
+
+On Arch, `packaging/arch/PKGBUILD` builds a package instead: copy it to an empty folder and run `makepkg -si` there.
+
+Opening a file while the app is running opens it in a new tab of the window already open. `DocumentViewer --new-window` starts a separate copy, and `--new` starts a new document from a template.
+
 ## Running on Windows (WSL2)
 
 DocumentViewer only runs on Linux. On Windows, run it inside WSL2, which runs a real Linux system next to Windows. Its windows open on your Windows desktop like any other app.

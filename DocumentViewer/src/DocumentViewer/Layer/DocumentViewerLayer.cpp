@@ -21,8 +21,29 @@ static constexpr size_t BytesPerMB = 1024 * 1024;
 // Thumbnails are small; this holds a few hundred of them.
 static constexpr size_t ThumbnailBudgetBytes = 48 * BytesPerMB;
 
-DocumentViewerLayer::DocumentViewerLayer(std::filesystem::path startupPath)
-    : m_StartupPath(std::move(startupPath)) {}
+DocumentViewerLayer::DocumentViewerLayer(
+    std::vector<std::string> startupRequests)
+    : m_StartupRequests(std::move(startupRequests)) {}
+
+void DocumentViewerLayer::HandleRequest(const std::string &request) {
+  if (request.rfind("open ", 0) == 0) {
+    const std::filesystem::path path = request.substr(5);
+    if (m_Loader.CanOpen(path))
+      RequestOpen(path);
+    else
+      m_LastError = path.filename().string() +
+                    " isn't a kind of document this app can open";
+  } else if (request == "new") {
+    ShowTemplates();
+  } else if (request == "activate") {
+    // Forward, as far as the desktop allows: Wayland may only flag it.
+    GLFWwindow *window = Application::Get().GetWindow()->Get();
+    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED))
+      glfwRestoreWindow(window);
+    glfwFocusWindow(window);
+    glfwRequestWindowAttention(window);
+  }
+}
 
 // Files dropped on the window, from GLFW's callback (on the main thread,
 // while events are polled); opened in the next frame.
@@ -93,8 +114,10 @@ void DocumentViewerLayer::OnAttach() {
       0, 1));
   Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
 
-  if (!m_StartupPath.empty())
-    OpenDocument(m_StartupPath);
+  // Copies started from now on hand over to this one.
+  m_Instance.Start();
+  for (const std::string &request : std::exchange(m_StartupRequests, {}))
+    HandleRequest(request);
 }
 
 void DocumentViewerLayer::OnDetach() {
@@ -129,6 +152,17 @@ void DocumentViewerLayer::OnUpdate(float deltaTime) {
     UpdateMemoryUsage();
     m_MemoryTimer = 0.25f;
   }
+}
+
+void DocumentViewerLayer::UpdateWindowTitle() {
+  std::string title = "Document Viewer";
+  if (m_Document)
+    title = (IsModified() ? "\u2022 " : "") + m_Document->GetName() +
+            " \u2014 " + title;
+  if (title == m_WindowTitle)
+    return;
+  m_WindowTitle = title;
+  glfwSetWindowTitle(Application::Get().GetWindow()->Get(), title.c_str());
 }
 
 void DocumentViewerLayer::UpdateMemoryUsage() {
@@ -882,6 +916,9 @@ void DocumentViewerLayer::OnUIRender() {
   }
   if (m_StatusTime > 0.0f && (m_StatusTime -= ImGui::GetIO().DeltaTime) <= 0.0f)
     m_Status.clear();
+  // Files opened while running, from the file manager or a terminal.
+  for (const std::string &request : m_Instance.Poll())
+    HandleRequest(request);
   // A dropped file opens like one picked in the Open dialog; with several,
   // the first that some module can open.
   if (!s_DroppedFiles.empty()) {
@@ -1003,6 +1040,7 @@ void DocumentViewerLayer::OnUIRender() {
   }
 
   Autosave();
+  UpdateWindowTitle();
 
   if (m_ShowPerformance)
     DrawPerformance();

@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Document Viewer
+GenericName=PDF Viewer and Editor
+Comment=View, mark up and edit PDF documents
+Exec=DocumentViewer %F
+Icon=DocumentViewer
+Terminal=false
+Categories=Office;Viewer;
+Keywords=PDF;document;viewer;editor;annotate;sign;redact;
+MimeType=application/pdf;application/x-pdf;
+StartupNotify=true
+StartupWMClass=DocumentViewer
+Actions=new-document;new-window;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=DocumentViewer --new
+
+[Desktop Action new-window]
+Name=New Window
+Exec=DocumentViewer --new-window

@@ -1,0 +1,75 @@
+# Builds DocumentViewer from its git repository: makepkg -si
+pkgname=documentviewer-git
+pkgver=r0.0000000
+pkgrel=1
+pkgdesc="View, mark up and edit PDF documents"
+arch=(x86_64)
+url="https://github.com/Anythingsoup01/DocumentViewer"
+license=(Apache-2.0)
+depends=(
+  cairo fontconfig gcc-libs gdk-pixbuf2 glib2 glibc gtk3 harfbuzz
+  hicolor-icon-theme libxkbcommon pango poppler qpdf vulkan-driver
+  vulkan-icd-loader wayland zlib
+)
+makedepends=(
+  cmake git libx11 libxcursor libxi libxinerama libxrandr nlohmann-json
+  vulkan-headers wayland-protocols
+)
+optdepends=(
+  'tesseract: recognising text in scanned pages'
+  'tesseract-data-eng: English for text recognition (other languages have their own packages)'
+)
+provides=(documentviewer)
+conflicts=(documentviewer)
+# The repository and its submodules, and theirs, cloned once
+# here so building needs no network.
+source=(
+  "git+$url.git"
+  "git+https://github.com/Anythingsoup01/Ferret.git"
+  "git+https://github.com/btzy/nativefiledialog-extended.git"
+  "git+https://github.com/glfw/glfw.git"
+  "git+https://github.com/ocornut/imgui.git#branch=docking"
+  "git+https://github.com/gabime/spdlog.git"
+  "git+https://github.com/jbeder/yaml-cpp.git"
+  "git+https://github.com/g-truc/glm.git"
+  "git+https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git"
+  "git+https://gitlab.freedesktop.org/wayland/wayland-protocols.git"
+)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+
+pkgver() {
+  cd DocumentViewer
+  printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+# Points a repository's submodules at the clones above, and checks them out
+# at the commits it records.
+_submodules() {
+  git submodule init
+  local name
+  for name in "$@"; do
+    git config "submodule.$name.url" "$srcdir/${name##*/}"
+  done
+  git -c protocol.file.allow=always submodule update
+}
+
+prepare() {
+  cd DocumentViewer
+  _submodules Ferret vendor/nativefiledialog-extended
+  (cd vendor/nativefiledialog-extended && _submodules 3ps/wayland-protocols)
+  cd Ferret
+  _submodules vendor/glfw vendor/imgui vendor/spdlog vendor/yaml-cpp \
+    vendor/glm vendor/VulkanMemoryAllocator
+}
+
+build() {
+  cd DocumentViewer
+  cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DFERRET_SHARED=OFF
+  cmake --build build-release
+}
+
+package() {
+  cd DocumentViewer
+  scripts/install.sh --prefix /usr --destdir "$pkgdir" --skip-build
+  install -Dm644 LICENSE.TXT "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

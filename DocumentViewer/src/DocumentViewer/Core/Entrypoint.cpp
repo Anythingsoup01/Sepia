@@ -1,9 +1,56 @@
 #include "Ferret/Core/Application.h"
 #include "Ferret/Core/Entrypoint.h"
+#include "DocumentViewer/Core/SingleInstance.h"
 #include "DocumentViewer/Layer/DocumentViewerLayer.h"
 #include "imgui.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <system_error>
+
+static const char *Usage =
+    "Usage: DocumentViewer [options] [files...]\n"
+    "\n"
+    "Opens each file in a tab. If the app is already running, the files\n"
+    "open in its window.\n"
+    "\n"
+    "  --new          Start a new document from a template\n"
+    "  --new-window   Start another copy of the app, in a window of its own\n"
+    "  --help         Show this\n";
+
 Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
+  // What to do at start, as the requests a running copy would be sent.
+  std::vector<std::string> requests;
+  bool newWindow = false;
+  for (int i = 1; i < argc; ++i) {
+    const char *arg = argv[i];
+    if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
+      std::fputs(Usage, stdout);
+      std::exit(0);
+    } else if (std::strcmp(arg, "--new-window") == 0) {
+      newWindow = true;
+    } else if (std::strcmp(arg, "--new") == 0) {
+      requests.push_back("new");
+    } else if (arg[0] == '-' && arg[1] == '-') {
+      std::fprintf(stderr, "DocumentViewer: unknown option %s\n\n%s", arg,
+                   Usage);
+      std::exit(2);
+    } else {
+      // Absolute: the running copy has its own working folder.
+      std::error_code ec;
+      std::filesystem::path path = std::filesystem::absolute(arg, ec);
+      requests.push_back("open " + (ec ? std::string(arg) : path.string()));
+    }
+  }
+  // Already running: it does them, and this copy goes.
+  if (!newWindow) {
+    std::vector<std::string> forwarded = requests;
+    forwarded.push_back("activate");
+    if (DocumentViewer::SingleInstance::Forward(forwarded))
+      std::exit(0);
+  }
+
   Ferret::ApplicationSpecifications spec;
   spec.Title = "DocumentViewer";
   // Settings and the window layout are saved in ~/.config/DocumentViewer
@@ -13,10 +60,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
 
   Ferret::Application *app = new Ferret::Application(spec);
 
-  // DocumentViewer path/to/file.pdf opens the file at startup.
-  std::filesystem::path startupPath = argc > 1 ? argv[1] : "";
-
-  DocumentViewerLayer *layer = new DocumentViewerLayer(startupPath);
+  DocumentViewerLayer *layer = new DocumentViewerLayer(std::move(requests));
   app->PushLayer(layer);
   app->SetMenubarCallback([layer]() {
     if (ImGui::BeginMenu("File")) {

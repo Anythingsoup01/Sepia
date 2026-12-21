@@ -4,6 +4,7 @@ set_property(TARGET DocumentViewer PROPERTY CXX_STANDARD 20)
 target_sources(DocumentViewer PRIVATE
 src/DocumentViewer/Annotation/AnnotationStore.cpp
 src/DocumentViewer/Core/Entrypoint.cpp
+src/DocumentViewer/Core/SingleInstance.cpp
 src/DocumentViewer/Document/ModuleLoader.cpp
 src/DocumentViewer/Document/RecentDocuments.cpp
 src/DocumentViewer/Document/Recovery.cpp
@@ -36,6 +37,7 @@ src/DocumentViewer/View/TemplateGallery.cpp
 src/DocumentViewer/View/TextSelection.cpp
 src/DocumentViewer/Annotation/Annotation.h
 src/DocumentViewer/Annotation/AnnotationStore.h
+src/DocumentViewer/Core/SingleInstance.h
 src/DocumentViewer/Document/ModuleLoader.h
 src/DocumentViewer/Document/RecentDocuments.h
 src/DocumentViewer/Document/Recovery.h

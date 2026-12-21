@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DocumentViewer/Core/SingleInstance.h"
 #include "DocumentViewer/Document/ModuleLoader.h"
 #include "DocumentViewer/Document/RecentDocuments.h"
 #include "DocumentViewer/Document/Recovery.h"
@@ -18,12 +19,16 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Ferret {
 class DocumentViewerLayer : public Layer {
 public:
-  // startupPath is opened once the layer is attached; empty opens nothing.
-  explicit DocumentViewerLayer(std::filesystem::path startupPath = {});
+  // What to do once the layer is attached: requests as a running copy is
+  // sent them (see SingleInstance), such as "open <path>".
+  explicit DocumentViewerLayer(std::vector<std::string> startupRequests = {});
+  // A request from the command line or another copy of the app.
+  void HandleRequest(const std::string &request);
 
   virtual void OnAttach() override;
   virtual void OnDetach() override;
@@ -187,7 +192,12 @@ private:
   void RecoverDocument(const DocumentViewer::Recovery::Entry &entry,
                        const std::string &password);
 
-  std::filesystem::path m_StartupPath;
+  std::vector<std::string> m_StartupRequests;
+  // Takes requests from copies of the app started later.
+  DocumentViewer::SingleInstance::Server m_Instance;
+  // The window's title as last set: the document's name, for taskbars.
+  std::string m_WindowTitle;
+  void UpdateWindowTitle();
   DocumentViewer::RecentDocuments m_Recent;
   DocumentViewer::StartPage m_StartPage;
   DocumentViewer::TemplateGallery m_Templates;

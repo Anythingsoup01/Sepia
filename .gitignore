@@ -6,3 +6,4 @@ build-distros/
 # Runtime output: written to the working directory on every run
 imgui.ini
 profiler/
+build-release
