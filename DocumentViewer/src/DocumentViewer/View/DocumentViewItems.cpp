@@ -1,7 +1,9 @@
 // Text boxes and pictures on pages, in edit mode. The document draws them
 // (they're part of what renders), so the view only shows where they are,
 // and moves, resizes, edits and removes them, each as one edit of the
-// document and one undo step.
+// document and one undo step. Text already on a page becomes a text box to
+// be edited, a line at a time: a click on it with the Text tool, or a
+// double click.
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/UI/TextFonts.h"
@@ -33,6 +35,44 @@ static ImU32 ToImColor(uint32_t rgb) {
 bool DocumentView::CanAddItems() const {
   return m_Editable &&
          (m_EditFeatures & DocumentCore::EditFeature_PageItems) != 0;
+}
+
+bool DocumentView::CanConvertText() const {
+  return CanAddItems() &&
+         (m_EditFeatures & DocumentCore::EditFeature_PageText) != 0;
+}
+
+bool DocumentView::ParagraphAt(const PagePoint &at,
+                               TextSelection::Paragraph &out) const {
+  if (!CanConvertText() || at.Page >= m_Text.size() || !m_Text[at.Page].Ready)
+    return false;
+  // A line at a time: paragraphs are often guessed wrong, and a line keeps
+  // the rest of the page's layout as it was.
+  return TextSelection::FindParagraph(m_Text[at.Page].Words, at.Point.x,
+                                      at.Point.y, out, false);
+}
+
+void DocumentView::ConvertParagraph(uint32_t page,
+                                    const TextSelection::Paragraph &paragraph) {
+  if (page >= m_Text.size())
+    return;
+  const std::vector<DocumentCore::TextWord> &words = m_Text[page].Words;
+  std::vector<DocumentCore::Rect> boxes;
+  for (int i = paragraph.First; i <= paragraph.Last && i < (int)words.size(); ++i)
+    boxes.push_back(words[i].Box);
+  uint32_t index = 0;
+  m_SelectedItem = -1;
+  m_HoverParagraph.reset();
+  bool ok = EditItems([&](DocumentCore::IEditableDocument &document,
+                          std::string &error) {
+    return document.ConvertPageText(page, boxes, paragraph.Text,
+                                    paragraph.Align, index, error);
+  });
+  // Straight into typing.
+  if (ok && index < m_PageItems.size()) {
+    m_SelectedItem = static_cast<int>(index);
+    OpenTextEdit(m_SelectedItem, m_PageItems[index]);
+  }
 }
 
 const PageItem *DocumentView::SelectedItem() const {
@@ -144,13 +184,26 @@ bool DocumentView::HandleItemInput(const std::optional<PagePoint> &under,
       }
       return true;
     }
+    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !overAnnotation) {
+      TextSelection::Paragraph paragraph;
+      if (ParagraphAt(*under, paragraph)) {
+        ConvertParagraph(under->Page, paragraph);
+        return true;
+      }
+    }
     if (clicked)
       m_SelectedItem = -1; // The click goes on to annotations and fields
     return false;
   }
 
-  case EditTool::Text:
+  case EditTool::Text: {
     ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+    // Over page text: a click edits it (as a text box).
+    TextSelection::Paragraph paragraph;
+    if (!hovered && !overAnnotation && ParagraphAt(*under, paragraph)) {
+      m_HoverParagraph = std::move(paragraph);
+      m_HoverParagraphPage = under->Page;
+    }
     if (clicked) {
       if (hovered && hovered->Type == PageItemType::Text) {
         m_SelectedItem = item;
@@ -162,6 +215,7 @@ bool DocumentView::HandleItemInput(const std::optional<PagePoint> &under,
       }
     }
     return true;
+  }
 
   case EditTool::Image:
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -184,6 +238,12 @@ void DocumentView::FinishItemDrag(const ItemDrag &drag, float scale) {
   const bool moved = std::abs(dx) * scale >= 3.0f || std::abs(dy) * scale >= 3.0f;
 
   if (drag.Type == ItemDrag::NewText) {
+    // A click on page text edits that text; a drag always makes a box.
+    TextSelection::Paragraph paragraph;
+    if (!moved && ParagraphAt({drag.Page, drag.Start}, paragraph)) {
+      ConvertParagraph(drag.Page, paragraph);
+      return;
+    }
     DocumentCore::Rect box;
     if (moved) {
       box = {std::min(drag.Start.x, drag.Current.x),
@@ -396,6 +456,18 @@ void DocumentView::DrawPageItems(ImDrawList *drawList, float scale) {
       }
     }
   }
+
+  // The page text a click would edit.
+  if (m_HoverParagraph && !m_ItemDrag && !m_TextEdit) {
+    if (const VisiblePage *page = FindVisible(m_HoverParagraphPage))
+      for (const DocumentCore::Rect &line : m_HoverParagraph->Lines) {
+        DocumentCore::Rect r{line.X0 - 1, line.Y0 - 1, line.X1 + 1, line.Y1 + 1};
+        auto [min, max] = screenRect(*page, r);
+        drawList->AddRectFilled(min, max, IM_COL32(40, 120, 255, 25));
+        drawList->AddRect(min, max, IM_COL32(40, 120, 255, 140));
+      }
+  }
+  m_HoverParagraph.reset(); // Set again by next frame's input
 
   // Where a drag puts the item, or the new text box being drawn.
   if (m_ItemDrag) {

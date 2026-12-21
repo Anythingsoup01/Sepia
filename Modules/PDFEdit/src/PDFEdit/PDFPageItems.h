@@ -13,6 +13,9 @@ class QPDF;
 // std::exception with a message for the user if it can't.
 namespace PDFEdit::PageItems {
 
+// Space between a text box's edge and its text, in points.
+inline constexpr double TextPadding = 2.0;
+
 void List(QPDF &pdf, std::vector<DocumentCore::PageItem> &items);
 
 void AddText(QPDF &pdf, const DocumentCore::PageItem &item);

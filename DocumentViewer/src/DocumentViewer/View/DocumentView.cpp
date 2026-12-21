@@ -460,8 +460,9 @@ void DocumentView::DrawPages() {
 
   m_Cache->EndFrame();
 
-  // Highlights need the words of the pages being worked on.
-  if (HasTool(EditTool::Highlight)) {
+  // Highlights, and turning page text into text boxes, need the words of
+  // the pages being worked on.
+  if (HasTool(EditTool::Highlight) || CanConvertText()) {
     for (const VisiblePage &visible : m_Visible) {
       PageText &text = m_Text[visible.Page];
       if (!text.Requested) {
@@ -611,6 +612,10 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     ReadDocumentState();
     m_Cache->Invalidate();
     m_Sidebar.InvalidatePages();
+    // Page text can change too: words are read again when next needed.
+    std::vector<RenderWorker::TextResult> stale;
+    m_Worker->TakeText(stale);
+    m_Text.assign(m_Text.size(), PageText{});
   } else {
     StopRendering();
     ok = edit(*m_Editable, error);

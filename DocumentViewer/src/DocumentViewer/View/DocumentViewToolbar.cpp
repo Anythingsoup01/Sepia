@@ -49,13 +49,14 @@ void DocumentView::DrawToolbar() {
     };
     static constexpr Tool tools[] = {
         {Icons::MousePointer2, EditTool::Select,
-         "Select: click to select, drag to move, double click to edit text, "
-         "fill in form fields (V)"},
+         "Select: click to select, drag to move, double click a line of text "
+         "to edit it, fill in form fields (V)"},
         {Icons::Highlighter, EditTool::Highlight,
          "Highlight: drag across text (H)"},
         {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
         {Icons::Type, EditTool::Text,
-         "Text box: click or drag to add one, click one to edit it (T)"},
+         "Text: click a line of the page's text to edit it, click or drag "
+         "elsewhere to add a text box (T)"},
         {Icons::Image, EditTool::Image,
          "Picture: click where it should go (I)"},
     };

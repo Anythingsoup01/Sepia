@@ -118,10 +118,10 @@ void RenderWorker::WorkerLoop() {
     if (textPage) {
       TextResult result;
       result.Page = *textPage;
-      {
-        std::lock_guard document(m_DocumentMutex);
-        result.Ok = m_Document.GetPageText(*textPage, result.Words);
-      }
+      // Handed over before the document is let go, so words read before
+      // an edit are never taken after it.
+      std::lock_guard document(m_DocumentMutex);
+      result.Ok = m_Document.GetPageText(*textPage, result.Words);
       std::lock_guard lock(m_Mutex);
       m_TextDone.push_back(std::move(result));
       continue;

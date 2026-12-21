@@ -71,6 +71,10 @@ public:
   bool UpdatePageItem(uint32_t index, const DocumentCore::PageItem &item,
                       std::string &error) override;
   bool RemovePageItem(uint32_t index, std::string &error) override;
+  bool ConvertPageText(uint32_t page,
+                       const std::vector<DocumentCore::Rect> &words,
+                       const std::string &text, DocumentCore::TextAlign align,
+                       uint32_t &index, std::string &error) override;
 
   bool CanUndo() const override { return !m_Undo.empty(); }
   bool CanRedo() const override { return !m_Redo.empty(); }

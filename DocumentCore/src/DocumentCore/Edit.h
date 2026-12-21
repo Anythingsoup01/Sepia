@@ -19,6 +19,7 @@ enum EditFeature : uint32_t {
   EditFeature_Pages = 1 << 2, // Delete, rotate, move and insert pages
   EditFeature_Forms = 1 << 3, // Fill in form fields
   EditFeature_PageItems = 1 << 4, // Add text and pictures
+  EditFeature_PageText = 1 << 5,  // Turn a page's own text into text boxes
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
@@ -88,6 +89,15 @@ public:
   virtual bool UpdatePageItem(uint32_t index, const PageItem &item,
                               std::string &error) = 0;
   virtual bool RemovePageItem(uint32_t index, std::string &error) = 0;
+
+  // Turns text drawn on a page into a text box, for an EditFeature_PageText
+  // document: the glyphs inside words (display coordinates, as GetPageText
+  // gives) leave the page, and a text box holding text, in the installed
+  // font closest to theirs, takes their place. index is set to the new
+  // item's. Fails, changing nothing, if none of the text can be taken out.
+  virtual bool ConvertPageText(uint32_t page, const std::vector<Rect> &words,
+                               const std::string &text, TextAlign align,
+                               uint32_t &index, std::string &error) = 0;
 
   // Undoes and redoes page edits, field values and page items.
   virtual bool CanUndo() const = 0;

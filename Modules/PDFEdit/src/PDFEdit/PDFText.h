@@ -29,4 +29,13 @@ Layout Lay(QPDF &pdf, const std::string &text,
            const DocumentCore::TextStyle &style, double width,
            double minHeight, double padding);
 
+// How far above the baseline the top of a line of text in style is, in
+// points: where Lay puts the first baseline, below the padding.
+double Ascent(const DocumentCore::TextStyle &style);
+
+// A character's advance in the installed font closest to family, in
+// 1/1000 of the size; 500 if there's none.
+double AdvanceOf(const std::string &family, bool bold, bool italic,
+                 char32_t character);
+
 } // namespace PDFEdit::Text

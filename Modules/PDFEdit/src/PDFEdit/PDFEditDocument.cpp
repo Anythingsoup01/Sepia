@@ -1,6 +1,10 @@
 #include "PDFEdit/PDFEditDocument.h"
 #include "PDFEdit/PDFForms.h"
 #include "PDFEdit/PDFPageItems.h"
+#include "PDFEdit/PDFPageText.h"
+#include "PDFEdit/PDFText.h"
+
+#include "DocumentCore/Fonts.h"
 
 #include "DocumentCore/AnnotationFile.h"
 
@@ -12,6 +16,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -251,7 +256,8 @@ bool PDFEditDocument::LoadAnnotations(
 uint32_t PDFEditDocument::GetEditFeatures() const {
   return DocumentCore::EditFeature_Highlights |
          DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages |
-         DocumentCore::EditFeature_Forms | DocumentCore::EditFeature_PageItems;
+         DocumentCore::EditFeature_Forms | DocumentCore::EditFeature_PageItems |
+         DocumentCore::EditFeature_PageText;
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +471,70 @@ bool PDFEditDocument::UpdatePageItem(uint32_t index,
                                      std::string &error) {
   return Edit([&](QPDF &pdf) { PageItems::Update(pdf, index, item); },
               nullptr, error);
+}
+
+bool PDFEditDocument::ConvertPageText(
+    uint32_t page, const std::vector<DocumentCore::Rect> &words,
+    const std::string &text, DocumentCore::TextAlign align, uint32_t &index,
+    std::string &error) {
+  if (words.empty()) {
+    error = "There's no text there.";
+    return false;
+  }
+  bool ok = Edit(
+      [&](QPDF &pdf) {
+        PageText::Removed removed = PageText::Remove(pdf, page, words);
+        if (removed.Glyphs == 0)
+          throw std::runtime_error(
+              "This text can't be edited: it isn't part of the page's own "
+              "text (it may be inside a drawing or a picture).");
+
+        DocumentCore::PageItem item;
+        item.Type = DocumentCore::PageItemType::Text;
+        item.Page = page;
+        item.Text = text;
+        std::string family;
+        bool bold = false, italic = false;
+        PageText::DescribeFont(removed.Font, family, bold, italic);
+        DocumentCore::Fonts::FontFile file;
+        item.Style.Font = DocumentCore::Fonts::Find(family, bold, italic, file)
+                              ? file.Family
+                              : family;
+        item.Style.Bold = bold;
+        item.Style.Italic = italic;
+        item.Style.Size =
+            static_cast<float>(std::round(removed.Size * 10.0) / 10.0);
+        item.Style.Color = removed.Color;
+        item.Style.Align = align;
+
+        // The first line's baseline where the text's was, and the box as
+        // wide as the text: left aligned, with room for a wider font;
+        // otherwise exactly, so its edges stay where they were.
+        DocumentCore::Rect bounds = words.front();
+        for (const DocumentCore::Rect &w : words) {
+          bounds.X0 = std::min(bounds.X0, w.X0);
+          bounds.X1 = std::max(bounds.X1, w.X1);
+        }
+        const float pad = static_cast<float>(PageItems::TextPadding);
+        const float ascent = static_cast<float>(Text::Ascent(item.Style));
+        item.Box.X0 = std::min(bounds.X0, removed.BaselineX) - pad;
+        item.Box.Y0 = removed.BaselineY - ascent - pad;
+        item.Box.X1 = bounds.X1 + pad;
+        if (align == DocumentCore::TextAlign::Left)
+          item.Box.X1 += item.Style.Size * 0.5f;
+        item.Box.Y1 = item.Box.Y0 + 1.0f; // Grows to fit
+        PageItems::AddText(pdf, item);
+      },
+      nullptr, error);
+  if (!ok)
+    return false;
+  // It went last on its page.
+  std::vector<DocumentCore::PageItem> items;
+  GetPageItems(items);
+  for (uint32_t i = 0; i < items.size(); ++i)
+    if (items[i].Page == page)
+      index = i;
+  return true;
 }
 
 bool PDFEditDocument::RemovePageItem(uint32_t index, std::string &error) {

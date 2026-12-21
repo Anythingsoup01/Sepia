@@ -32,8 +32,6 @@ using DocumentCore::PageItemType;
 
 static constexpr int FlagPrint = 4;
 static constexpr int AnnotHidden = 1 << 1, AnnotNoView = 1 << 5;
-// Space between a text box's edge and its text, in points.
-static constexpr double TextPadding = 2.0;
 
 static std::string Number(double v) {
   char buffer[32];

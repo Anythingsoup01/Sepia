@@ -6,6 +6,7 @@
 #include "DocumentViewer/View/PageLayout.h"
 #include "DocumentViewer/View/PageSidebar.h"
 #include "DocumentViewer/View/RenderWorker.h"
+#include "DocumentViewer/View/TextSelection.h"
 
 #include <imgui.h>
 
@@ -206,6 +207,10 @@ private:
     bool Focus = true;
   };
   bool CanAddItems() const;
+  // Page text into text boxes (DocumentViewItems.cpp)
+  bool CanConvertText() const;
+  bool ParagraphAt(const PagePoint &at, TextSelection::Paragraph &out) const;
+  void ConvertParagraph(uint32_t page, const TextSelection::Paragraph &paragraph);
   const DocumentCore::PageItem *SelectedItem() const;
   int ItemAt(const PagePoint &at) const;
   int ItemHandleAt(ImVec2 mouse, float scale) const;
@@ -324,6 +329,9 @@ private:
   int m_HoveredItem = -1;
   std::optional<ItemDrag> m_ItemDrag;
   std::optional<TextEdit> m_TextEdit;
+  // The page text a click would turn into a text box, under the mouse.
+  std::optional<TextSelection::Paragraph> m_HoverParagraph;
+  uint32_t m_HoverParagraphPage = 0;
   ImVec2 m_TextEditMin, m_TextEditMax; // On screen, as last drawn
   DocumentCore::TextStyle m_TextStyle; // For new text boxes
   char m_FontFilter[64] = {};          // Typed in the font list

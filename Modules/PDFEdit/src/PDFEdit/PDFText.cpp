@@ -741,4 +741,25 @@ Layout Lay(QPDF &pdf, const std::string &text, const TextStyle &style,
   return layout;
 }
 
+double Ascent(const TextStyle &style) {
+  const Choice choice = Choose(style);
+  return choice.Main->Ascender * std::clamp<double>(style.Size, 1.0, 500.0) /
+         choice.Main->Upem;
+}
+
+double AdvanceOf(const std::string &family, bool bold, bool italic,
+                 char32_t character) {
+  Face *face = nullptr;
+  {
+    std::lock_guard lock(s_Mutex);
+    Fonts::FontFile file;
+    if (Fonts::Find(family, bold, italic, file))
+      face = LoadLocked(file);
+  }
+  hb_codepoint_t glyph;
+  if (!face || !hb_font_get_nominal_glyph(face->HbFont, character, &glyph))
+    return 500.0;
+  return hb_font_get_glyph_h_advance(face->HbFont, glyph) * 1000.0 / face->Upem;
+}
+
 } // namespace PDFEdit::Text
