@@ -225,6 +225,7 @@ void DocumentView::Draw() {
   }
 
   HandleShortcuts();
+  HandleTextShortcuts();
   DrawToolbar();
 
   // Sidebar and pages fill what the status bar leaves.

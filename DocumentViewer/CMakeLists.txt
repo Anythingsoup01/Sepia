@@ -15,6 +15,7 @@ src/DocumentViewer/View/PageSidebar.cpp
 src/DocumentViewer/View/RenderWorker.cpp
 src/DocumentViewer/View/TextSelection.cpp
 src/DocumentViewer/UI/FileDialog.cpp
+src/DocumentViewer/UI/TextFonts.cpp
 src/DocumentViewer/UI/Widgets.cpp
 src/DocumentViewer/Annotation/Annotation.h
 src/DocumentViewer/Annotation/AnnotationStore.h
@@ -28,6 +29,7 @@ src/DocumentViewer/View/RenderWorker.h
 src/DocumentViewer/View/TextSelection.h
 src/DocumentViewer/UI/FileDialog.h
 src/DocumentViewer/UI/IconFont.h
+src/DocumentViewer/UI/TextFonts.h
 src/DocumentViewer/UI/Widgets.h
 )
 

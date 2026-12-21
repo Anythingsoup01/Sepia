@@ -217,7 +217,11 @@ private:
   void FinishItemDrag(const ItemDrag &drag, float scale);
   DocumentCore::Rect ItemDragBox(const ItemDrag &drag) const;
   void RemoveSelectedItem();
-  void SetTextStyle(float size, uint32_t color);
+  // The style the formatting bar shows and changes: the text box being
+  // typed in, else the selected one, else what new text boxes get.
+  DocumentCore::TextStyle CurrentTextStyle() const;
+  void SetTextStyle(const DocumentCore::TextStyle &style);
+  void HandleTextShortcuts();
   void OpenTextEdit(int index, const DocumentCore::PageItem &item);
   void CommitText();
   void DrawPageItems(ImDrawList *drawList, float scale);
@@ -227,6 +231,8 @@ private:
 
   // Toolbar (DocumentViewToolbar.cpp)
   void DrawFormattingBar();
+  // A font combo; true when one was picked.
+  bool DrawFontList(std::string &font);
 
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
@@ -319,8 +325,8 @@ private:
   std::optional<ItemDrag> m_ItemDrag;
   std::optional<TextEdit> m_TextEdit;
   ImVec2 m_TextEditMin, m_TextEditMax; // On screen, as last drawn
-  float m_TextSize = 12.0f;        // For new text boxes
-  uint32_t m_TextColor = 0x000000; // For new text boxes
+  DocumentCore::TextStyle m_TextStyle; // For new text boxes
+  char m_FontFilter[64] = {};          // Typed in the font list
   // Adding a picture: where, and the dialog asking for the file
   bool m_PictureRequested = false;
   uint32_t m_PicturePage = 0;

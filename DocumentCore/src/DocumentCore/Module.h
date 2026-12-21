@@ -57,7 +57,8 @@ public:
 // 6: forms (GetForm, SetFieldValue)
 // 7: page items (added text and pictures)
 // 8: no flattening of page items
-#define DOCUMENT_MODULE_API_VERSION 8
+// 9: text boxes have a TextStyle: font, styles, alignment
+#define DOCUMENT_MODULE_API_VERSION 9
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

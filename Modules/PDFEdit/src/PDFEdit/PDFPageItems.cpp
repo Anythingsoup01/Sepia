@@ -1,5 +1,6 @@
 #include "PDFEdit/PDFPageItems.h"
 #include "PDFEdit/PDFGeometry.h"
+#include "PDFEdit/PDFText.h"
 
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
@@ -15,7 +16,10 @@
 #define STBI_NO_LINEAR
 #include "stb/stb_image.h"
 
+#include "DocumentCore/Fonts.h"
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -30,7 +34,6 @@ static constexpr int FlagPrint = 4;
 static constexpr int AnnotHidden = 1 << 1, AnnotNoView = 1 << 5;
 // Space between a text box's edge and its text, in points.
 static constexpr double TextPadding = 2.0;
-static constexpr double LineSpacing = 1.2; // Times the font size
 
 static std::string Number(double v) {
   char buffer[32];
@@ -102,142 +105,10 @@ static Entry Find(QPDF &pdf, uint32_t index,
 }
 
 // ---------------------------------------------------------------------------
-// Text: Helvetica, which every PDF reader has, in WinAnsi encoding
+// Text styles
 
-// Helvetica's widths, in 1/1000 of the size, for WinAnsi codes 32 to 126.
-static const short AsciiWidths[95] = {
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333,
-    278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278,
-    584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278,
-    500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944,
-    667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556,
-    278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500,
-    278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584};
-
-static int CharWidth(unsigned char c) {
-  if (c >= 32 && c <= 126)
-    return AsciiWidths[c - 32];
-  switch (c) {
-  case 0x85: case 0x97: case 0x89: return 1000; // … — ‰
-  case 0x91: case 0x92: case 0x82: return 222;  // Single quotes
-  case 0x93: case 0x94: case 0x84: return 333;  // Double quotes
-  case 0x95: return 350;                        // •
-  case 0xA0: return 278;                        // No-break space
-  case 0xC6: return 1000;                       // Æ
-  case 0xE6: return 889;                        // æ
-  case 0xD7: case 0xF7: return 584;             // × ÷
-  default: break;
-  }
-  if (c >= 0xC0 && c <= 0xC5) return 667; // À-Å
-  if (c == 0xC7) return 722;
-  if (c >= 0xC8 && c <= 0xCB) return 667;
-  if (c >= 0xCC && c <= 0xCF) return 278;
-  if (c == 0xD0 || c == 0xD1) return 722;
-  if ((c >= 0xD2 && c <= 0xD6) || c == 0xD8) return 778;
-  if (c >= 0xD9 && c <= 0xDC) return 722;
-  if (c == 0xDD || c == 0xDE) return 667;
-  if (c == 0xDF) return 611;
-  if (c == 0xE7) return 500;
-  if ((c >= 0xEC && c <= 0xEF)) return 278;
-  if (c == 0xF8) return 611;
-  if (c == 0xFD || c == 0xFF) return 500;
-  return 556;
-}
-
-// UTF-8 to WinAnsi. Characters it hasn't got become '?': that's the cost of
-// a font every reader has built in.
-static std::string ToWinAnsi(const std::string &utf8) {
-  static const std::pair<uint32_t, unsigned char> extra[] = {
-      {0x20AC, 0x80}, {0x201A, 0x82}, {0x0192, 0x83}, {0x201E, 0x84},
-      {0x2026, 0x85}, {0x2020, 0x86}, {0x2021, 0x87}, {0x02C6, 0x88},
-      {0x2030, 0x89}, {0x0160, 0x8A}, {0x2039, 0x8B}, {0x0152, 0x8C},
-      {0x017D, 0x8E}, {0x2018, 0x91}, {0x2019, 0x92}, {0x201C, 0x93},
-      {0x201D, 0x94}, {0x2022, 0x95}, {0x2013, 0x96}, {0x2014, 0x97},
-      {0x02DC, 0x98}, {0x2122, 0x99}, {0x0161, 0x9A}, {0x203A, 0x9B},
-      {0x0153, 0x9C}, {0x017E, 0x9E}, {0x0178, 0x9F}};
-  std::string out;
-  for (size_t i = 0; i < utf8.size();) {
-    unsigned char c = utf8[i];
-    uint32_t cp = c;
-    int length = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3
-                                : (c >> 3) == 30 ? 4 : 1;
-    if (length > 1 && i + length <= utf8.size()) {
-      cp = c & (0x7F >> length);
-      for (int k = 1; k < length; ++k)
-        cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + k]) & 0x3F);
-    }
-    i += length;
-    if (cp == '\n' || (cp >= 32 && cp < 127) || (cp >= 0xA0 && cp <= 0xFF)) {
-      out += static_cast<char>(cp);
-    } else if (cp == '\t') {
-      out += ' ';
-    } else {
-      auto it = std::find_if(std::begin(extra), std::end(extra),
-                             [cp](auto &e) { return e.first == cp; });
-      if (it != std::end(extra))
-        out += static_cast<char>(it->second);
-      else if (cp >= 32)
-        out += '?';
-    }
-  }
-  return out;
-}
-
-static double TextWidth(const std::string &s, double size) {
-  double units = 0;
-  for (unsigned char c : s)
-    units += CharWidth(c);
-  return units * size / 1000.0;
-}
-
-// Splits text into lines no wider than width: at spaces, or inside a word
-// too long for a line by itself.
-static std::vector<std::string> Wrap(const std::string &text, double size,
-                                     double width) {
-  std::vector<std::string> lines;
-  std::stringstream paragraphs(text);
-  std::string paragraph;
-  while (std::getline(paragraphs, paragraph)) {
-    std::string line;
-    size_t i = 0;
-    while (i <= paragraph.size()) {
-      size_t space = paragraph.find(' ', i);
-      if (space == std::string::npos)
-        space = paragraph.size();
-      std::string word = paragraph.substr(i, space - i);
-      std::string candidate = line.empty() ? word : line + " " + word;
-      if (TextWidth(candidate, size) <= width || line.empty()) {
-        line = candidate;
-        // Still too wide alone: cut it where it fits.
-        while (TextWidth(line, size) > width && line.size() > 1) {
-          size_t cut = line.size() - 1;
-          while (cut > 1 && TextWidth(line.substr(0, cut), size) > width)
-            --cut;
-          lines.push_back(line.substr(0, cut));
-          line = line.substr(cut);
-        }
-      } else {
-        lines.push_back(line);
-        line = word;
-      }
-      i = space + 1;
-    }
-    lines.push_back(line);
-  }
-  if (lines.empty())
-    lines.emplace_back();
-  return lines;
-}
-
-static std::string Escape(const std::string &s) {
-  std::string out;
-  for (char c : s) {
-    if (c == '(' || c == ')' || c == '\\')
-      out += '\\';
-    out += c;
-  }
-  return out;
-}
+using DocumentCore::TextAlign;
+using DocumentCore::TextStyle;
 
 static std::string ColorOperator(uint32_t rgb, const char *op) {
   return Number(((rgb >> 16) & 0xFF) / 255.0) + " " +
@@ -273,6 +144,115 @@ static void ReadDefaultAppearance(const std::string &da, float &size,
       color = (v << 16) | (v << 8) | v;
     }
   }
+}
+
+static const char *AlignName(TextAlign align) {
+  switch (align) {
+  case TextAlign::Center: return "center";
+  case TextAlign::Right: return "right";
+  case TextAlign::Justify: return "justify";
+  default: return "left";
+  }
+}
+
+static std::string ToLower(std::string s) {
+  for (char &c : s)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+// The style as CSS, for /DS, which other PDF readers use to redraw the box.
+static std::string DefaultStyle(const TextStyle &style) {
+  char color[8];
+  std::snprintf(color, sizeof(color), "#%06X", style.Color & 0xFFFFFF);
+  std::string family = style.Font;
+  family.erase(std::remove(family.begin(), family.end(), '\''), family.end());
+  std::string css = "font: ";
+  if (style.Bold)
+    css += "bold ";
+  if (style.Italic)
+    css += "italic ";
+  css += Number(style.Size) + "pt '" + family + "'; text-align: " +
+         AlignName(style.Align) + "; color: " + color;
+  if (style.Underline || style.Strikethrough) {
+    css += "; text-decoration:";
+    if (style.Underline)
+      css += " underline";
+    if (style.Strikethrough)
+      css += " line-through";
+  }
+  return css;
+}
+
+// What can be read from another program's /DS: family, styles, alignment.
+static void ReadDefaultStyle(const std::string &css, TextStyle &style) {
+  const std::string lower = ToLower(css);
+  auto quoted = [&](size_t from) -> std::string {
+    size_t open = css.find_first_of("'\"", from);
+    if (open == std::string::npos)
+      return {};
+    size_t close = css.find(css[open], open + 1);
+    return close == std::string::npos ? std::string()
+                                      : css.substr(open + 1, close - open - 1);
+  };
+  size_t at = lower.find("font-family:");
+  if (at != std::string::npos) {
+    std::string family = quoted(at);
+    if (family.empty()) {
+      size_t start = at + 12, end = lower.find_first_of(";,", start);
+      family = css.substr(start, end == std::string::npos ? end : end - start);
+      family.erase(0, family.find_first_not_of(' '));
+      family.erase(family.find_last_not_of(' ') + 1);
+    }
+    style.Font = family;
+  } else if ((at = lower.find("font:")) != std::string::npos) {
+    style.Font = quoted(at);
+  }
+  style.Bold = lower.find("bold") != std::string::npos;
+  style.Italic = lower.find("italic") != std::string::npos ||
+                 lower.find("oblique") != std::string::npos;
+  style.Underline = lower.find("underline") != std::string::npos;
+  style.Strikethrough = lower.find("line-through") != std::string::npos;
+  if (lower.find("text-align:center") != std::string::npos ||
+      lower.find("text-align: center") != std::string::npos)
+    style.Align = TextAlign::Center;
+  else if (lower.find("text-align:right") != std::string::npos ||
+           lower.find("text-align: right") != std::string::npos)
+    style.Align = TextAlign::Right;
+  else if (lower.find("text-align:justify") != std::string::npos ||
+           lower.find("text-align: justify") != std::string::npos)
+    style.Align = TextAlign::Justify;
+}
+
+// The style exactly, in keys of this program's own.
+static QPDFObjectHandle StyleDictionary(const TextStyle &style) {
+  QPDFObjectHandle dict = QPDFObjectHandle::newDictionary();
+  dict.replaceKey("/Font", QPDFObjectHandle::newUnicodeString(style.Font));
+  dict.replaceKey("/Bold", QPDFObjectHandle::newBool(style.Bold));
+  dict.replaceKey("/Italic", QPDFObjectHandle::newBool(style.Italic));
+  dict.replaceKey("/Underline", QPDFObjectHandle::newBool(style.Underline));
+  dict.replaceKey("/Strikethrough",
+                  QPDFObjectHandle::newBool(style.Strikethrough));
+  dict.replaceKey("/Align", QPDFObjectHandle::newInteger(
+                                static_cast<int>(style.Align)));
+  return dict;
+}
+
+static void ReadStyleDictionary(QPDFObjectHandle dict, TextStyle &style) {
+  auto flag = [&](const char *key) {
+    QPDFObjectHandle v = dict.getKey(key);
+    return v.isBool() && v.getBoolValue();
+  };
+  QPDFObjectHandle font = dict.getKey("/Font");
+  if (font.isString())
+    style.Font = font.getUTF8Value();
+  style.Bold = flag("/Bold");
+  style.Italic = flag("/Italic");
+  style.Underline = flag("/Underline");
+  style.Strikethrough = flag("/Strikethrough");
+  QPDFObjectHandle align = dict.getKey("/Align");
+  if (align.isInteger() && align.getIntValue() >= 0 && align.getIntValue() <= 3)
+    style.Align = static_cast<TextAlign>(align.getIntValue());
 }
 
 // ---------------------------------------------------------------------------
@@ -321,53 +301,40 @@ static QPDFObjectHandle::Rectangle PageRect(const Geometry &g,
 // fit its text, so none is cut off.
 static void WriteText(QPDF &pdf, QPDFObjectHandle dict, PageItem item,
                       const Geometry &g) {
-  const double size = std::clamp<double>(item.FontSize, 1.0, 500.0);
+  TextStyle &style = item.Style;
+  style.Size = std::clamp(style.Size, 1.0f, 500.0f);
+  if (style.Font.empty())
+    style.Font = DocumentCore::Fonts::DefaultFamily();
   const double width = std::max(item.Box.X1 - item.Box.X0, 4.0f);
-  const std::string text = ToWinAnsi(item.Text);
-  std::vector<std::string> lines =
-      Wrap(text, size, std::max(width - TextPadding * 2.0, size));
-  const double leading = size * LineSpacing;
-  const double needed = TextPadding * 2.0 + leading * lines.size();
+  Text::Layout layout = Text::Lay(pdf, item.Text, style, width,
+                                  item.Box.Y1 - item.Box.Y0, TextPadding);
   item.Box.X1 = item.Box.X0 + static_cast<float>(width);
-  item.Box.Y1 = std::max(item.Box.Y1, item.Box.Y0 + static_cast<float>(needed));
-  const double height = item.Box.Y1 - item.Box.Y0;
+  item.Box.Y1 = item.Box.Y0 + static_cast<float>(layout.Height);
 
-  std::string content = "q 0 0 " + Number(width) + " " + Number(height) +
-                        " re W n\nBT /Helv " + Number(size) + " Tf " +
-                        ColorOperator(item.Color, "rg") + "\n";
-  // The first baseline sits a font's ascent below the top.
-  double y = height - TextPadding - size * 0.8;
-  for (const std::string &line : lines) {
-    content += "1 0 0 1 " + Number(TextPadding) + " " + Number(y) + " Tm (" +
-               Escape(line) + ") Tj\n";
-    y -= leading;
-  }
-  content += "ET Q\n";
-
-  QPDFObjectHandle font = QPDFObjectHandle::parse(
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
-      "/Encoding /WinAnsiEncoding >>");
   QPDFObjectHandle resources = QPDFObjectHandle::newDictionary();
-  QPDFObjectHandle fonts = QPDFObjectHandle::newDictionary();
-  fonts.replaceKey("/Helv", font);
-  resources.replaceKey("/Font", fonts);
+  resources.replaceKey("/Font", layout.Fonts);
 
   dict.replaceKey("/Type", QPDFObjectHandle::newName("/Annot"));
   dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/FreeText"));
   dict.replaceKey("/Rect", QPDFObjectHandle::newArray(PageRect(g, item.Box)));
   dict.replaceKey("/Contents", QPDFObjectHandle::newUnicodeString(item.Text));
   dict.replaceKey("/DA", QPDFObjectHandle::newString(
-                             "/Helv " + Number(size) + " Tf " +
-                             ColorOperator(item.Color, "rg")));
+                             layout.FontName + " " + Number(style.Size) +
+                             " Tf " + ColorOperator(style.Color, "rg")));
+  dict.replaceKey("/DS", QPDFObjectHandle::newUnicodeString(DefaultStyle(style)));
+  dict.replaceKey("/DVText", StyleDictionary(style));
+  dict.replaceKey("/Q", QPDFObjectHandle::newInteger(
+                            style.Align == TextAlign::Center  ? 1
+                            : style.Align == TextAlign::Right ? 2
+                                                              : 0));
   // No border, and no rich text: the plain text is what's drawn now.
   dict.replaceKey("/BS", QPDFObjectHandle::parse("<< /W 0 >>"));
   dict.removeKey("/RC");
-  dict.removeKey("/DS");
   dict.replaceKey("/M", QPDFObjectHandle::newString(QUtil::qpdf_time_to_pdf_time(
                             QUtil::get_current_qpdf_time())));
   QPDFObjectHandle ap = QPDFObjectHandle::newDictionary();
-  ap.replaceKey("/N", MakeForm(pdf, content, width, height, g.Rotate,
-                               resources));
+  ap.replaceKey("/N", MakeForm(pdf, layout.Content, width, layout.Height,
+                               g.Rotate, resources));
   dict.replaceKey("/AP", ap);
 }
 
@@ -448,7 +415,18 @@ void List(QPDF &pdf, std::vector<PageItem> &items) {
         item.Text = contents.getUTF8Value();
       QPDFObjectHandle da = entry.Annotation.getKey("/DA");
       if (da.isString())
-        ReadDefaultAppearance(da.getUTF8Value(), item.FontSize, item.Color);
+        ReadDefaultAppearance(da.getUTF8Value(), item.Style.Size,
+                              item.Style.Color);
+      // Ours, exactly; else what another program's CSS says; else the font
+      // the PDF standard's FreeText boxes mostly use.
+      QPDFObjectHandle ds = entry.Annotation.getKey("/DS");
+      QPDFObjectHandle own = entry.Annotation.getKey("/DVText");
+      if (own.isDictionary())
+        ReadStyleDictionary(own, item.Style);
+      else if (ds.isString())
+        ReadDefaultStyle(ds.getUTF8Value(), item.Style);
+      if (item.Style.Font.empty())
+        item.Style.Font = "Helvetica";
     }
     items.push_back(std::move(item));
   }

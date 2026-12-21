@@ -6,15 +6,20 @@
 #include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Widgets.h"
 
+#include "DocumentCore/Fonts.h"
+
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cfloat>
 #include <cstdio>
 
 namespace DocumentViewer {
 
 using DocumentCore::PageItem;
 using DocumentCore::PageItemType;
+using DocumentCore::TextAlign;
 
 static constexpr float FontSizes[] = {6,  7,  8,  9,  10, 10.5f, 11, 12, 13,
                                       14, 15, 16, 18, 20, 22,    24, 26, 28,
@@ -120,35 +125,100 @@ void DocumentView::DrawToolbar() {
   ImGui::PopStyleVar(2);
 }
 
-void DocumentView::DrawFormattingBar() {
-  // The style shown is the text box being typed in, else the selected one,
-  // else what new text boxes get.
-  const PageItem *selected = SelectedItem();
-  const bool forSelected = selected && selected->Type == PageItemType::Text;
-  float size = m_TextEdit    ? m_TextEdit->Item.FontSize
-               : forSelected ? selected->FontSize
-                             : m_TextSize;
-  uint32_t textColor = m_TextEdit    ? m_TextEdit->Item.Color
-                       : forSelected ? selected->Color
-                                     : m_TextColor;
-  const bool text = CanAddItems();
+// Toggles and alignment for text, as in office suites; Ctrl+E (centre
+// there) is the edit mode switch here. Global, so they also work while
+// typing in a text box.
+void DocumentView::HandleTextShortcuts() {
+  if (!CanAddItems() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+    return;
+  DocumentCore::TextStyle style = CurrentTextStyle();
+  const DocumentCore::TextStyle before = style;
+  auto pressed = [](ImGuiKey key) {
+    return ImGui::Shortcut(ImGuiMod_Ctrl | key, ImGuiInputFlags_RouteGlobal);
+  };
+  if (pressed(ImGuiKey_B))
+    style.Bold = !style.Bold;
+  if (pressed(ImGuiKey_I))
+    style.Italic = !style.Italic;
+  if (pressed(ImGuiKey_U))
+    style.Underline = !style.Underline;
+  if (pressed(ImGuiKey_L))
+    style.Align = TextAlign::Left;
+  if (pressed(ImGuiKey_R))
+    style.Align = TextAlign::Right;
+  if (pressed(ImGuiKey_J))
+    style.Align = TextAlign::Justify;
+  if (!(style == before))
+    SetTextStyle(style);
+}
 
-  ImGui::BeginDisabled(!text);
-  // Font: only the PDF standard Helvetica until system fonts arrive.
+// The font list: every installed family, filtered by what's typed.
+bool DocumentView::DrawFontList(std::string &font) {
+  bool changed = false;
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
-  if (ImGui::BeginCombo("##font", "Helvetica")) {
-    ImGui::Selectable("Helvetica", true);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                      ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
+  if (ImGui::BeginCombo("##font", font.c_str(), ImGuiComboFlags_HeightLargest)) {
+    if (ImGui::IsWindowAppearing()) {
+      m_FontFilter[0] = '\0';
+      ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##font-filter", "Search fonts", m_FontFilter,
+                             sizeof(m_FontFilter));
+    std::string filter = m_FontFilter;
+    std::transform(filter.begin(), filter.end(), filter.begin(), ::tolower);
+    std::vector<const std::string *> shown;
+    for (const std::string &family : DocumentCore::Fonts::ListFamilies()) {
+      if (!filter.empty()) {
+        std::string lower = family;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower.find(filter) == std::string::npos)
+          continue;
+      }
+      shown.push_back(&family);
+    }
+    // Enter takes the first match.
+    if (!shown.empty() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+      font = *shown.front();
+      changed = true;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(shown.size()));
+    while (clipper.Step())
+      for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+        const bool current = *shown[i] == font;
+        if (ImGui::Selectable(shown[i]->c_str(), current)) {
+          font = *shown[i];
+          changed = true;
+        }
+        if (current && ImGui::IsWindowAppearing())
+          ImGui::SetScrollHereY();
+      }
+    if (shown.empty())
+      ImGui::TextDisabled("No fonts match");
     ImGui::EndCombo();
   }
   ImGui::SetItemTooltip("Font");
+  return changed;
+}
+
+void DocumentView::DrawFormattingBar() {
+  DocumentCore::TextStyle style = CurrentTextStyle();
+  const DocumentCore::TextStyle before = style;
+  const bool text = CanAddItems();
+
+  ImGui::BeginDisabled(!text);
+  DrawFontList(style.Font);
 
   // Size: typed, or picked from the list.
   ImGui::SameLine(0.0f, 4.0f);
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 3.2f);
-  float typed = size;
+  float typed = style.Size;
   ImGui::InputFloat("##size", &typed, 0.0f, 0.0f, "%g");
   if (ImGui::IsItemDeactivatedAfterEdit())
-    SetTextStyle(std::clamp(typed, 1.0f, 500.0f), textColor);
+    style.Size = std::clamp(typed, 1.0f, 500.0f);
   ImGui::SetItemTooltip("Font size, in points");
   ImGui::SameLine(0.0f, 0.0f);
   ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(0, 0, 0, 0));
@@ -159,28 +229,30 @@ void DocumentView::DrawFormattingBar() {
     for (float option : FontSizes) {
       char label[16];
       std::snprintf(label, sizeof(label), "%g", option);
-      if (ImGui::Selectable(label, option == size))
-        SetTextStyle(option, textColor);
+      if (ImGui::Selectable(label, option == style.Size))
+        style.Size = option;
     }
     ImGui::EndPopup();
   }
 
-  // Character styles and alignment arrive with system fonts.
   Widgets::Separator();
-  const char *soon = "Coming with font support";
-  Widgets::IconButton(Icons::Bold, soon, false, false);
+  if (Widgets::IconButton(Icons::Bold, "Bold (Ctrl+B)", style.Bold))
+    style.Bold = !style.Bold;
   ImGui::SameLine();
-  Widgets::IconButton(Icons::Italic, soon, false, false);
+  if (Widgets::IconButton(Icons::Italic, "Italic (Ctrl+I)", style.Italic))
+    style.Italic = !style.Italic;
   ImGui::SameLine();
-  Widgets::IconButton(Icons::Underline, soon, false, false);
+  if (Widgets::IconButton(Icons::Underline, "Underline (Ctrl+U)",
+                          style.Underline))
+    style.Underline = !style.Underline;
   ImGui::SameLine();
-  Widgets::IconButton(Icons::Strikethrough, soon, false, false);
+  if (Widgets::IconButton(Icons::Strikethrough, "Strikethrough",
+                          style.Strikethrough))
+    style.Strikethrough = !style.Strikethrough;
 
   Widgets::Separator();
-  if (Widgets::ColorButton("##text-color", Icons::Baseline,
-                           "Font colour, for text boxes", textColor,
-                           TextColors))
-    SetTextStyle(size, textColor);
+  Widgets::ColorButton("##text-color", Icons::Baseline,
+                       "Font colour, for text boxes", style.Color, TextColors);
   ImGui::EndDisabled();
 
   ImGui::SameLine(0.0f, 4.0f);
@@ -193,13 +265,28 @@ void DocumentView::DrawFormattingBar() {
   ImGui::EndDisabled();
 
   Widgets::Separator();
-  Widgets::IconButton(Icons::AlignLeft, soon, false, false);
-  ImGui::SameLine();
-  Widgets::IconButton(Icons::AlignCenter, soon, false, false);
-  ImGui::SameLine();
-  Widgets::IconButton(Icons::AlignRight, soon, false, false);
-  ImGui::SameLine();
-  Widgets::IconButton(Icons::AlignJustify, soon, false, false);
+  ImGui::BeginDisabled(!text);
+  struct Alignment {
+    const char *Icon;
+    TextAlign Value;
+    const char *Tooltip;
+  };
+  static constexpr Alignment alignments[] = {
+      {Icons::AlignLeft, TextAlign::Left, "Align left (Ctrl+L)"},
+      {Icons::AlignCenter, TextAlign::Center, "Centre"},
+      {Icons::AlignRight, TextAlign::Right, "Align right (Ctrl+R)"},
+      {Icons::AlignJustify, TextAlign::Justify, "Justify (Ctrl+J)"},
+  };
+  for (const Alignment &a : alignments) {
+    if (a.Value != TextAlign::Left)
+      ImGui::SameLine();
+    if (Widgets::IconButton(a.Icon, a.Tooltip, style.Align == a.Value))
+      style.Align = a.Value;
+  }
+  ImGui::EndDisabled();
+
+  if (!(style == before))
+    SetTextStyle(style);
 }
 
 } // namespace DocumentViewer

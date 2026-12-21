@@ -4,6 +4,9 @@
 // document and one undo step.
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/FileDialog.h"
+#include "DocumentViewer/UI/TextFonts.h"
+
+#include "DocumentCore/Fonts.h"
 
 #include <imgui.h>
 
@@ -195,13 +198,14 @@ void DocumentView::FinishItemDrag(const ItemDrag &drag, float scale) {
       box.X1 = std::min(page.Width, box.X0 + NewTextWidth);
       box.X1 = std::max(box.X1, box.X0 + MinItemSize * 3.0f);
     }
-    box.Y1 = std::max(box.Y1, box.Y0 + m_TextSize * 1.2f + 4.0f);
     PageItem item;
     item.Type = PageItemType::Text;
     item.Page = drag.Page;
+    item.Style = m_TextStyle;
+    if (item.Style.Font.empty())
+      item.Style.Font = DocumentCore::Fonts::DefaultFamily();
+    box.Y1 = std::max(box.Y1, box.Y0 + item.Style.Size * 1.2f + 4.0f);
     item.Box = box;
-    item.FontSize = m_TextSize;
-    item.Color = m_TextColor;
     OpenTextEdit(-1, item);
     return;
   }
@@ -269,22 +273,30 @@ void DocumentView::RemoveSelectedItem() {
   });
 }
 
-void DocumentView::SetTextStyle(float size, uint32_t color) {
-  m_TextSize = size;
-  m_TextColor = color;
+DocumentCore::TextStyle DocumentView::CurrentTextStyle() const {
+  const PageItem *selected = SelectedItem();
+  DocumentCore::TextStyle style =
+      m_TextEdit ? m_TextEdit->Item.Style
+      : selected && selected->Type == PageItemType::Text ? selected->Style
+                                                         : m_TextStyle;
+  if (style.Font.empty())
+    style.Font = DocumentCore::Fonts::DefaultFamily();
+  return style;
+}
+
+void DocumentView::SetTextStyle(const DocumentCore::TextStyle &style) {
+  m_TextStyle = style;
   if (m_TextEdit) {
-    m_TextEdit->Item.FontSize = size;
-    m_TextEdit->Item.Color = color;
+    m_TextEdit->Item.Style = style;
     return;
   }
   // The selected text box takes the style too.
   const PageItem *selected = SelectedItem();
   if (!selected || selected->Type != PageItemType::Text ||
-      (selected->FontSize == size && selected->Color == color))
+      selected->Style == style)
     return;
   PageItem item = *selected;
-  item.FontSize = size;
-  item.Color = color;
+  item.Style = style;
   const uint32_t index = static_cast<uint32_t>(m_SelectedItem);
   EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
     return document.UpdatePageItem(index, item, error);
@@ -298,8 +310,7 @@ void DocumentView::OpenTextEdit(int index, const PageItem &item) {
   edit.Item = item;
   edit.Buffer.assign(std::max(TextBufferSize, item.Text.size() + 1), '\0');
   std::copy(item.Text.begin(), item.Text.end(), edit.Buffer.begin());
-  m_TextSize = item.FontSize;
-  m_TextColor = item.Color;
+  m_TextStyle = item.Style;
   m_TextEdit = std::move(edit);
 }
 
@@ -330,8 +341,7 @@ void DocumentView::CommitText() {
     EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
       return document.RemovePageItem(index, error);
     });
-  } else if (text != before.Text || edit.Item.FontSize != before.FontSize ||
-             edit.Item.Color != before.Color) {
+  } else if (text != before.Text || edit.Item.Style != before.Style) {
     EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
       return document.UpdatePageItem(index, edit.Item, error);
     });
@@ -413,9 +423,10 @@ void DocumentView::DrawTextEditor(float scale) {
     if (!page) {
       CommitText(); // Scrolled away
     } else {
-      // At the text's size on screen, so lines wrap about where they will.
-      const float fontPixels = item.FontSize * scale;
-      ImGui::PushFont(nullptr, std::max(fontPixels, 4.0f));
+      // In its font, at its size on screen, so lines wrap about where they
+      // will.
+      const float fontPixels = item.Style.Size * scale;
+      ImGui::PushFont(TextFonts::Get(item.Style), std::max(fontPixels, 4.0f));
       ImVec2 min(page->Min.x + item.Box.X0 * scale,
                  page->Min.y + item.Box.Y0 * scale);
       size_t lines = 1 + std::count(m_TextEdit->Buffer.begin(),
@@ -431,7 +442,7 @@ void DocumentView::DrawTextEditor(float scale) {
       ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
       ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
       ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(255, 255, 255, 255));
-      ImGui::PushStyleColor(ImGuiCol_Text, ToImColor(item.Color));
+      ImGui::PushStyleColor(ImGuiCol_Text, ToImColor(item.Style.Color));
       ImGui::PushStyleColor(ImGuiCol_Border, ItemOutline);
       if (m_TextEdit->Focus) {
         ImGui::SetKeyboardFocusHere();
