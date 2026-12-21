@@ -57,6 +57,9 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
   spec.AppID = "DocumentViewer";
   // Closing the window asks the layer, which may need to save first.
   spec.ClientControlsExitEvent = true;
+  // A document only changes when something happens to it: the window is
+  // drawn when asked (see Core/Frames.h), not all the time.
+  spec.ClientControlsRender = true;
 
   Ferret::Application *app = new Ferret::Application(spec);
 

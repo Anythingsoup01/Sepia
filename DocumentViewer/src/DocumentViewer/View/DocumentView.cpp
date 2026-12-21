@@ -1,4 +1,5 @@
 #include "DocumentViewer/View/DocumentView.h"
+#include "DocumentViewer/Core/Frames.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Widgets.h"
@@ -366,7 +367,7 @@ void DocumentView::DrawPresentation() {
     m_PresentIdle = 0.0f;
   else
     m_PresentIdle += io.DeltaTime;
-  if (m_PresentIdle > 2.0f && hovered)
+  if (m_PresentIdle > PresentHideAfter && hovered)
     ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
   ImGui::End();
@@ -1389,6 +1390,41 @@ DocumentView::PageAt(ImVec2 screen, float scale) const {
                               (screen.y - visible.Min.y) / scale)};
   }
   return std::nullopt;
+}
+
+} // namespace DocumentViewer
+
+namespace DocumentViewer {
+
+void DocumentView::RequestFrames() {
+  if (!m_Document)
+    return;
+  // Work done a little each frame, and what changes the frame after.
+  const uint32_t pages = GetPageCount();
+  const bool finding = !m_Find.Searched.empty() && m_Find.Scanned < pages;
+  if (m_Ocr || m_Export || finding || m_PendingScroll || m_FlowFollow) {
+    Frames::Request();
+    return;
+  }
+  const double now = ImGui::GetTime();
+  // Fading out.
+  if (now < m_FlashUntil || m_PresentLabel > 0.0f) {
+    Frames::Request();
+    return;
+  }
+  // Hiding the pointer once it's been still a while, while presenting.
+  if (m_Presenting && m_PresentIdle <= PresentHideAfter)
+    Frames::Request(PresentHideAfter - m_PresentIdle + 0.05f);
+  // A cleanup's message, until it goes.
+  if (!m_FlowNotice.empty())
+    Frames::Request(static_cast<float>(m_FlowNoticeTime + FlowNoticeSeconds - now));
+  // The caret blinking: steady for half a second, then on and off.
+  if (IsWriting() && m_FlowCursor && m_FlowCaretValid) {
+    const double since = now - m_FlowMoved;
+    const double next = since < 0.5 ? 0.5 - since
+                                    : 0.53 - std::fmod(since - 0.5, 0.53);
+    Frames::Request(static_cast<float>(next) + 0.005f);
+  }
 }
 
 } // namespace DocumentViewer

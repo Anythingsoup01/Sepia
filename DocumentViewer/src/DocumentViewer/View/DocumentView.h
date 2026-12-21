@@ -127,6 +127,10 @@ public:
   void SelectAllText(); // On the current page (or the whole of flowing text)
   // Typing into text that flows: keys like Home and End are the caret's.
   bool WantsTextKeys() const;
+  // Asks for the frames the view needs after this one, besides those for
+  // input and finished renders: while work goes on a frame at a time or
+  // something fades, and when a timer is next due.
+  void RequestFrames();
 
   bool &ShowSidebar() { return m_ShowSidebar; }
   // The sidebar open at the list of every comment and mark.
@@ -511,6 +515,7 @@ private:
   bool m_Presenting = false;
   bool m_PresentFocus = false;  // Bring its window to the front next frame
   uint32_t m_PresentPage = 0;
+  static constexpr float PresentHideAfter = 2.0f; // Seconds still: no pointer
   float m_PresentIdle = 0.0f;   // Seconds since the mouse moved
   float m_PresentLabel = 0.0f;  // Seconds left showing the page number
   void DrawPresentation();
@@ -555,6 +560,7 @@ private:
   DocumentCore::Rect m_FlowCaretRect;
   bool m_FlowCaretValid = false;
   std::vector<DocumentCore::PageRect> m_FlowRects; // The selection
+  static constexpr double FlowNoticeSeconds = 5.0;
   std::string m_FlowNotice; // What a cleanup did, shown for a while
   double m_FlowNoticeTime = 0.0;
   bool m_BookInfoOpen = false, m_BookInfoRequested = false;

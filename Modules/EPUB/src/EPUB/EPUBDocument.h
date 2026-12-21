@@ -112,12 +112,31 @@ protected:
   void Paginate();               // Every chapter
   void LayChapter(uint32_t c);   // One, after it changed
   void Reindex();                // Page and paragraph numbers, after either
-  PangoLayout *MakeLayout(const Block &block) const;
+  // In context, or the document's own one: each thread needs its own.
+  PangoLayout *MakeLayout(const Block &block, PangoContext *context = nullptr) const;
+  static PangoContext *NewContext(PangoFontMap *fontMap);
+  // A text block's lines, and the line each of its anchors is on.
+  BlockLines BreakLines(const Block &block, PangoContext *context = nullptr) const;
+  // Every chapter's text blocks broken into lines, on several threads, into
+  // m_Laid's line caches for LayChapter to find.
+  void BreakAllLines();
   // The block's layout, kept for a while; owned here.
   PangoLayout *LayoutOf(uint32_t chapter, uint32_t block);
   void ForgetLayouts(uint32_t chapter); // After the chapter changed
   void ForgetAllLayouts();
   static std::vector<LineBox> Lines(PangoLayout *layout);
+  // Each character's line and horizontal extent, in text order, read in one
+  // pass (asking Pango character by character is quadratic in a paragraph).
+  struct CharBox {
+    size_t Index = 0; // Byte offset in the block's text
+    int Line = 0;
+    float X0 = 0, X1 = 0;
+  };
+  struct Geometry {
+    std::vector<LineBox> Lines;
+    std::vector<CharBox> Chars;
+  };
+  static Geometry GeometryOf(PangoLayout *layout);
   float LeftOf(const Block &block) const;
   const Page &PageAt(uint32_t index) const;
 
@@ -148,9 +167,8 @@ protected:
     size_t From = 0, To = 0;
     DocumentCore::Rect Box;
   };
-  std::vector<Piece> Pieces(const Placed &item, PangoLayout *layout,
-                            const std::vector<LineBox> &lines, size_t from,
-                            size_t to) const;
+  std::vector<Piece> Pieces(const Placed &item, const Geometry &geometry,
+                            size_t from, size_t to) const;
   // The words of the part of a block on a page.
   void Words(const Placed &item, PangoLayout *layout,
              std::vector<DocumentCore::TextWord> &out) const;

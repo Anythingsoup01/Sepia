@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 
 namespace DocumentViewer::SingleInstance {
 
@@ -92,13 +93,28 @@ bool Forward(const std::vector<std::string> &requests) {
 }
 
 Server::~Server() {
+  m_Stop = true;
+  if (m_Watcher.joinable())
+    m_Watcher.join();
   if (m_Socket < 0)
     return;
   close(m_Socket);
   unlink(m_Path.c_str());
 }
 
-bool Server::Start() {
+void Server::Watch() {
+  while (!m_Stop) {
+    pollfd p{m_Socket, POLLIN, 0};
+    // Woken now and then to see whether to stop.
+    if (poll(&p, 1, 250) > 0 && (p.revents & POLLIN)) {
+      m_Arrived();
+      // Taken on the frame that asks: not asked again until then.
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+}
+
+bool Server::Start(std::function<void()> arrived) {
   m_Path = SocketPath();
   if (m_Path.empty() || m_Socket >= 0)
     return false;
@@ -122,6 +138,10 @@ bool Server::Start() {
     return false;
   }
   chmod(m_Path.c_str(), 0600);
+  if (arrived) {
+    m_Arrived = std::move(arrived);
+    m_Watcher = std::thread(&Server::Watch, this);
+  }
   return true;
 }
 

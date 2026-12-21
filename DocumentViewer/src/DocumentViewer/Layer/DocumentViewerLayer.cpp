@@ -1,4 +1,5 @@
 #include "DocumentViewerLayer.h"
+#include "DocumentViewer/Core/Frames.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Printing.h"
@@ -52,6 +53,7 @@ static std::vector<std::filesystem::path> s_DroppedFiles;
 static void OnFilesDropped(GLFWwindow *, int count, const char **paths) {
   for (int i = 0; i < count; ++i)
     s_DroppedFiles.emplace_back(paths[i]);
+  DocumentViewer::Frames::Request();
 }
 
 void DocumentViewerLayer::OnAttach() {
@@ -117,7 +119,7 @@ void DocumentViewerLayer::OnAttach() {
   Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
 
   // Copies started from now on hand over to this one.
-  m_Instance.Start();
+  m_Instance.Start([] { DocumentViewer::Frames::Request(); });
   for (const std::string &request : std::exchange(m_StartupRequests, {}))
     HandleRequest(request);
 }
@@ -1046,6 +1048,39 @@ void DocumentViewerLayer::OnUIRender() {
 
   if (m_ShowPerformance)
     DrawPerformance();
+  RequestFrames();
+}
+
+static constexpr double AutosaveIdle = 5.0;
+static constexpr double AutosaveEvery = 60.0;
+// How long drawing goes on after input.
+static constexpr auto InputTail = std::chrono::milliseconds(1000);
+
+void DocumentViewerLayer::RequestFrames() {
+  using DocumentViewer::Frames::Request;
+  // Moving, or about to: after input, while a button is held (dragging,
+  // scrolling while choosing text), and sending to the printer. The
+  // performance window doesn't keep frames coming: it shows the ones the
+  // app draws.
+  if (std::chrono::steady_clock::now() < m_InputUntil || ImGui::IsAnyMouseDown() ||
+      DocumentViewer::Printing::IsSending()) {
+    Request();
+    return;
+  }
+  m_View->RequestFrames();
+  // The status message going.
+  if (m_StatusTime > 0.0f)
+    Request(m_StatusTime + 0.01f);
+  // The next autosave.
+  if (m_Document && IsEditMode() && m_AutosaveOn) {
+    const DocumentViewer::Document::Autosave &state = m_Document->GetAutosave();
+    if (state.Pending) {
+      const double now = ImGui::GetTime();
+      const double due = std::min(state.ChangedAt + AutosaveIdle,
+                                  state.PendingSince + AutosaveEvery);
+      Request(static_cast<float>(std::max(due - now, 0.0)) + 0.01f);
+    }
+  }
 }
 
 void DocumentViewerLayer::DrawOpenDialog() {
@@ -1145,6 +1180,9 @@ void DocumentViewerLayer::DrawPerformance() {
 
 void DocumentViewerLayer::OnEvent(Event &e) {
   EventDispatcher dispatcher(e);
+  // Anything from the window may change what's shown.
+  m_InputUntil = std::chrono::steady_clock::now() + InputTail;
+  DocumentViewer::Frames::Request();
 
   dispatcher.Dispatch<KeyPressedEvent>(
       BIND_EVENT_FN(DocumentViewerLayer::OnKeyPressedEvent));
@@ -1296,8 +1334,6 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
 
 // A copy is written once the document has been left alone this long, or
 // at least this often while it keeps changing.
-static constexpr double AutosaveIdle = 5.0;
-static constexpr double AutosaveEvery = 60.0;
 
 void DocumentViewerLayer::Autosave() {
   if (!m_Document || !IsEditMode())

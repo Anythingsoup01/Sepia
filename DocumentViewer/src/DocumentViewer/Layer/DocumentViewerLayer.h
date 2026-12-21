@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+
 #include "DocumentViewer/Core/SingleInstance.h"
 #include "DocumentViewer/Document/ModuleLoader.h"
 #include "DocumentViewer/Document/RecentDocuments.h"
@@ -37,6 +39,8 @@ public:
   virtual void OnEvent(Event &event) override;
 
   bool OnKeyPressedEvent(KeyPressedEvent &e);
+  // The frames wanted after this one (the window is drawn only on request).
+  void RequestFrames();
 
   // These do it straight away, losing unsaved changes; the Request versions
   // below ask first.
@@ -163,6 +167,9 @@ private:
   bool m_FullScreenForPresenting = false; // Undone when presenting ends
   std::string m_Status;
   float m_StatusTime = 0.0f;
+  // Drawing goes on until then after input, for what ImGui does in the
+  // frames after (hovering, tooltips, popups opening).
+  std::chrono::steady_clock::time_point m_InputUntil;
   struct PasswordPrompt {
     bool Requested = false;
     std::filesystem::path Path;

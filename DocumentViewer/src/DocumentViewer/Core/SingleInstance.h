@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 // One app for all documents: opening a file while the app is running opens
@@ -25,13 +28,20 @@ public:
   Server &operator=(const Server &) = delete;
 
   // Starts listening, unless another copy already is (then false).
-  bool Start();
+  // arrived is called, on a thread of the server's own, when a copy is
+  // waiting to hand over requests: Poll takes them.
+  bool Start(std::function<void()> arrived = {});
   // Requests that have arrived since the last call. Never waits.
   std::vector<std::string> Poll();
 
 private:
+  void Watch();
+
   int m_Socket = -1;
   std::string m_Path;
+  std::function<void()> m_Arrived;
+  std::atomic<bool> m_Stop = false;
+  std::thread m_Watcher;
 };
 
 } // namespace DocumentViewer::SingleInstance

@@ -21,5 +21,7 @@ Result Print(const std::filesystem::path &file, const std::string &title,
 // Lets a job being sent move along. Returns true, with message set, once
 // it's done: sent, or why it failed (failed true).
 bool Poll(std::string &message, bool &failed);
+// A print job is still being sent (Poll has work to do every frame).
+bool IsSending();
 
 } // namespace DocumentViewer::Printing

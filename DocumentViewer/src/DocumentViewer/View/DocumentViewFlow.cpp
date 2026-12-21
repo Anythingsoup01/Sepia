@@ -25,8 +25,6 @@ static const ImU32 FlowSelectionColor = IM_COL32(40, 120, 255, 70);
 static const char *FlowMenu = "##flow-menu";
 static const char *CleanupMenu = "##cleanup-menu";
 static const char *BookInfoPopup = "Book Details";
-// How long a cleanup's result stays on screen, in seconds.
-static constexpr double NoticeSeconds = 5.0;
 
 static void AppendUtf8(std::string &out, unsigned int c) {
   if (c < 0x80) {
@@ -401,7 +399,7 @@ void DocumentView::DrawFlow(ImDrawList *drawList, float scale) {
     return;
   // What a cleanup did, at the top of the pages for a moment.
   if (!m_FlowNotice.empty()) {
-    if (ImGui::GetTime() - m_FlowNoticeTime > NoticeSeconds) {
+    if (ImGui::GetTime() - m_FlowNoticeTime > FlowNoticeSeconds) {
       m_FlowNotice.clear();
     } else {
       const ImVec2 size = ImGui::CalcTextSize(m_FlowNotice.c_str());

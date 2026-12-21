@@ -8,11 +8,16 @@
 #include <pango/pangocairo.h>
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <unordered_map>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <sys/stat.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace EPUB {
 
@@ -38,19 +43,24 @@ static constexpr float NoteIcon = 22.0f;
 
 static float ToPoints(int units) { return static_cast<float>(units) / PANGO_SCALE; }
 
-EPUBDocument::EPUBDocument() {
-  m_FontMap = pango_cairo_font_map_new();
-  m_Context = pango_font_map_create_context(m_FontMap);
+PangoContext *EPUBDocument::NewContext(PangoFontMap *fontMap) {
+  PangoContext *context = pango_font_map_create_context(fontMap);
   // A point is a unit, at every zoom: text is laid out once, the same for
   // every size it's drawn at, so nothing may snap to whole pixels.
-  pango_cairo_context_set_resolution(m_Context, 72.0);
+  pango_cairo_context_set_resolution(context, 72.0);
   cairo_font_options_t *options = cairo_font_options_create();
   cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
   cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
   cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_GRAY);
-  pango_cairo_context_set_font_options(m_Context, options);
+  pango_cairo_context_set_font_options(context, options);
   cairo_font_options_destroy(options);
-  pango_context_set_round_glyph_positions(m_Context, FALSE);
+  pango_context_set_round_glyph_positions(context, FALSE);
+  return context;
+}
+
+EPUBDocument::EPUBDocument() {
+  m_FontMap = pango_cairo_font_map_new();
+  m_Context = NewContext(m_FontMap);
   m_Metrics.ContentWidth = m_PageWidth - 2 * m_Margin;
 }
 
@@ -132,8 +142,8 @@ float EPUBDocument::LeftOf(const Block &block) const {
                                -m_Margin / 2, m_Metrics.ContentWidth / 2);
 }
 
-PangoLayout *EPUBDocument::MakeLayout(const Block &block) const {
-  PangoLayout *layout = pango_layout_new(m_Context);
+PangoLayout *EPUBDocument::MakeLayout(const Block &block, PangoContext *context) const {
+  PangoLayout *layout = pango_layout_new(context ? context : m_Context);
   const float left = LeftOf(block) - m_Margin;
   const float right = std::clamp(block.Right, 0.0f, m_Metrics.ContentWidth / 2);
   const float width = std::max(m_Metrics.ContentWidth - left - right, 48.0f);
@@ -251,9 +261,72 @@ void EPUBDocument::ForgetAllLayouts() {
   m_Layouts.clear();
 }
 
+EPUBDocument::BlockLines EPUBDocument::BreakLines(const Block &block,
+                                                  PangoContext *context) const {
+  BlockLines broken;
+  broken.Key = LayoutKey(block);
+  PangoLayout *layout = MakeLayout(block, context);
+  broken.Lines = Lines(layout);
+  for (const Anchor &a : block.Anchors) {
+    int line = 0, x = 0;
+    pango_layout_index_to_line_x(layout, std::min<int>(a.At, int(block.Text.size())),
+                                 FALSE, &line, &x);
+    broken.AnchorLines.push_back(line);
+  }
+  g_object_unref(layout);
+  return broken;
+}
+
+void EPUBDocument::BreakAllLines() {
+  // The work, a text block each, biggest chapters' first doesn't matter:
+  // blocks are handed out one at a time.
+  std::vector<std::pair<uint32_t, uint32_t>> work;
+  size_t bytes = 0;
+  for (uint32_t c = 0; c < m_Chapters.size(); ++c) {
+    m_Laid[c].Blocks.resize(m_Chapters[c].Blocks.size());
+    for (uint32_t b = 0; b < m_Chapters[c].Blocks.size(); ++b)
+      if (m_Chapters[c].Blocks[b].Kind == BlockKind::Text) {
+        work.push_back({c, b});
+        bytes += m_Chapters[c].Blocks[b].Text.size();
+      }
+  }
+  // Each thread costs a font map of its own (some milliseconds): a short
+  // book isn't worth more than one or two.
+  const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  const unsigned threads =
+      std::clamp<unsigned>(static_cast<unsigned>(bytes / 40000), 1u, std::min(cores, 8u));
+  std::atomic<size_t> next{0};
+  auto run = [&](PangoContext *context) {
+    for (size_t i; (i = next.fetch_add(1)) < work.size();) {
+      const auto [c, b] = work[i];
+      m_Laid[c].Blocks[b] = BreakLines(m_Chapters[c].Blocks[b], context);
+    }
+  };
+  std::vector<std::thread> pool;
+  for (unsigned t = 1; t < threads; ++t)
+    pool.emplace_back([&]() {
+      // Pango's font maps aren't shared between threads.
+      PangoFontMap *fontMap = pango_cairo_font_map_new();
+      PangoContext *context = NewContext(fontMap);
+      run(context);
+      g_object_unref(context);
+      g_object_unref(fontMap);
+    });
+  run(m_Context);
+  for (std::thread &t : pool)
+    t.join();
+#ifdef __GLIBC__
+  // What the threads' font maps used is free now, but kept by the allocator
+  // for threads that are gone: give it back.
+  if (!pool.empty())
+    malloc_trim(0);
+#endif
+}
+
 void EPUBDocument::Paginate() {
   ForgetAllLayouts();
   m_Laid.assign(m_Chapters.size(), {});
+  BreakAllLines();
   for (uint32_t c = 0; c < m_Chapters.size(); ++c)
     LayChapter(c);
   Reindex();
@@ -386,16 +459,7 @@ void EPUBDocument::LayChapter(uint32_t c) {
       broken.Lines = it->second.Lines;
       broken.AnchorLines = it->second.AnchorLines;
     } else {
-      PangoLayout *layout = MakeLayout(block);
-      broken.Lines = Lines(layout);
-      for (const Anchor &a : block.Anchors) {
-        int line = 0, x = 0;
-        pango_layout_index_to_line_x(layout,
-                                     std::min<int>(a.At, int(block.Text.size())),
-                                     FALSE, &line, &x);
-        broken.AnchorLines.push_back(line);
-      }
-      g_object_unref(layout);
+      broken = BreakLines(block);
     }
     const std::vector<LineBox> &lines = broken.Lines;
     const uint32_t n = static_cast<uint32_t>(lines.size());
@@ -545,8 +609,14 @@ bool EPUBDocument::Locate(const Spot &spot, Where &out) {
   if (block.Kind == BlockKind::Text) {
     layout = LayoutOf(spot.Chapter, spot.Block);
     lines = Lines(layout);
-    pango_layout_index_to_line_x(
-        layout, std::min<int>(spot.Offset, int(block.Text.size())), FALSE, &line, &x);
+    const int index = std::min<int>(spot.Offset, int(block.Text.size()));
+    pango_layout_index_to_line_x(layout, index, FALSE, &line, &x);
+    // Where on the line, from the layout's left: index_to_line_x's x is from
+    // the line's start, which leaves out centring, right alignment and
+    // indents.
+    PangoRectangle strong;
+    pango_layout_get_cursor_pos(layout, index, &strong, nullptr);
+    x = strong.x;
   }
   for (uint32_t p = 0; p < laid.Pages.size(); ++p)
     for (const Placed &item : laid.Pages[p].Items) {
@@ -641,9 +711,8 @@ void EPUBDocument::RangeRects(const Spot &from, const Spot &to,
         const bool last = c == to.Chapter && item.Block == to.Block;
         const size_t s = first ? from.Offset : 0;
         const size_t e = last ? to.Offset : block.Text.size();
-        PangoLayout *layout = LayoutOf(c, item.Block);
-        const std::vector<LineBox> lines = Lines(layout);
-        for (const Piece &piece : Pieces(item, layout, lines, s, e))
+        const Geometry geometry = GeometryOf(LayoutOf(c, item.Block));
+        for (const Piece &piece : Pieces(item, geometry, s, e))
           out.push_back({page, piece.Box});
       }
   }
@@ -852,43 +921,61 @@ static size_t SeparatorAt(const std::string &t, size_t i) {
   return 0;
 }
 
+EPUBDocument::Geometry EPUBDocument::GeometryOf(PangoLayout *layout) {
+  Geometry geometry;
+  geometry.Lines = Lines(layout);
+  PangoLayoutIter *iter = pango_layout_get_iter(layout);
+  int line = 0;
+  PangoLayoutLine *current = pango_layout_iter_get_line_readonly(iter);
+  do {
+    PangoLayoutLine *now = pango_layout_iter_get_line_readonly(iter);
+    if (now != current) {
+      current = now;
+      ++line;
+    }
+    // Line ends have no run: they aren't characters.
+    if (!pango_layout_iter_get_run_readonly(iter))
+      continue;
+    PangoRectangle r;
+    pango_layout_iter_get_char_extents(iter, &r);
+    // Right to left text can have negative widths.
+    const float a = ToPoints(r.x), b = ToPoints(r.x + r.width);
+    geometry.Chars.push_back({static_cast<size_t>(pango_layout_iter_get_index(iter)),
+                              line, std::min(a, b), std::max(a, b)});
+  } while (pango_layout_iter_next_char(iter));
+  pango_layout_iter_free(iter);
+  // The iterator goes in visual order: right to left runs come backwards.
+  std::sort(geometry.Chars.begin(), geometry.Chars.end(),
+            [](const CharBox &x, const CharBox &y) { return x.Index < y.Index; });
+  return geometry;
+}
+
 std::vector<EPUBDocument::Piece>
-EPUBDocument::Pieces(const Placed &item, PangoLayout *layout,
-                     const std::vector<LineBox> &lines, size_t from,
+EPUBDocument::Pieces(const Placed &item, const Geometry &geometry, size_t from,
                      size_t to) const {
   const std::string &text = m_Chapters[item.Chapter].Blocks[item.Block].Text;
   std::vector<Piece> pieces;
   const float dy = item.Y - item.Top;
   to = std::min(to, text.size());
-  while (from < to) {
-    int line = 0, x = 0;
-    pango_layout_index_to_line_x(layout, int(from), FALSE, &line, &x);
+  const std::vector<CharBox> &chars = geometry.Chars;
+  auto at = std::lower_bound(chars.begin(), chars.end(), from,
+                             [](const CharBox &c, size_t i) { return c.Index < i; });
+  while (at != chars.end() && at->Index < to) {
     Piece piece;
-    piece.Line = line;
-    piece.From = from;
+    piece.Line = at->Line;
+    piece.From = std::max(from, at->Index);
     float x0 = 1e9f, x1 = -1e9f;
-    size_t at = from;
-    while (at < to) {
-      int l = 0;
-      pango_layout_index_to_line_x(layout, int(at), FALSE, &l, &x);
-      if (l != line)
-        break;
-      PangoRectangle r;
-      pango_layout_index_to_pos(layout, int(at), &r);
-      // Right to left text has negative widths.
-      x0 = std::min({x0, ToPoints(r.x), ToPoints(r.x + r.width)});
-      x1 = std::max({x1, ToPoints(r.x), ToPoints(r.x + r.width)});
-      at = static_cast<size_t>(g_utf8_next_char(text.data() + at) - text.data());
+    for (; at != chars.end() && at->Index < to && at->Line == piece.Line; ++at) {
+      x0 = std::min(x0, at->X0);
+      x1 = std::max(x1, at->X1);
     }
-    if (at == from) // Never stuck
-      at = to;
-    piece.To = std::min(at, to);
-    from = piece.To;
+    piece.To = at != chars.end() ? std::min(at->Index, to) : to;
+    const int line = piece.Line;
     if (line < int(item.First) || line >= int(item.First + item.Count) ||
-        line >= int(lines.size()))
+        line >= int(geometry.Lines.size()))
       continue;
-    piece.Box = {item.X + x0, dy + lines[line].Top, item.X + x1,
-                 dy + lines[line].Bottom};
+    piece.Box = {item.X + x0, dy + geometry.Lines[line].Top, item.X + x1,
+                 dy + geometry.Lines[line].Bottom};
     pieces.push_back(piece);
   }
   return pieces;
@@ -897,7 +984,7 @@ EPUBDocument::Pieces(const Placed &item, PangoLayout *layout,
 void EPUBDocument::Words(const Placed &item, PangoLayout *layout,
                          std::vector<DocumentCore::TextWord> &out) const {
   const std::string &text = m_Chapters[item.Chapter].Blocks[item.Block].Text;
-  const std::vector<LineBox> lines = Lines(layout);
+  const Geometry geometry = GeometryOf(layout);
   const size_t before = out.size();
   std::vector<int> wordLines;
   size_t i = 0;
@@ -910,7 +997,7 @@ void EPUBDocument::Words(const Placed &item, PangoLayout *layout,
     while (end < text.size() && !SeparatorAt(text, end))
       ++end;
     // A word broken across lines is a word on each.
-    for (const Piece &piece : Pieces(item, layout, lines, i, end)) {
+    for (const Piece &piece : Pieces(item, geometry, i, end)) {
       DocumentCore::TextWord word;
       word.Text = text.substr(piece.From, piece.To - piece.From);
       word.Box = piece.Box;
@@ -973,8 +1060,7 @@ bool EPUBDocument::GetLinks(std::vector<DocumentCore::PageLink> &out) {
         const Block &block = m_Chapters[c].Blocks[item.Block];
         if (block.Links.empty())
           continue;
-        PangoLayout *layout = LayoutOf(c, item.Block);
-        const std::vector<LineBox> lines = Lines(layout);
+        const Geometry geometry = GeometryOf(LayoutOf(c, item.Block));
         for (const Link &link : block.Links) {
           DocumentCore::PageLink page;
           page.Page = m_FirstPage[c] + p;
@@ -985,7 +1071,7 @@ bool EPUBDocument::GetLinks(std::vector<DocumentCore::PageLink> &out) {
           if (page.Uri.empty() && page.Target.Page < 0)
             continue;
           // An area for each line it's on.
-          for (const Piece &piece : Pieces(item, layout, lines, link.Start, link.End)) {
+          for (const Piece &piece : Pieces(item, geometry, link.Start, link.End)) {
             page.Area = piece.Box;
             out.push_back(page);
           }

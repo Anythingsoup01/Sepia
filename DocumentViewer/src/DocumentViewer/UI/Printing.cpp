@@ -169,6 +169,8 @@ Result Print(const std::filesystem::path &file, const std::string &title,
   return result;
 }
 
+bool IsSending() { return s_Sending; }
+
 bool Poll(std::string &message, bool &failed) {
   if (s_Sending)
     Pump(GetGtk());

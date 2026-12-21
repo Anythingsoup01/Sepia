@@ -1,4 +1,5 @@
 #include "DocumentViewer/View/RenderWorker.h"
+#include "DocumentViewer/Core/Frames.h"
 
 #include <algorithm>
 #include <chrono>
@@ -84,6 +85,9 @@ void RenderWorker::TakeResults(uint32_t client, size_t max,
     out.push_back(std::move(done.front()));
     done.pop_front();
   }
+  // The rest on the frames after.
+  if (!done.empty())
+    Frames::Request();
 }
 
 bool RenderWorker::IsRendering(uint32_t client) {
@@ -146,8 +150,11 @@ void RenderWorker::WorkerLoop() {
       // an edit are never taken after it.
       std::lock_guard document(m_DocumentMutex);
       result.Ok = m_Document.GetPageText(*textPage, result.Words);
-      std::lock_guard lock(m_Mutex);
-      m_TextDone.push_back(std::move(result));
+      {
+        std::lock_guard lock(m_Mutex);
+        m_TextDone.push_back(std::move(result));
+      }
+      Frames::Request();
       continue;
     }
 
@@ -165,10 +172,14 @@ void RenderWorker::WorkerLoop() {
     result.Milliseconds =
         std::chrono::duration<float, std::milli>(end - start).count();
 
-    std::lock_guard lock(m_Mutex);
-    Client &c = m_Clients[client];
-    c.Done.push_back(std::move(result));
-    c.InFlight.reset();
+    {
+      std::lock_guard lock(m_Mutex);
+      Client &c = m_Clients[client];
+      c.Done.push_back(std::move(result));
+      c.InFlight.reset();
+    }
+    // Shown on the next frame.
+    Frames::Request();
   }
 }
 
