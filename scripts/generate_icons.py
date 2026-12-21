@@ -21,7 +21,7 @@ folder-open save file-pen undo-2 redo-2 mouse-pointer-2 highlighter
 sticky-note type image square-pen bold italic underline strikethrough
 align-left align-center align-right align-justify baseline chevron-down
 rotate-ccw rotate-cw file-plus trash-2 panel-left zoom-in zoom-out
-move-horizontal x check
+move-horizontal x check file-text search clock ellipsis-vertical
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

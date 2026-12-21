@@ -16,7 +16,7 @@ class QPDF;
 // annotations are in the page's own space, from the bottom left of its media
 // box and before its /Rotate. Conversions go through the page's crop box
 // (what is shown) and rotation.
-namespace PDFEdit::Annotations {
+namespace PDF::Annotations {
 
 // What the viewer doesn't hold of an annotation read from a PDF (its author,
 // dates, opacity, icon), kept as PDF syntax to write back on saving.
@@ -36,4 +36,4 @@ size_t Extract(QPDF &pdf, std::vector<DocumentCore::Annotation> &out,
 void Write(QPDF &pdf, const std::vector<DocumentCore::Annotation> &annotations,
            const std::vector<Source> &sources);
 
-} // namespace PDFEdit::Annotations
+} // namespace PDF::Annotations

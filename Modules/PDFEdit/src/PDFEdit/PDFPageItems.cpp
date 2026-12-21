@@ -1,5 +1,5 @@
 #include "PDFEdit/PDFPageItems.h"
-#include "PDFEdit/PDFGeometry.h"
+#include "PDF/PDFGeometry.h"
 #include "PDFEdit/PDFText.h"
 
 #include <qpdf/QPDF.hh>
@@ -26,6 +26,8 @@
 #include <stdexcept>
 
 namespace PDFEdit::PageItems {
+
+using namespace PDF; // Geometry
 
 using DocumentCore::PageItem;
 using DocumentCore::PageItemType;

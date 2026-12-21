@@ -1,7 +1,7 @@
-// The toolbars, laid out like an office suite's, centred: a standard bar of
-// icon buttons (file, undo, tools, pages, and the edit mode switch at the
-// far right), and in edit mode a formatting bar under it (font, size,
-// styles, colours, alignment).
+// The toolbar, laid out like an office suite's tabbed one. The top row has
+// the file actions at the far left, the sections (Home, Insert, Pages) in
+// the middle and the edit mode switch at the far right; in edit mode the row
+// under it holds the chosen section's tools.
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Widgets.h"
@@ -29,11 +29,10 @@ void DocumentView::DrawToolbar() {
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 4.0f));
 
-  // The buttons are centred on the window; Edit stays at the right.
-  Widgets::BeginCentered(m_ToolbarWidths[0]);
+  // Top row: file actions at the far left, the sections in the middle and
+  // the edit mode switch at the far right.
   if (Widgets::IconButton(Icons::FolderOpen, "Open a document (Ctrl+O)"))
     m_OpenRequested = true;
-
   if (IsEditing()) {
     Widgets::Separator();
     if (Widgets::IconButton(Icons::Undo2, "Undo (Ctrl+Z)", false, CanUndo()))
@@ -41,54 +40,44 @@ void DocumentView::DrawToolbar() {
     ImGui::SameLine();
     if (Widgets::IconButton(Icons::Redo2, "Redo (Ctrl+Y)", false, CanRedo()))
       Redo();
+  }
+  const float leftEnd = ImGui::GetItemRectMax().x;
 
-    struct Tool {
-      const char *Icon;
-      EditTool Value;
-      const char *Tooltip;
+  if (IsEditing()) {
+    struct Section {
+      ToolbarSection Value;
+      const char *Label;
+      bool Shown;
     };
-    static constexpr Tool tools[] = {
-        {Icons::MousePointer2, EditTool::Select,
-         "Select: click to select, drag to move, double click a line of text "
-         "to edit it, fill in form fields (V)"},
-        {Icons::Highlighter, EditTool::Highlight,
-         "Highlight: drag across text (H)"},
-        {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
-        {Icons::Type, EditTool::Text,
-         "Text: click a line of the page's text to edit it, click or drag "
-         "elsewhere to add a text box (T)"},
-        {Icons::Image, EditTool::Image,
-         "Picture: click where it should go (I)"},
+    const Section sections[] = {
+        {ToolbarSection::Home, "Home", true},
+        {ToolbarSection::Insert, "Insert", CanAddItems()},
+        {ToolbarSection::Pages, "Pages", CanEditPages()},
     };
-    Widgets::Separator();
+    // One that isn't offered (another kind of document) falls back to Home.
+    for (const Section &s : sections)
+      if (s.Value == m_Section && !s.Shown)
+        m_Section = ToolbarSection::Home;
+    // Centred on the window, but never over the file actions.
+    ImGui::SameLine();
+    const float windowLeft = ImGui::GetWindowPos().x;
+    const float centre = windowLeft + ImGui::GetWindowWidth() * 0.5f;
+    const float x = std::max(centre - m_SectionsWidth * 0.5f,
+                             leftEnd + ImGui::GetFontSize() * 2.0f);
+    ImGui::SetCursorPosX(x - windowLeft);
+    ImGui::BeginGroup();
     bool first = true;
-    for (const Tool &tool : tools) {
-      if (!HasTool(tool.Value))
+    for (const Section &s : sections) {
+      if (!s.Shown)
         continue;
       if (!std::exchange(first, false))
-        ImGui::SameLine();
-      if (Widgets::IconButton(tool.Icon, tool.Tooltip, m_Tool == tool.Value))
-        SetTool(tool.Value);
+        ImGui::SameLine(0.0f, 2.0f);
+      if (Widgets::Tab(s.Label, m_Section == s.Value))
+        m_Section = s.Value;
     }
-
-    if (CanEditPages()) {
-      // On the pages selected in the sidebar, or the current page.
-      Widgets::Separator();
-      if (Widgets::IconButton(Icons::RotateCcw, "Rotate pages left"))
-        RotatePages(-90);
-      ImGui::SameLine();
-      if (Widgets::IconButton(Icons::RotateCw, "Rotate pages right"))
-        RotatePages(90);
-      ImGui::SameLine();
-      if (Widgets::IconButton(Icons::FilePlus,
-                              "Insert pages from another PDF, after this one"))
-        InsertPagesFromFile(m_CurrentPage + 1);
-      ImGui::SameLine();
-      if (Widgets::IconButton(Icons::Trash2, "Delete pages"))
-        DeletePages();
-    }
+    ImGui::EndGroup();
+    m_SectionsWidth = ImGui::GetItemRectSize().x;
   }
-  m_ToolbarWidths[0] = Widgets::EndCentered();
 
   // At the right: an edit, save or load problem (shown until the next one
   // works), and the switch between viewing and editing, which reopens the
@@ -117,13 +106,96 @@ void DocumentView::DrawToolbar() {
                                IsEditing(), IsEditing() || m_EditAvailable))
     m_EditRequest = !IsEditing();
 
+  // Second row: the chosen section's tools, centred.
   if (IsEditing()) {
     Widgets::BeginCentered(m_ToolbarWidths[1]);
-    DrawFormattingBar();
+    switch (m_Section) {
+    case ToolbarSection::Insert:
+      DrawInsertSection();
+      break;
+    case ToolbarSection::Pages:
+      DrawPagesSection();
+      break;
+    default:
+      DrawHomeSection();
+      break;
+    }
     m_ToolbarWidths[1] = Widgets::EndCentered();
   }
 
   ImGui::PopStyleVar(2);
+}
+
+// Home: choosing and marking up (select, edit text, highlight, note), then
+// how text looks.
+void DocumentView::DrawHomeSection() {
+  struct Tool {
+    const char *Icon;
+    EditTool Value;
+    const char *Tooltip;
+  };
+  static constexpr Tool tools[] = {
+      {Icons::MousePointer2, EditTool::Select,
+       "Select: click to select, drag to move, double click a line of text "
+       "to edit it, fill in form fields (V)"},
+      {Icons::Type, EditTool::Text,
+       "Edit text: click a line of the page's text to edit it, click or drag "
+       "elsewhere to add a text box (T)"},
+      {Icons::Highlighter, EditTool::Highlight,
+       "Highlight: drag across text (H)"},
+      {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
+  };
+  bool first = true;
+  for (const Tool &tool : tools) {
+    if (!HasTool(tool.Value))
+      continue;
+    if (!std::exchange(first, false))
+      ImGui::SameLine();
+    if (Widgets::IconButton(tool.Icon, tool.Tooltip, m_Tool == tool.Value))
+      SetTool(tool.Value);
+  }
+  Widgets::Separator();
+  DrawFormattingBar();
+}
+
+// Insert: things put on pages. Tables and forms will join them.
+void DocumentView::DrawInsertSection() {
+  if (Widgets::IconLabelButton(Icons::Type, "Text Box",
+                               "Click or drag on a page to add a text box (T)",
+                               m_Tool == EditTool::Text, HasTool(EditTool::Text)))
+    SetTool(EditTool::Text);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Image, "Picture",
+                               "Click on a page where the picture should go, "
+                               "then pick a PNG or JPEG (I)",
+                               m_Tool == EditTool::Image,
+                               HasTool(EditTool::Image)))
+    SetTool(EditTool::Image);
+}
+
+// Pages: on the pages selected in the sidebar, or the current page.
+void DocumentView::DrawPagesSection() {
+  if (Widgets::IconLabelButton(Icons::RotateCcw, "Rotate Left",
+                               "Rotate the selected pages a quarter turn left"))
+    RotatePages(-90);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::RotateCw, "Rotate Right",
+                               "Rotate the selected pages a quarter turn right"))
+    RotatePages(90);
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::FilePlus, "Insert Pages",
+                               "Insert the pages of another PDF after this one"))
+    InsertPagesFromFile(m_CurrentPage + 1);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Trash2, "Delete Pages",
+                               "Delete the selected pages"))
+    DeletePages();
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::PanelLeft, "Page List",
+                               "Show or hide the page list, to select pages "
+                               "and drag them into a new order (F4)",
+                               m_ShowSidebar))
+    m_ShowSidebar = !m_ShowSidebar;
 }
 
 // Toggles and alignment for text, as in office suites; Ctrl+E (centre

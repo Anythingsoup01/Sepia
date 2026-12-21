@@ -1,8 +1,10 @@
 #pragma once
 
 #include "DocumentViewer/Document/ModuleLoader.h"
+#include "DocumentViewer/Document/RecentDocuments.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/View/DocumentView.h"
+#include "DocumentViewer/View/StartPage.h"
 
 #include "Ferret/Core/Event/ApplicationEvent.h"
 #include "Ferret/Core/Event/Event.h"
@@ -58,6 +60,7 @@ public:
 
   DocumentViewer::DocumentView &GetView() { return m_View; }
   bool &ShowPerformance() { return m_ShowPerformance; }
+  const DocumentViewer::RecentDocuments &GetRecent() const { return m_Recent; }
 
 private:
   // Something waiting on the unsaved changes question.
@@ -72,6 +75,9 @@ private:
 
   void DrawOpenDialog();
   void DrawPerformance();
+  // A small picture of the open document's first page, for the start page.
+  // Only while the render thread isn't using the document.
+  DocumentCore::PageBitmap RenderThumbnail();
   void UpdateMemoryUsage();
 
 private:
@@ -84,6 +90,8 @@ private:
   std::string m_LastError;
 
   std::filesystem::path m_StartupPath;
+  DocumentViewer::RecentDocuments m_Recent;
+  DocumentViewer::StartPage m_StartPage;
   bool m_OpenDialogRequested = false;
 
   PendingAction m_Pending = PendingAction::None;

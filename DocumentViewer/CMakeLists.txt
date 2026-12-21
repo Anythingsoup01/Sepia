@@ -5,6 +5,7 @@ target_sources(DocumentViewer PRIVATE
 src/DocumentViewer/Annotation/AnnotationStore.cpp
 src/DocumentViewer/Core/Entrypoint.cpp
 src/DocumentViewer/Document/ModuleLoader.cpp
+src/DocumentViewer/Document/RecentDocuments.cpp
 src/DocumentViewer/Layer/DocumentViewerLayer.cpp
 src/DocumentViewer/View/DocumentView.cpp
 src/DocumentViewer/View/DocumentViewForms.cpp
@@ -13,21 +14,26 @@ src/DocumentViewer/View/DocumentViewToolbar.cpp
 src/DocumentViewer/View/PageCache.cpp
 src/DocumentViewer/View/PageSidebar.cpp
 src/DocumentViewer/View/RenderWorker.cpp
+src/DocumentViewer/View/StartPage.cpp
 src/DocumentViewer/View/TextSelection.cpp
 src/DocumentViewer/UI/FileDialog.cpp
+src/DocumentViewer/UI/Formats.cpp
 src/DocumentViewer/UI/TextFonts.cpp
 src/DocumentViewer/UI/Widgets.cpp
 src/DocumentViewer/Annotation/Annotation.h
 src/DocumentViewer/Annotation/AnnotationStore.h
 src/DocumentViewer/Document/ModuleLoader.h
+src/DocumentViewer/Document/RecentDocuments.h
 src/DocumentViewer/Layer/DocumentViewerLayer.h
 src/DocumentViewer/View/DocumentView.h
 src/DocumentViewer/View/PageCache.h
 src/DocumentViewer/View/PageLayout.h
 src/DocumentViewer/View/PageSidebar.h
 src/DocumentViewer/View/RenderWorker.h
+src/DocumentViewer/View/StartPage.h
 src/DocumentViewer/View/TextSelection.h
 src/DocumentViewer/UI/FileDialog.h
+src/DocumentViewer/UI/Formats.h
 src/DocumentViewer/UI/IconFont.h
 src/DocumentViewer/UI/TextFonts.h
 src/DocumentViewer/UI/Widgets.h
@@ -48,6 +54,7 @@ target_link_libraries(DocumentViewer
 Ferret
 DocumentCore
 nfd
+z
 )
 
 

@@ -1,5 +1,5 @@
 #include "PDFEdit/PDFForms.h"
-#include "PDFEdit/PDFGeometry.h"
+#include "PDF/PDFGeometry.h"
 
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
@@ -13,6 +13,8 @@
 #include <stdexcept>
 
 namespace PDFEdit::Forms {
+
+using namespace PDF; // Geometry
 
 using DocumentCore::FormField;
 using DocumentCore::FormFieldType;

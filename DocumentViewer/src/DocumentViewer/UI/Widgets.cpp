@@ -4,6 +4,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace DocumentViewer::Widgets {
@@ -101,6 +102,29 @@ bool IconLabelButton(const char *icon, const char *label, const char *tooltip,
   ImGui::EndDisabled();
   Tooltip(tooltip);
   return pressed && enabled;
+}
+
+bool Tab(const char *label, bool active) {
+  const ImVec2 text = ImGui::CalcTextSize(label);
+  const float padding = ImGui::GetFontSize() * 0.9f;
+  const ImVec2 size(text.x + padding * 2.0f, ImGui::GetFrameHeight());
+  const bool clicked = ImGui::InvisibleButton(label, size);
+  const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+  ImDrawList *draw = ImGui::GetWindowDrawList();
+  if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+    draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_ButtonHovered, 0.6f),
+                        4.0f);
+  draw->AddText(ImVec2(std::round(min.x + padding),
+                       std::round(min.y + (size.y - text.y) * 0.5f)),
+                ImGui::GetColorU32(active ? ImGuiCol_Text : ImGuiCol_TextDisabled),
+                label);
+  if (active) {
+    const float thickness = 2.0f;
+    draw->AddRectFilled(ImVec2(min.x + padding * 0.5f, max.y - thickness),
+                        ImVec2(max.x - padding * 0.5f, max.y),
+                        ImGui::GetColorU32(ImGuiCol_CheckMark), 1.0f);
+  }
+  return clicked;
 }
 
 void BeginCentered(float lastWidth) {

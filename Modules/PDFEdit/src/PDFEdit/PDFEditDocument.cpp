@@ -96,7 +96,7 @@ PDFEditDocument::Bytes PDFEditDocument::Write(QPDF &pdf) {
 void PDFEditDocument::LoadAnnotationsOnOpen() {
   // Not an edit: the working copy starts without them, as if saved so.
   try {
-    if (Annotations::Extract(*m_Pdf, m_Annotations, m_Sources) > 0) {
+    if (PDF::Annotations::Extract(*m_Pdf, m_Annotations, m_Sources) > 0) {
       std::string error;
       if (!Load(Write(*m_Pdf), error))
         throw std::runtime_error(error);
@@ -580,7 +580,7 @@ bool PDFEditDocument::Save(
     pdf.setSuppressWarnings(true);
     pdf.processMemoryFile(path.filename().string().c_str(), m_Bytes->data(),
                           m_Bytes->size());
-    Annotations::Write(pdf, annotations, m_Sources);
+    PDF::Annotations::Write(pdf, annotations, m_Sources);
     bytes = Write(pdf);
   } catch (const std::exception &e) {
     error = std::string("Couldn't write the annotations: ") + e.what();

@@ -22,6 +22,17 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
     if (ImGui::BeginMenu("File")) {
       if (ImGui::MenuItem("Open...", "Ctrl+O"))
         layer->RequestOpenDialog();
+      const auto &recent = layer->GetRecent().GetEntries();
+      if (ImGui::BeginMenu("Open Recent", !recent.empty())) {
+        for (size_t i = 0; i < recent.size() && i < 10; ++i) {
+          std::string label = recent[i].Path.filename().string() + "##" +
+                              std::to_string(i);
+          if (ImGui::MenuItem(label.c_str()))
+            layer->RequestOpen(recent[i].Path);
+          ImGui::SetItemTooltip("%s", recent[i].Path.string().c_str());
+        }
+        ImGui::EndMenu();
+      }
       if (ImGui::MenuItem("Save", "Ctrl+S", false,
                           layer->IsEditMode() && layer->IsModified()))
         layer->Save();
@@ -98,6 +109,13 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.FitWidth();
       ImGui::Separator();
       ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
+      // While editing they're always shown.
+      bool shown = view.AnnotationsShown();
+      if (ImGui::MenuItem("Annotations", "Ctrl+Shift+A", &shown,
+                          open && !view.IsEditing()))
+        view.ShowAnnotations() = shown;
+      ImGui::SetItemTooltip("Highlights and notes, with what they say beside "
+                            "the pages");
       ImGui::MenuItem("Performance", "F3", &layer->ShowPerformance());
       ImGui::EndMenu();
     }

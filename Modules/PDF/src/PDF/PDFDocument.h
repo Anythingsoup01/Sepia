@@ -44,12 +44,18 @@ public:
                   DocumentCore::PageBitmap &out) override;
   bool GetPageText(uint32_t index,
                    std::vector<DocumentCore::TextWord> &out) override;
-  // Poppler can't write PDFs, so annotations are kept beside the file
-  // (DocumentCore::AnnotationFile) for now.
+  // The file's highlights and notes (read on Open), and any kept beside it
+  // (DocumentCore::AnnotationFile) from before they were saved in the PDF.
   bool LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
                        std::string &error) override;
 
 private:
+  // Reads the highlights and notes in the file at path into out, and returns
+  // the file without them; null if it has none, or qpdf can't read it.
+  static std::shared_ptr<const std::string>
+  TakeAnnotations(const std::filesystem::path &path,
+                  std::vector<DocumentCore::Annotation> &out);
+
   // Declared first, so it outlives m_Document, which reads from it.
   std::shared_ptr<const void> m_KeepAlive;
   std::unique_ptr<poppler::document> m_Document;
@@ -57,6 +63,8 @@ private:
   // Read once in the constructor: the viewer asks for every page's size to
   // lay out the document, often every frame.
   std::vector<DocumentCore::PageSize> m_PageSizes;
+  // Taken out of the file on Open; drawn by the viewer.
+  std::vector<DocumentCore::Annotation> m_FileAnnotations;
 };
 
 } // namespace PDF

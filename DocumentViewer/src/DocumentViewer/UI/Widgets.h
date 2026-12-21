@@ -34,6 +34,8 @@ bool IconLabelButton(const char *icon, const char *label, const char *tooltip,
                      bool on = false, bool enabled = true);
 // A thin vertical line between groups, on the same line.
 void Separator();
+// A section's tab, a word that's underlined while chosen. True when clicked.
+bool Tab(const char *label, bool active);
 // An icon over a bar of the current colour, with an arrow opening a palette
 // of colors. Returns true, with color set, when one is picked.
 bool ColorButton(const char *id, const char *icon, const char *tooltip,

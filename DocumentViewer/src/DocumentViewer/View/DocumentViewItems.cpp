@@ -501,16 +501,22 @@ void DocumentView::DrawTextEditor(float scale) {
       ImGui::PushFont(TextFonts::Get(item.Style), std::max(fontPixels, 4.0f));
       ImVec2 min(page->Min.x + item.Box.X0 * scale,
                  page->Min.y + item.Box.Y0 * scale);
-      size_t lines = 1 + std::count(m_TextEdit->Buffer.begin(),
-                                    m_TextEdit->Buffer.begin() +
-                                        std::strlen(m_TextEdit->Buffer.data()),
-                                    '\n');
-      ImVec2 size((item.Box.X1 - item.Box.X0) * scale,
+      // Tall enough for the text as it wraps, and a line to type on, so it
+      // grows instead of scrolling.
+      const ImVec2 padding(2.0f * scale, 2.0f * scale);
+      const float width = (item.Box.X1 - item.Box.X0) * scale;
+      const char *text = m_TextEdit->Buffer.data();
+      const float textHeight =
+          ImGui::CalcTextSize(text, nullptr, false,
+                              std::max(width - padding.x * 2.0f, 1.0f))
+              .y;
+      ImVec2 size(width,
                   std::max((item.Box.Y1 - item.Box.Y0) * scale,
-                           (lines + 1) * ImGui::GetTextLineHeight() + 4.0f));
+                           textHeight + ImGui::GetTextLineHeight() +
+                               padding.y * 2.0f + 2.0f));
       ImGui::SetCursorScreenPos(min);
-      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                          ImVec2(2.0f * scale, 2.0f * scale));
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
+      ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 0.0f);
       ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
       ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
       ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(255, 255, 255, 255));
@@ -527,7 +533,7 @@ void DocumentView::DrawTextEditor(float scale) {
       m_TextEditMin = ImGui::GetItemRectMin();
       m_TextEditMax = ImGui::GetItemRectMax();
       ImGui::PopStyleColor(3);
-      ImGui::PopStyleVar(3);
+      ImGui::PopStyleVar(4);
       ImGui::PopFont();
       if (done) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))

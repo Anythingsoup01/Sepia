@@ -1,5 +1,5 @@
 #include "PDFEdit/PDFPageText.h"
-#include "PDFEdit/PDFGeometry.h"
+#include "PDF/PDFGeometry.h"
 #include "PDFEdit/PDFText.h"
 
 #include <qpdf/Pl_String.hh>
@@ -17,6 +17,8 @@
 #include <stdexcept>
 
 namespace PDFEdit::PageText {
+
+using namespace PDF; // Geometry
 
 using DocumentCore::Rect;
 using Token = QPDFTokenizer::Token;

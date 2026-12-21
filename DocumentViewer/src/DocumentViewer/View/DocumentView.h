@@ -20,6 +20,9 @@
 namespace DocumentViewer {
 
 // What a click or drag on a page does in edit mode.
+// The toolbar's sections, each with its own row of tools in edit mode.
+enum class ToolbarSection { Home, Insert, Pages };
+
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
   Highlight, // Drag across text to highlight it
@@ -57,10 +60,15 @@ public:
   void ScrollByPage(int direction); // +1 down a screen, -1 up a screen
 
   bool &ShowSidebar() { return m_ShowSidebar; }
+  ToolbarSection &Section() { return m_Section; }
 
   // Edit mode is a document opened by an edit module. The view can't reopen
   // the document itself: the Edit button leaves a request for its owner.
   bool IsEditing() const { return m_Editable != nullptr; }
+  // Whether highlights and notes are drawn, with what they say beside the
+  // pages. Always while editing; a choice while viewing.
+  bool &ShowAnnotations() { return m_ShowAnnotations; }
+  bool AnnotationsShown() const { return IsEditing() || m_ShowAnnotations; }
   // Whether this kind of document has an edit module, for the Edit button.
   void SetEditAvailable(bool available) { m_EditAvailable = available; }
   // The mode the user asked for with the Edit button, once.
@@ -172,6 +180,12 @@ private:
   HighlightShape GetHighlightShape(const Drag &drag, float scale) const;
   void DrawAnnotations(ImDrawList *drawList, const VisiblePage &page,
                        float scale);
+  // While viewing: what notes and highlights say, on cards beside the page
+  // nearest them, at their height; cards that would overlap join together.
+  void DrawMarginNotes(ImDrawList *drawList, float scale);
+  // The room kept beside the pages, on each side, for those cards; 0 when
+  // there are none to show.
+  float GetMarginWidth() const;
   void DrawNote(ImDrawList *drawList, ImVec2 min, uint32_t color,
                 bool selected) const;
   void OpenEditor(uint64_t id, ImVec2 screenPos); // 0: m_PendingNote
@@ -235,7 +249,10 @@ private:
   void AddPicture(const std::filesystem::path &file);
 
   // Toolbar (DocumentViewToolbar.cpp)
-  void DrawFormattingBar();
+  void DrawHomeSection();
+  void DrawInsertSection();
+  void DrawPagesSection();
+  void DrawFormattingBar(); // Font, size, styles, colours, alignment
   // A font combo; true when one was picked.
   bool DrawFontList(std::string &font);
 
@@ -281,6 +298,8 @@ private:
   std::optional<bool> m_EditRequest;
   bool m_OpenRequested = false;
   float m_ToolbarWidths[2] = {}; // Each row's, as last drawn, to centre it
+  float m_SectionsWidth = 0.0f;  // The section tabs', as last drawn
+  ToolbarSection m_Section = ToolbarSection::Home;
   // Read from the document while nothing else uses it, after each edit.
   bool m_DocumentModified = false;
   bool m_DocumentCanUndo = false;
@@ -297,6 +316,9 @@ private:
   EditTool m_Tool = EditTool::Highlight;
   uint32_t m_Color = DefaultAnnotationColor;
   uint64_t m_Selected = 0; // 0: none
+  bool m_ShowAnnotations = false; // Hidden until asked for
+  bool m_HasMarginNotes = false;   // Worked out each frame
+  uint64_t m_HoveredAnnotation = 0; // On the page, while viewing
   std::optional<Drag> m_Drag;
 
   // The note being placed: only added once it has text.

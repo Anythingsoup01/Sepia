@@ -3,7 +3,7 @@
 #include "DocumentCore/Edit.h"
 #include "DocumentCore/Module.h"
 #include "PDF/PDFDocument.h"
-#include "PDFEdit/PDFAnnotations.h"
+#include "PDF/PDFAnnotations.h"
 
 #include <filesystem>
 #include <functional>
@@ -122,7 +122,7 @@ private:
 
   // Annotations as opened, and what saving keeps of those from the PDF.
   std::vector<DocumentCore::Annotation> m_Annotations;
-  std::vector<Annotations::Source> m_Sources;
+  std::vector<PDF::Annotations::Source> m_Sources;
   bool m_SidecarPending = false; // Sidecar annotations not in the PDF yet
   std::string m_SidecarError;    // Set if the sidecar couldn't be read
 };

@@ -1,4 +1,5 @@
 #include "PDF/PDFDocument.h"
+#include "PDF/PDFAnnotations.h"
 
 #include "DocumentCore/AnnotationFile.h"
 
@@ -6,6 +7,9 @@
 #include <poppler/cpp/poppler-image.h>
 #include <poppler/cpp/poppler-page-renderer.h>
 #include <poppler/cpp/poppler-page.h>
+
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFWriter.hh>
 
 #include <array>
 #include <fstream>
@@ -107,7 +111,48 @@ PDFDocument::Open(const std::filesystem::path &path,
   doc = CheckLoaded(std::move(doc), error);
   if (!doc)
     return nullptr;
+
+  // Highlights and notes in the file are drawn by the viewer, not Poppler,
+  // so it can show what they say and hide them: they're read out, and the
+  // pages shown from a copy without them. A file without any is shown
+  // straight from disk, as before.
+  std::vector<DocumentCore::Annotation> annotations;
+  if (auto copy = TakeAnnotations(path, annotations)) {
+    DocumentCore::OpenError copyError;
+    if (auto document = OpenMemory(std::move(copy), path, copyError)) {
+      document->m_FileAnnotations = std::move(annotations);
+      error = DocumentCore::OpenError::None;
+      return document;
+    }
+  }
   return std::make_unique<PDFDocument>(doc.release(), path);
+}
+
+std::shared_ptr<const std::string>
+PDFDocument::TakeAnnotations(const std::filesystem::path &path,
+                             std::vector<DocumentCore::Annotation> &out) {
+  try {
+    // qpdf reads objects as they're asked for, so looking costs the pages'
+    // annotation lists, not the file.
+    QPDF pdf;
+    pdf.setSuppressWarnings(true);
+    pdf.processFile(path.string().c_str());
+    std::vector<Annotations::Source> sources;
+    if (Annotations::Extract(pdf, out, sources) == 0)
+      return nullptr;
+    for (DocumentCore::Annotation &a : out)
+      a.SourceKey = 0; // Means nothing outside the edit module
+    QPDFWriter writer(pdf);
+    writer.setOutputMemory();
+    writer.write();
+    std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
+    return std::make_shared<const std::string>(
+        reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
+  } catch (const std::exception &) {
+    // Poppler can read it, qpdf can't: Poppler draws them, as before.
+    out.clear();
+    return nullptr;
+  }
 }
 
 PDFDocument::PDFDocument(poppler::document *doc, std::filesystem::path path,
@@ -219,8 +264,13 @@ bool PDFDocument::GetPageText(uint32_t index,
 
 bool PDFDocument::LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
                                   std::string &error) {
-  return DocumentCore::AnnotationFile::Load(
-      DocumentCore::AnnotationFile::For(m_Path), out, error);
+  // Those in the file, then any kept beside it.
+  std::vector<DocumentCore::Annotation> sidecar;
+  bool loaded = DocumentCore::AnnotationFile::Load(
+      DocumentCore::AnnotationFile::For(m_Path), sidecar, error);
+  out = m_FileAnnotations;
+  out.insert(out.end(), sidecar.begin(), sidecar.end());
+  return loaded;
 }
 
 } // namespace PDF

@@ -1,11 +1,13 @@
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/FileDialog.h"
+#include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Widgets.h"
 #include "DocumentViewer/View/TextSelection.h"
 
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cctype>
 #include <cmath>
 #include <span>
@@ -34,6 +36,12 @@ static constexpr float DragThreshold = 3.0f;
 static constexpr uint8_t HighlightAlpha = 110;
 static const ImU32 SelectionColor = IM_COL32(40, 120, 255, 255);
 static const char *EditorPopup = "##annotation-editor";
+// The cards beside the pages with what notes say, in font sizes: their
+// width, and the gap between them and the page.
+static constexpr float MarginCardEms = 14.0f;
+static constexpr float MarginGapEms = 1.5f;
+// The most lines of a note a card shows; the rest is in its tooltip.
+static constexpr float MarginCardLines = 8.0f;
 
 // 0xRRGGBB to an ImGui colour.
 static ImU32 ToImColor(uint32_t rgb, uint8_t alpha = 255) {
@@ -193,7 +201,8 @@ void DocumentView::ZoomOut() { SetZoom(m_Zoom / ZoomStep); }
 void DocumentView::FitWidth() {
   if (!HasDocument() || m_ViewSize.x <= 0.0f)
     return;
-  float available = m_ViewSize.x - PageGap * 2.0f;
+  float available = m_ViewSize.x - PageGap * 2.0f - GetMarginWidth() * 2.0f;
+  available = std::max(available, m_ViewSize.x * 0.35f);
   SetZoom(available / (m_Layout.GetMaxWidth() * UnitsPerPoint));
 }
 
@@ -218,9 +227,8 @@ void DocumentView::ScrollByPage(int direction) {
 
 void DocumentView::Draw() {
   if (!HasDocument()) {
-    // The toolbar still offers Open.
+    // The toolbar still offers Open; the start page goes under it.
     DrawToolbar();
-    ImGui::TextDisabled("No document open. Use File > Open (Ctrl+O).");
     return;
   }
 
@@ -312,8 +320,21 @@ void DocumentView::DrawStatusBar() {
                       ImGui::CalcTextSize(pageCount).x +
                       style.ItemSpacing.x * 5.0f;
 
-  // Nothing on the left yet; zoom and page number sit at the right.
-  ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+  // At the left, while viewing a document with highlights or notes, the
+  // switch to show or hide them; zoom and page number sit at the right.
+  if (!IsEditing() && !m_Annotations.GetAll().empty()) {
+    if (Widgets::IconLabelButton(
+            Icons::StickyNote, "Annotations",
+            m_ShowAnnotations
+                ? "Hide highlights and notes, and what they say "
+                  "(Ctrl+Shift+A)"
+                : "Show highlights and notes, and what they say "
+                  "(Ctrl+Shift+A)",
+            m_ShowAnnotations))
+      m_ShowAnnotations = !m_ShowAnnotations;
+  } else {
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
+  }
   Widgets::SameLineRightAligned(width);
 
   if (ImGui::Button("Fit Width"))
@@ -366,8 +387,19 @@ void DocumentView::DrawPages() {
     ZoomAround(m_Zoom * std::pow(ZoomStep, io.MouseWheel), anchor);
   }
 
+  // Room beside the pages for what notes say, when there's any to show.
+  m_HasMarginNotes = false;
+  if (!IsEditing() && m_ShowAnnotations)
+    for (const Annotation &a : m_Annotations.GetAll())
+      if (!a.Text.empty()) {
+        m_HasMarginNotes = true;
+        break;
+      }
+  const float margin = GetMarginWidth();
+
   const float scale = GetScale();
-  const float contentWidth = m_Layout.GetMaxWidth() * scale + PageGap * 2.0f;
+  const float contentWidth =
+      m_Layout.GetMaxWidth() * scale + (PageGap + margin) * 2.0f;
   const float contentHeight = m_Layout.GetTotalHeight(scale, PageGap);
 
   // Telling ImGui the size up front means it never sees the pages that
@@ -429,7 +461,7 @@ void DocumentView::DrawPages() {
   for (uint32_t page : order) {
     const DocumentCore::PageSize &size = m_Layout.GetSize(page);
     ImVec2 pageSize(size.Width * scale, size.Height * scale);
-    float x = std::max(PageGap, (stripWidth - pageSize.x) * 0.5f);
+    float x = std::max(PageGap + margin, (stripWidth - pageSize.x) * 0.5f);
 
     ImGui::SetCursorPos(ImVec2(x, GetPageTop(page)));
     ImVec2 min = ImGui::GetCursorScreenPos();
@@ -475,8 +507,11 @@ void DocumentView::DrawPages() {
   HandlePageInput(scale);
   DrawForm(drawList, scale);
   DrawPageItems(drawList, scale);
-  for (const VisiblePage &visible : m_Visible)
-    DrawAnnotations(drawList, visible, scale);
+  if (AnnotationsShown())
+    for (const VisiblePage &visible : m_Visible)
+      DrawAnnotations(drawList, visible, scale);
+  if (m_HasMarginNotes)
+    DrawMarginNotes(drawList, scale);
   DrawFieldEditor(scale);
   DrawTextEditor(scale);
 
@@ -926,11 +961,15 @@ void DocumentView::HandlePageInput(float scale) {
   const bool hovered = ImGui::IsWindowHovered() && !m_EditorOpen;
   std::optional<PagePoint> under =
       hovered ? PageAt(io.MousePos, scale) : std::nullopt;
-  const uint64_t hit = under ? HitTest(*under, scale) : 0;
+  const uint64_t hit =
+      under && AnnotationsShown() ? HitTest(*under, scale) : 0;
   const Annotation *hitAnnotation = hit ? m_Annotations.Find(hit) : nullptr;
+  m_HoveredAnnotation = IsEditing() ? 0 : hit;
 
-  // A note's text, or a highlight's comment, on hover in either mode.
-  if (hitAnnotation && !m_Drag && !hitAnnotation->Text.empty()) {
+  // A note's text, or a highlight's comment, on hover; while viewing, the
+  // cards beside the page show it instead.
+  if (hitAnnotation && !m_Drag && !hitAnnotation->Text.empty() &&
+      !m_HasMarginNotes) {
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
     ImGui::TextUnformatted(hitAnnotation->Text.c_str());
@@ -1155,6 +1194,217 @@ void DocumentView::DrawAnnotations(ImDrawList *drawList,
   if (m_PendingNote && m_PendingNote->Page == page.Page)
     DrawNote(drawList, toScreen(m_PendingNote->X, m_PendingNote->Y),
              m_PendingNote->Color, true);
+}
+
+// ---------------------------------------------------------------------------
+// Annotations: what they say, beside the pages
+
+float DocumentView::GetMarginWidth() const {
+  if (!m_HasMarginNotes)
+    return 0.0f;
+  return ImGui::GetFontSize() * (MarginCardEms + MarginGapEms);
+}
+
+// The start of text that fits in width, with "..." if it was cut short.
+static std::string FitLine(const std::string &text, float width) {
+  std::string line = text.substr(0, text.find('\n'));
+  if (ImGui::CalcTextSize(line.c_str()).x <= width && line.size() == text.size())
+    return line;
+  const float dots = ImGui::CalcTextSize("...").x;
+  while (!line.empty() &&
+         ImGui::CalcTextSize(line.c_str()).x + dots > width) {
+    line.pop_back();
+    // Never in the middle of a character's bytes.
+    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80)
+      line.pop_back();
+  }
+  return line + "...";
+}
+
+void DocumentView::DrawMarginNotes(ImDrawList *drawList, float scale) {
+  const float font = ImGui::GetFontSize();
+  const float line = ImGui::GetTextLineHeight();
+  const float width = font * MarginCardEms;
+  const float gap = font * MarginGapEms;
+  const float padding = font * 0.45f;
+  const float accent = 3.0f;
+  // Where text starts inside a card, and how wide it wraps.
+  const float textLeft = padding + accent + padding * 0.8f;
+  const float wrap = width - textLeft - padding;
+  const float maxText = line * MarginCardLines;
+
+  struct Card {
+    const Annotation *Note;
+    const VisiblePage *Page;
+    ImVec2 Anchor;       // Where it points on the page
+    std::string Quote;   // A highlight's words, on one line
+    float TextHeight = 0;
+    bool Clipped = false;
+    float Height = 0;
+    float Top = 0;       // Where it went
+  };
+  std::vector<Card> sides[2]; // Left, right
+
+  for (const VisiblePage &page : m_Visible) {
+    const float pageWidth = m_Layout.GetSize(page.Page).Width;
+    auto toScreen = [&](float x, float y) {
+      return ImVec2(page.Min.x + x * scale, page.Min.y + y * scale);
+    };
+    for (const Annotation &a : m_Annotations.GetAll()) {
+      if (a.Page != page.Page || a.Text.empty())
+        continue;
+      Card card{&a, &page};
+      int side = 0;
+      if (a.Type == AnnotationType::Note) {
+        ImVec2 pos = NotePosition(a);
+        float icon = NoteIconSize / scale;
+        side = pos.x + icon * 0.5f < pageWidth * 0.5f ? 0 : 1;
+        card.Anchor = toScreen(side == 0 ? pos.x : pos.x + icon,
+                               pos.y + icon * 0.5f);
+      } else {
+        if (a.Rects.empty())
+          continue;
+        float x0 = FLT_MAX, x1 = -FLT_MAX;
+        for (const DocumentCore::Rect &r : a.Rects) {
+          x0 = std::min(x0, r.X0);
+          x1 = std::max(x1, r.X1);
+        }
+        const DocumentCore::Rect &first = a.Rects.front();
+        side = (x0 + x1) * 0.5f < pageWidth * 0.5f ? 0 : 1;
+        card.Anchor = toScreen(side == 0 ? x0 : x1, (first.Y0 + first.Y1) * 0.5f);
+        if (!a.Quote.empty())
+          card.Quote = "\"" + FitLine(a.Quote, wrap - font) + "\"";
+      }
+      card.TextHeight =
+          ImGui::CalcTextSize(a.Text.c_str(), nullptr, false, wrap).y;
+      card.Clipped = card.TextHeight > maxText;
+      card.TextHeight = std::min(card.TextHeight, maxText);
+      card.Height = padding * 2.0f + card.TextHeight +
+                    (card.Quote.empty() ? 0.0f : line);
+      sides[side].push_back(std::move(card));
+    }
+  }
+
+  const ImVec2 mouse = ImGui::GetIO().MousePos;
+  const bool windowHovered = ImGui::IsWindowHovered();
+  const ImU32 background = IM_COL32(44, 44, 48, 250);
+  const ImU32 hoveredBackground = IM_COL32(60, 60, 66, 255);
+  const ImU32 border = IM_COL32(255, 255, 255, 36);
+  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
+  const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+  for (int side = 0; side < 2; ++side) {
+    std::vector<Card> &cards = sides[side];
+    std::sort(cards.begin(), cards.end(), [](const Card &a, const Card &b) {
+      return a.Anchor.y < b.Anchor.y;
+    });
+
+    // Each card wants its first line level with what it points at. One that
+    // would overlap the card above joins it, under it, in the same box.
+    struct Group {
+      size_t First, End;
+      float Top, Bottom;
+    };
+    std::vector<Group> groups;
+    for (size_t i = 0; i < cards.size(); ++i) {
+      float top = cards[i].Anchor.y - padding - line * 0.5f -
+                  (cards[i].Quote.empty() ? 0.0f : line);
+      if (!groups.empty() && top < groups.back().Bottom + padding) {
+        Group &group = groups.back();
+        cards[i].Top = group.Bottom;
+        group.Bottom += cards[i].Height;
+        group.End = i + 1;
+      } else {
+        cards[i].Top = top;
+        groups.push_back({i, i + 1, top, top + cards[i].Height});
+      }
+    }
+
+    for (const Group &group : groups) {
+      const VisiblePage &page = *cards[group.First].Page;
+      const float x0 = side == 0 ? page.Min.x - gap - width : page.Max.x + gap;
+      const float x1 = x0 + width;
+      drawList->AddRectFilled(ImVec2(x0 + 2.0f, group.Top + 2.0f),
+                              ImVec2(x1 + 2.0f, group.Bottom + 2.0f),
+                              IM_COL32(0, 0, 0, 70), 5.0f); // Shadow
+      drawList->AddRectFilled(ImVec2(x0, group.Top), ImVec2(x1, group.Bottom),
+                              background, 5.0f);
+
+      for (size_t i = group.First; i < group.End; ++i) {
+        const Card &card = cards[i];
+        const Annotation &a = *card.Note;
+        const ImVec2 min(x0, card.Top), max(x1, card.Top + card.Height);
+        const bool overCard = windowHovered && mouse.x >= min.x &&
+                              mouse.x < max.x && mouse.y >= min.y &&
+                              mouse.y < max.y;
+        const bool hovered = overCard || m_HoveredAnnotation == a.Id;
+        if (hovered)
+          drawList->AddRectFilled(
+              min, max, hoveredBackground, 5.0f,
+              (i == group.First ? ImDrawFlags_RoundCornersTop : 0) |
+                  (i + 1 == group.End ? ImDrawFlags_RoundCornersBottom : 0) |
+                  (i != group.First && i + 1 != group.End
+                       ? ImDrawFlags_RoundCornersNone
+                       : 0));
+        if (i != group.First)
+          drawList->AddLine(ImVec2(x0 + padding, min.y),
+                            ImVec2(x1 - padding, min.y), border);
+
+        // The note's colour down its side.
+        drawList->AddRectFilled(ImVec2(x0 + padding, min.y + padding),
+                                ImVec2(x0 + padding + accent, max.y - padding),
+                                ToImColor(a.Color), 1.5f);
+        float y = min.y + padding;
+        if (!card.Quote.empty()) {
+          drawList->AddText(ImVec2(x0 + textLeft, y), dim, card.Quote.c_str());
+          y += line;
+        }
+        const ImVec4 clip(x0, y, x1, y + card.TextHeight);
+        drawList->AddText(ImGui::GetFont(), font, ImVec2(x0 + textLeft, y),
+                          text, a.Text.c_str(), nullptr, wrap, &clip);
+
+        // A line from the card to what it's about.
+        const float cardY = min.y + padding + line * 0.5f +
+                            (card.Quote.empty() ? 0.0f : line);
+        const ImVec2 edge(side == 0 ? x1 : x0, cardY);
+        drawList->AddLine(card.Anchor, edge,
+                          ToImColor(a.Color, hovered ? 230 : 110),
+                          hovered ? 2.0f : 1.0f);
+        if (a.Type == AnnotationType::Highlight)
+          drawList->AddCircleFilled(card.Anchor, hovered ? 3.5f : 2.5f,
+                                    ToImColor(a.Color, 230));
+
+        // What it's about, outlined, while the card is pointed at.
+        if (overCard) {
+          if (a.Type == AnnotationType::Note) {
+            ImVec2 pos = NotePosition(a);
+            ImVec2 at(page.Min.x + pos.x * scale, page.Min.y + pos.y * scale);
+            drawList->AddRect(ImVec2(at.x - 2.0f, at.y - 2.0f),
+                              ImVec2(at.x + NoteIconSize + 2.0f,
+                                     at.y + NoteIconSize + 2.0f),
+                              ToImColor(a.Color), 3.0f, 0, 2.0f);
+          } else {
+            for (const DocumentCore::Rect &r : a.Rects)
+              drawList->AddRect(
+                  ImVec2(page.Min.x + r.X0 * scale - 1.0f,
+                         page.Min.y + r.Y0 * scale - 1.0f),
+                  ImVec2(page.Min.x + r.X1 * scale + 1.0f,
+                         page.Min.y + r.Y1 * scale + 1.0f),
+                  ToImColor(a.Color), 0.0f, 0, 2.0f);
+          }
+          if (card.Clipped) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(font * 24.0f);
+            ImGui::TextUnformatted(a.Text.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+          }
+        }
+      }
+      drawList->AddRect(ImVec2(x0, group.Top), ImVec2(x1, group.Bottom),
+                        border, 5.0f);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

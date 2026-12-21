@@ -24,5 +24,6 @@ Project = {
 		"Ferret",
 		"DocumentCore",
 		"nfd",
+		"z", -- zlib, from the system: thumbnails are written as PNG
 	},
 }

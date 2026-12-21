@@ -53,10 +53,14 @@ void DocumentViewerLayer::OnAttach() {
     FE_CLI_ERROR("File dialogs unavailable: {}", dialogError);
 
   Settings &settings = Application::Get().GetSettings();
+  m_Recent.Load(settings.GetDirectory());
   m_ShowPerformance = settings.Get("show-performance", false);
   m_CacheBudgetMB = settings.Get("page-cache-mb", 256);
   m_View.SetZoom(settings.Get("zoom", 1.0f));
   m_View.ShowSidebar() = settings.Get("show-sidebar", true);
+  m_View.ShowAnnotations() = settings.Get("show-annotations", false);
+  m_View.Section() = static_cast<DocumentViewer::ToolbarSection>(
+      std::clamp(settings.Get("toolbar-section", 0), 0, 2));
   Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
 
   if (!m_StartupPath.empty())
@@ -69,6 +73,8 @@ void DocumentViewerLayer::OnDetach() {
   settings.Set("page-cache-mb", m_CacheBudgetMB);
   settings.Set("zoom", m_View.GetZoom());
   settings.Set("show-sidebar", m_View.ShowSidebar());
+  settings.Set("show-annotations", m_View.ShowAnnotations());
+  settings.Set("toolbar-section", static_cast<int>(m_View.Section()));
   settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
   CloseDocument();
   DocumentViewer::FileDialog::Quit();
@@ -112,6 +118,8 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
 
   m_LastError.clear();
   m_Document = std::move(result.Doc);
+  // Before the render thread takes the document.
+  m_Recent.Add(path, m_Document->Get().GetPageCount(), RenderThumbnail());
   m_View.SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
                      ThumbnailBudgetBytes);
   m_View.SetEditAvailable(m_Loader.CanEdit(path));
@@ -123,7 +131,23 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
 
 void DocumentViewerLayer::CloseDocument() {
   m_View.SetDocument(nullptr, 0, 0); // Stops the render thread first
+  // The picture as the document was left, edits and all.
+  if (m_Document)
+    m_Recent.SetThumbnail(m_Document->GetPath(), RenderThumbnail());
   m_Document.reset();
+}
+
+DocumentCore::PageBitmap DocumentViewerLayer::RenderThumbnail() {
+  DocumentCore::PageBitmap bitmap;
+  if (!m_Document || m_Document->Get().GetPageCount() == 0)
+    return bitmap;
+  DocumentCore::PageSize size = m_Document->Get().GetPageSize(0);
+  // Twice what the card shows, for sharp high DPI screens.
+  float scale = std::min(320.0f / std::max(size.Width, 1.0f),
+                         440.0f / std::max(size.Height, 1.0f));
+  if (!m_Document->Get().RenderPage(0, scale, bitmap))
+    bitmap = {};
+  return bitmap;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +225,7 @@ bool DocumentViewerLayer::SaveAs(const std::filesystem::path &path) {
   // The open document is the copy now, as in other editors.
   m_Document->SetPath(path);
   Application::Get().GetSettings().Set("last-open-path", path.string());
+  m_Recent.Add(path, m_View.GetPageCount(), {});
   FE_CLI_INFO("Saved as {}", path.string());
   return true;
 }
@@ -338,7 +363,27 @@ void DocumentViewerLayer::OnUIRender() {
   if (!m_LastError.empty())
     ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", m_LastError.c_str());
   m_View.Draw();
+  // With nothing open, the documents opened before.
+  DocumentViewer::StartPage::Action start;
+  if (!m_Document)
+    start = m_StartPage.Draw(m_Recent, [this](const std::filesystem::path &p) {
+      return m_Loader.CanEdit(p);
+    });
   ImGui::End();
+
+  switch (start.Type) {
+  case DocumentViewer::StartPage::Action::Open:
+    RequestOpen(start.Path);
+    break;
+  case DocumentViewer::StartPage::Action::OpenForEditing:
+    OpenDocument(start.Path, DocumentViewer::OpenMode::Edit);
+    break;
+  case DocumentViewer::StartPage::Action::OpenDialog:
+    RequestOpenDialog();
+    break;
+  default:
+    break;
+  }
 
   // After drawing, not during: reopening replaces what the view drew from.
   if (std::optional<bool> edit = m_View.TakeEditRequest())
@@ -490,6 +535,11 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
       return true;
     case KeyCode::O:
       RequestOpenDialog();
+      return true;
+    case KeyCode::A:
+      if (!shift || m_View.IsEditing())
+        return false;
+      m_View.ShowAnnotations() = !m_View.ShowAnnotations();
       return true;
     case KeyCode::W:
       RequestClose();

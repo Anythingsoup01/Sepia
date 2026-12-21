@@ -1,5 +1,5 @@
-#include "PDFEdit/PDFAnnotations.h"
-#include "PDFEdit/PDFGeometry.h"
+#include "PDF/PDFAnnotations.h"
+#include "PDF/PDFGeometry.h"
 
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
@@ -12,7 +12,7 @@
 #include <cstdio>
 #include <set>
 
-namespace PDFEdit::Annotations {
+namespace PDF::Annotations {
 
 using DocumentCore::Annotation;
 using DocumentCore::AnnotationType;
@@ -357,4 +357,4 @@ void Write(QPDF &pdf, const std::vector<Annotation> &annotations,
     pages[index].getObjectHandle().replaceKey("/Annots", array);
 }
 
-} // namespace PDFEdit::Annotations
+} // namespace PDF::Annotations

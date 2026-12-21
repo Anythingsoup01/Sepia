@@ -1,6 +1,8 @@
 -- The PDF format module. A shared library the app loads with dlopen the first
 -- time a PDF is opened, so the PDF code and Poppler cost nothing until
--- then. Poppler (poppler-cpp, from the system) is linked only here.
+-- then. Poppler (poppler-cpp, from the system) renders; qpdf (from the
+-- system) reads a file's highlights and notes, so the viewer can draw them
+-- itself, show what they say beside the page, and hide them.
 -- Only the DocumentModule_* functions are exported.
 Project = {
 	name = "PDFModule",
@@ -21,6 +23,7 @@ Project = {
 	links = {
 		"DocumentCore",
 		"poppler-cpp",
+		"qpdf",
 	},
 
 	flags = { "-fPIC", "-fvisibility=hidden" },

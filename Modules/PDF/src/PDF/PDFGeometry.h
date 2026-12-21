@@ -11,7 +11,7 @@
 // Between a PDF page's own space (from the bottom left of its media box,
 // before /Rotate) and the viewer's (points from the top left of the crop
 // box as shown).
-namespace PDFEdit {
+namespace PDF {
 
 // What the viewer's coordinates are measured against: the crop box and the
 // page's clockwise rotation.
@@ -86,4 +86,4 @@ inline DocumentCore::Rect ToView(const Geometry &g,
           std::max(ay, by)};
 }
 
-} // namespace PDFEdit
+} // namespace PDF
