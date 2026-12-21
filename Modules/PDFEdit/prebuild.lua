@@ -19,6 +19,8 @@ Project = {
 		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFAnnotations.cpp",
 		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFAnnotations.h",
 		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFGeometry.h",
+		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFLinks.cpp",
+		"${WORKSPACEDIR}/Modules/PDF/src/PDF/PDFLinks.h",
 	},
 
 	includedirs = {

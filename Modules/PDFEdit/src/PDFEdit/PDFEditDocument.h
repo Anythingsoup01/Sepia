@@ -41,6 +41,8 @@ public:
                    std::vector<DocumentCore::TextWord> &out) override;
   bool LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
                        std::string &error) override;
+  bool GetLinks(std::vector<DocumentCore::PageLink> &out) override;
+  bool GetOutline(std::vector<DocumentCore::OutlineItem> &out) override;
 
   // IEditableDocument
   uint32_t GetEditFeatures() const override;

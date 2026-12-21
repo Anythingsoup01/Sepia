@@ -18,6 +18,31 @@ struct TextWord {
   bool SpaceAfter = false; // Followed by a space on the same line
 };
 
+// A place in the document: a page, and how far down it, in points from the
+// top as shown. Page is -1 when it doesn't point anywhere; Y is -1 for the
+// top of the page.
+struct Destination {
+  int32_t Page = -1;
+  float Y = -1.0f;
+};
+
+// A clickable area on a page: to another place in the document, or to a web
+// address (Uri set, Target unused).
+struct PageLink {
+  uint32_t Page = 0; // The page it's on
+  Rect Area;         // In points from the top left of that page, as shown
+  Destination Target;
+  std::string Uri;
+};
+
+// One entry of the table of contents, with the entries under it.
+struct OutlineItem {
+  std::string Title; // UTF-8
+  Destination Target;
+  bool Open = false; // Shown expanded when the document opens
+  std::vector<OutlineItem> Children;
+};
+
 // The pixels of one rendered page: Width * Height RGBA values, 4 bytes each,
 // row by row from the top. This matches Ferret::Texture2D::Create, so a
 // bitmap can be uploaded to the GPU as is.
@@ -68,6 +93,20 @@ public:
   virtual bool LoadAnnotations(std::vector<Annotation> &out,
                                std::string &error) {
     (void)error;
+    out.clear();
+    return true;
+  }
+
+  // Every link on every page, replacing out's contents. Read when the
+  // document is opened and after each edit; none is true with out empty.
+  virtual bool GetLinks(std::vector<PageLink> &out) {
+    out.clear();
+    return true;
+  }
+
+  // The table of contents (bookmarks), replacing out's contents; empty when
+  // the document has none.
+  virtual bool GetOutline(std::vector<OutlineItem> &out) {
     out.clear();
     return true;
   }

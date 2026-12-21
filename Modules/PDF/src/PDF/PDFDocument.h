@@ -48,6 +48,9 @@ public:
   // (DocumentCore::AnnotationFile) from before they were saved in the PDF.
   bool LoadAnnotations(std::vector<DocumentCore::Annotation> &out,
                        std::string &error) override;
+  // Read with qpdf the first time either is asked for.
+  bool GetLinks(std::vector<DocumentCore::PageLink> &out) override;
+  bool GetOutline(std::vector<DocumentCore::OutlineItem> &out) override;
 
 private:
   // Reads the highlights and notes in the file at path into out, and returns
@@ -55,6 +58,8 @@ private:
   static std::shared_ptr<const std::string>
   TakeAnnotations(const std::filesystem::path &path,
                   std::vector<DocumentCore::Annotation> &out);
+
+  void ReadNavigation();
 
   // Declared first, so it outlives m_Document, which reads from it.
   std::shared_ptr<const void> m_KeepAlive;
@@ -65,6 +70,11 @@ private:
   std::vector<DocumentCore::PageSize> m_PageSizes;
   // Taken out of the file on Open; drawn by the viewer.
   std::vector<DocumentCore::Annotation> m_FileAnnotations;
+  // What it was opened from, when that was memory rather than m_Path.
+  std::shared_ptr<const std::string> m_Bytes;
+  bool m_NavigationRead = false;
+  std::vector<DocumentCore::PageLink> m_Links;
+  std::vector<DocumentCore::OutlineItem> m_Outline;
 };
 
 } // namespace PDF

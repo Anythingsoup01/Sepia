@@ -59,7 +59,8 @@ public:
 // 8: no flattening of page items
 // 9: text boxes have a TextStyle: font, styles, alignment
 // 10: ConvertPageText, turning a page's text into a text box
-#define DOCUMENT_MODULE_API_VERSION 10
+// 11: IDocument::GetLinks and GetOutline
+#define DOCUMENT_MODULE_API_VERSION 11
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

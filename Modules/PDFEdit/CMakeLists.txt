@@ -10,6 +10,7 @@ src/PDFEdit/PDFText.cpp
 src/PDFEdit/PDFEditModule.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFAnnotations.cpp
+${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFLinks.cpp
 src/PDFEdit/PDFEditDocument.h
 src/PDFEdit/PDFForms.h
 src/PDFEdit/PDFPageItems.h
@@ -19,6 +20,7 @@ src/PDFEdit/PDFEditModule.h
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.h
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFAnnotations.h
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFGeometry.h
+${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFLinks.h
 )
 
 target_include_directories(PDFEditModule PRIVATE

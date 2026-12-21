@@ -537,9 +537,24 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
       RequestOpenDialog();
       return true;
     case KeyCode::A:
-      if (!shift || m_View.IsEditing())
+      if (!shift) {
+        m_View.SelectAllText();
+        return !m_View.IsEditing();
+      }
+      if (m_View.IsEditing())
         return false;
       m_View.ShowAnnotations() = !m_View.ShowAnnotations();
+      return true;
+    case KeyCode::C:
+      if (!m_View.HasTextSelection())
+        return false;
+      m_View.CopySelection();
+      return true;
+    case KeyCode::F:
+      m_View.OpenFind();
+      return true;
+    case KeyCode::G: // Next match, or with Shift the one before
+      m_View.FindNext(shift);
       return true;
     case KeyCode::W:
       RequestClose();

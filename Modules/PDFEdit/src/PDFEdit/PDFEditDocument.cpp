@@ -1,4 +1,5 @@
 #include "PDFEdit/PDFEditDocument.h"
+#include "PDF/PDFLinks.h"
 #include "PDFEdit/PDFForms.h"
 #include "PDFEdit/PDFPageItems.h"
 #include "PDFEdit/PDFPageText.h"
@@ -243,6 +244,25 @@ bool PDFEditDocument::RenderPage(uint32_t index, float scale,
 bool PDFEditDocument::GetPageText(uint32_t index,
                                   std::vector<DocumentCore::TextWord> &out) {
   return m_View->GetPageText(index, out);
+}
+
+// From the working copy, which always matches the pages shown.
+bool PDFEditDocument::GetLinks(std::vector<DocumentCore::PageLink> &out) {
+  try {
+    PDF::Links::ReadLinks(*m_Pdf, out);
+  } catch (const std::exception &) {
+    out.clear();
+  }
+  return true;
+}
+
+bool PDFEditDocument::GetOutline(std::vector<DocumentCore::OutlineItem> &out) {
+  try {
+    PDF::Links::ReadOutline(*m_Pdf, out);
+  } catch (const std::exception &) {
+    out.clear();
+  }
+  return true;
 }
 
 bool PDFEditDocument::LoadAnnotations(

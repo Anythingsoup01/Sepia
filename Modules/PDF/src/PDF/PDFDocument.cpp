@@ -1,5 +1,6 @@
 #include "PDF/PDFDocument.h"
 #include "PDF/PDFAnnotations.h"
+#include "PDF/PDFLinks.h"
 
 #include "DocumentCore/AnnotationFile.h"
 
@@ -14,6 +15,7 @@
 #include <array>
 #include <fstream>
 #include <string_view>
+#include <utility>
 
 namespace PDF {
 
@@ -90,7 +92,9 @@ PDFDocument::OpenMemory(std::shared_ptr<const std::string> data,
   doc = CheckLoaded(std::move(doc), error);
   if (!doc)
     return nullptr;
-  return std::make_unique<PDFDocument>(doc.release(), path, std::move(data));
+  auto document = std::make_unique<PDFDocument>(doc.release(), path, data);
+  document->m_Bytes = std::move(data);
+  return document;
 }
 
 std::unique_ptr<PDFDocument>
@@ -259,6 +263,38 @@ bool PDFDocument::GetPageText(uint32_t index,
     word.SpaceAfter = box.has_space_after();
     out.push_back(std::move(word));
   }
+  return true;
+}
+
+void PDFDocument::ReadNavigation() {
+  if (std::exchange(m_NavigationRead, true))
+    return;
+  try {
+    QPDF pdf;
+    pdf.setSuppressWarnings(true);
+    if (m_Bytes)
+      pdf.processMemoryFile(m_Path.filename().string().c_str(),
+                            m_Bytes->data(), m_Bytes->size());
+    else
+      pdf.processFile(m_Path.string().c_str());
+    Links::ReadLinks(pdf, m_Links);
+    Links::ReadOutline(pdf, m_Outline);
+  } catch (const std::exception &) {
+    // Poppler can show it, qpdf can't read it: no links or contents.
+    m_Links.clear();
+    m_Outline.clear();
+  }
+}
+
+bool PDFDocument::GetLinks(std::vector<DocumentCore::PageLink> &out) {
+  ReadNavigation();
+  out = m_Links;
+  return true;
+}
+
+bool PDFDocument::GetOutline(std::vector<DocumentCore::OutlineItem> &out) {
+  ReadNavigation();
+  out = m_Outline;
   return true;
 }
 

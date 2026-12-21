@@ -54,6 +54,19 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Redo", "Ctrl+Y", false, view.CanRedo()))
         view.Redo();
       ImGui::Separator();
+      if (ImGui::MenuItem("Copy", "Ctrl+C", false, view.HasTextSelection()))
+        view.CopySelection();
+      if (ImGui::MenuItem("Select All on Page", "Ctrl+A", false,
+                          view.HasDocument() && !view.IsEditing()))
+        view.SelectAllText();
+      if (ImGui::MenuItem("Find...", "Ctrl+F", false, view.HasDocument()))
+        view.OpenFind();
+      if (ImGui::MenuItem("Find Next", "Ctrl+G", false, view.HasDocument()))
+        view.FindNext(false);
+      if (ImGui::MenuItem("Find Previous", "Ctrl+Shift+G", false,
+                          view.HasDocument()))
+        view.FindNext(true);
+      ImGui::Separator();
       // Reopens the document with its edit module, or back with the viewer.
       if (ImGui::MenuItem("Edit Mode", "Ctrl+E", layer->IsEditMode(),
                           layer->CanEditDocument()))
@@ -107,6 +120,8 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.SetZoom(1.0f);
       if (ImGui::MenuItem("Fit Width", nullptr, false, open))
         view.FitWidth();
+      if (ImGui::MenuItem("Back", "Alt+Left", false, view.CanGoBack()))
+        view.GoBack();
       ImGui::Separator();
       ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
       // While editing they're always shown.

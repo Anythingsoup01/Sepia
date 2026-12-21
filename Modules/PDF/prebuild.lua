@@ -2,7 +2,8 @@
 -- time a PDF is opened, so the PDF code and Poppler cost nothing until
 -- then. Poppler (poppler-cpp, from the system) renders; qpdf (from the
 -- system) reads a file's highlights and notes, so the viewer can draw them
--- itself, show what they say beside the page, and hide them.
+-- itself, show what they say beside the page, and hide them; and its links
+-- and table of contents, which Poppler's C++ API doesn't give.
 -- Only the DocumentModule_* functions are exported.
 Project = {
 	name = "PDFModule",

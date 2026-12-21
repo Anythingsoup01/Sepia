@@ -85,6 +85,13 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_SelectedItem = m_HoveredItem = -1;
   m_ItemDrag.reset();
   m_TextEdit.reset();
+  m_Back.clear();
+  m_Find.Matches.clear();
+  m_Find.Searched.clear();
+  m_TextSelection.reset();
+  m_Links.clear();
+  m_Outline.clear();
+  m_PressLink = nullptr;
 
   if (!document)
     return;
@@ -108,6 +115,7 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   // the file, say).
   if (m_Editable)
     ReadDocumentState();
+  ReadNavigation();
 
   StartRendering();
 }
@@ -129,7 +137,7 @@ void DocumentView::StartRendering() {
   for (uint32_t i = 0; i < document.GetPageCount(); ++i)
     sizes.push_back(document.GetPageSize(i));
   m_Layout.Build(std::move(sizes));
-  m_Text.assign(m_Layout.GetCount(), PageText{});
+  ResetTextAndFind();
   m_CurrentPage = std::min(m_CurrentPage, m_Layout.GetCount() - 1);
 
   m_Worker = std::make_unique<RenderWorker>(document);
@@ -160,6 +168,10 @@ float DocumentView::GetScale() const { return m_Zoom * UnitsPerPoint; }
 
 float DocumentView::GetPageTop(uint32_t page) const {
   return m_Layout.GetTop(page, GetScale(), PageGap);
+}
+
+uint32_t DocumentView::GetPageAtY(float y) const {
+  return m_Layout.GetPageAt(y, GetScale(), PageGap);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +246,9 @@ void DocumentView::Draw() {
 
   HandleShortcuts();
   HandleTextShortcuts();
+  HandleNavigationKeys();
   DrawToolbar();
+  DrawFindBar();
 
   // Sidebar and pages fill what the status bar leaves.
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
@@ -246,10 +260,26 @@ void DocumentView::Draw() {
                     ImGuiWindowFlags_NoScrollbar |
                         ImGuiWindowFlags_NoScrollWithMouse);
   if (m_ShowSidebar) {
-    // Page edits restart the sidebar, so they wait until it has drawn.
-    SidebarAction action =
-        m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages());
+    // Tabs for the page thumbnails and, if the document has one, the table
+    // of contents.
+    ImGui::BeginGroup();
+    if (m_Outline.empty())
+      m_ShowContents = false;
+    else {
+      if (Widgets::Tab("Pages", !m_ShowContents))
+        m_ShowContents = false;
+      ImGui::SameLine(0.0f, 2.0f);
+      if (Widgets::Tab("Contents", m_ShowContents))
+        m_ShowContents = true;
+    }
+    SidebarAction action;
+    if (m_ShowContents)
+      DrawContents(SidebarWidth);
+    else
+      action = m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages());
+    ImGui::EndGroup();
     ImGui::SameLine(0.0f, 0.0f);
+    // Page edits restart the sidebar, so they wait until it has drawn.
     HandleSidebarAction(action);
   }
   DrawPages();
@@ -322,7 +352,18 @@ void DocumentView::DrawStatusBar() {
 
   // At the left, while viewing a document with highlights or notes, the
   // switch to show or hide them; zoom and page number sit at the right.
+  bool left = false;
+  if (CanGoBack()) {
+    if (Widgets::IconLabelButton(Icons::ArrowLeft, "Back",
+                                 "Back to where you were before following a "
+                                 "link or contents entry (Alt+Left)"))
+      GoBack();
+    left = true;
+  }
   if (!IsEditing() && !m_Annotations.GetAll().empty()) {
+    if (left)
+      ImGui::SameLine();
+    left = true;
     if (Widgets::IconLabelButton(
             Icons::StickyNote, "Annotations",
             m_ShowAnnotations
@@ -332,9 +373,9 @@ void DocumentView::DrawStatusBar() {
                   "(Ctrl+Shift+A)",
             m_ShowAnnotations))
       m_ShowAnnotations = !m_ShowAnnotations;
-  } else {
-    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
   }
+  if (!left)
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
   Widgets::SameLineRightAligned(width);
 
   if (ImGui::Button("Fit Width"))
@@ -494,7 +535,8 @@ void DocumentView::DrawPages() {
 
   // Highlights, and turning page text into text boxes, need the words of
   // the pages being worked on.
-  if (HasTool(EditTool::Highlight) || CanConvertText()) {
+  UpdateFind();
+  if (!IsEditing() || HasTool(EditTool::Highlight) || CanConvertText()) {
     for (const VisiblePage &visible : m_Visible) {
       PageText &text = m_Text[visible.Page];
       if (!text.Requested) {
@@ -510,6 +552,10 @@ void DocumentView::DrawPages() {
   if (AnnotationsShown())
     for (const VisiblePage &visible : m_Visible)
       DrawAnnotations(drawList, visible, scale);
+  for (const VisiblePage &visible : m_Visible) {
+    DrawTextSelection(drawList, visible, scale);
+    DrawFindMatches(drawList, visible, scale);
+  }
   if (m_HasMarginNotes)
     DrawMarginNotes(drawList, scale);
   DrawFieldEditor(scale);
@@ -645,16 +691,18 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     std::unique_lock pause = m_Worker->Pause();
     ok = edit(*m_Editable, error);
     ReadDocumentState();
+    ReadNavigation();
     m_Cache->Invalidate();
     m_Sidebar.InvalidatePages();
     // Page text can change too: words are read again when next needed.
     std::vector<RenderWorker::TextResult> stale;
     m_Worker->TakeText(stale);
-    m_Text.assign(m_Text.size(), PageText{});
+    ResetTextAndFind();
   } else {
     StopRendering();
     ok = edit(*m_Editable, error);
     ReadDocumentState();
+    ReadNavigation();
     StartRendering();
     m_PendingScroll = m_Scroll; // The same place, if it still exists
   }
@@ -895,6 +943,27 @@ void DocumentView::UpdateText() {
     PageText &text = m_Text[result.Page];
     text.Ready = true;
     text.Words = std::move(result.Words); // Empty when it has no text
+
+    // Find's copy of it, as one string.
+    SearchText &search = m_SearchText[result.Page];
+    search = SearchText{};
+    search.Ready = true;
+    for (const DocumentCore::TextWord &word : text.Words) {
+      search.Starts.push_back(static_cast<uint32_t>(search.Text.size()));
+      search.Boxes.push_back(word.Box);
+      search.Text += word.Text;
+      search.Text += ' ';
+    }
+    search.Lower = search.Text;
+    for (char &c : search.Lower)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    // Words read only for find aren't kept, unless the page is in view.
+    const bool visible =
+        std::any_of(m_Visible.begin(), m_Visible.end(),
+                    [&](const VisiblePage &v) { return v.Page == result.Page; });
+    if (text.ForSearch && !visible)
+      text = PageText{};
   }
 }
 
@@ -978,8 +1047,10 @@ void DocumentView::HandlePageInput(float scale) {
   }
 
   m_HoveredWidget = -1;
-  if (!IsEditing())
+  if (!IsEditing()) {
+    HandleViewInput(under, scale);
     return;
+  }
   // Text and pictures are under annotations, over form fields.
   if (HandleItemInput(under, hit != 0, scale))
     return;

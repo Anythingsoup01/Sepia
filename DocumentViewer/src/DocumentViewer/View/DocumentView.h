@@ -58,6 +58,19 @@ public:
   uint32_t GetCurrentPage() const { return m_CurrentPage; } // 0 based
   void GoToPage(uint32_t page);
   void ScrollByPage(int direction); // +1 down a screen, -1 up a screen
+  // A link's or contents entry's destination; Back returns from it.
+  void GoTo(const DocumentCore::Destination &target);
+  bool CanGoBack() const { return !m_Back.empty(); }
+  void GoBack();
+
+  // Find (DocumentViewNavigation.cpp). OpenFind shows the find bar and puts
+  // the cursor in it; FindNext moves to the next match, or the one before.
+  void OpenFind();
+  void FindNext(bool backwards = false);
+  // Copying text, while viewing: the words chosen with the mouse.
+  bool HasTextSelection() const { return m_TextSelection.has_value(); }
+  void CopySelection();
+  void SelectAllText(); // On the current page
 
   bool &ShowSidebar() { return m_ShowSidebar; }
   ToolbarSection &Section() { return m_Section; }
@@ -131,7 +144,31 @@ private:
   struct PageText {
     bool Requested = false;
     bool Ready = false;
+    bool ForSearch = false; // Asked for by find: let go once searched
     std::vector<DocumentCore::TextWord> Words;
+  };
+  // A page's text as one string to search, with where each word starts in
+  // it and its box. Kept, unlike the words, once read: it's smaller.
+  struct SearchText {
+    bool Ready = false;
+    std::string Text, Lower; // Words with a space after each
+    std::vector<uint32_t> Starts;
+    std::vector<DocumentCore::Rect> Boxes;
+  };
+  struct FindMatch {
+    uint32_t Page = 0;
+    std::vector<DocumentCore::Rect> Rects; // One per line it covers
+  };
+  // A word on a page, an end of a text selection.
+  struct TextPoint {
+    uint32_t Page = 0;
+    int Word = 0;
+    bool operator<(const TextPoint &o) const {
+      return Page != o.Page ? Page < o.Page : Word < o.Word;
+    }
+  };
+  struct TextRange {
+    TextPoint Anchor, Focus; // Where it started, where it ends now
   };
   // A mouse drag on a page, started this frame or earlier.
   struct Drag {
@@ -175,6 +212,31 @@ private:
 
   // Annotations
   void UpdateText();
+
+  // Navigation (DocumentViewNavigation.cpp)
+  void ReadNavigation();    // Links and contents, from the document
+  void ResetTextAndFind();  // After the pages' text may have changed
+  void DrawFindBar();
+  void UpdateFind();        // Searches the pages whose text has arrived
+  void RestartFind();
+  void SearchPage(uint32_t page);
+  void ShowMatch(int index);
+  void ScrollToRect(uint32_t page, const DocumentCore::Rect &rect);
+  void DrawFindMatches(ImDrawList *drawList, const VisiblePage &page,
+                       float scale);
+  void DrawTextSelection(ImDrawList *drawList, const VisiblePage &page,
+                         float scale);
+  // While viewing: choosing text, following links. Returns true if it used
+  // the mouse.
+  void HandleViewInput(const std::optional<PagePoint> &under, float scale);
+  const DocumentCore::PageLink *LinkAt(const PagePoint &at) const;
+  void FollowLink(const DocumentCore::PageLink &link);
+  // The first and last word of the selection on page; false if none there.
+  bool SelectionOn(uint32_t page, int &first, int &last) const;
+  void HandleNavigationKeys();
+  void DrawContents(float width); // The table of contents, in the sidebar
+  void DrawOutlineItems(const std::vector<DocumentCore::OutlineItem> &items,
+                        const DocumentCore::OutlineItem *current);
   void HandlePageInput(float scale);
   void FinishDrag(float scale);
   HighlightShape GetHighlightShape(const Drag &drag, float scale) const;
@@ -263,6 +325,7 @@ private:
 
   float GetScale() const; // View units per point at the current zoom
   float GetPageTop(uint32_t page) const;
+  uint32_t GetPageAtY(float y) const; // In the pages' scrolled space
 
   // Zooms so the document point under anchor (view coordinates) stays put.
   void ZoomAround(float zoom, ImVec2 anchor);
@@ -312,6 +375,30 @@ private:
   std::filesystem::path m_InsertFolder; // Where the last one came from
 
   std::vector<PageText> m_Text;        // One per page
+  std::vector<SearchText> m_SearchText; // One per page, built as text comes
+  std::vector<DocumentCore::PageLink> m_Links;
+  std::vector<DocumentCore::OutlineItem> m_Outline;
+  bool m_ShowContents = false; // The sidebar's Contents tab, not Pages
+  // Places to go back to: a page, and how far down it in points.
+  std::vector<std::pair<uint32_t, float>> m_Back;
+  struct FindState {
+    bool Open = false;
+    bool Focus = false; // Put the cursor in the box next frame
+    char Query[256] = {};
+    bool MatchCase = false;
+    std::string Searched; // What Matches are for, as searched
+    bool SearchedCase = false;
+    std::vector<FindMatch> Matches; // In page order
+    uint32_t Start = 0, Scanned = 0; // Searched pages Start.. onwards
+    int Current = -1;
+    bool JumpPending = false; // Show the first match found
+  } m_Find;
+  std::optional<TextRange> m_TextSelection;
+  bool m_Selecting = false;     // The mouse button is down, choosing text
+  bool m_SelectionMoved = false;
+  std::optional<TextPoint> m_PressWord; // Where a drag would start choosing
+  ImVec2 m_PressPos;            // Where the button went down, on screen
+  const DocumentCore::PageLink *m_PressLink = nullptr;
   std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse
   EditTool m_Tool = EditTool::Highlight;
   uint32_t m_Color = DefaultAnnotationColor;
