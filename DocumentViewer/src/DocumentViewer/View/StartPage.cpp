@@ -136,7 +136,8 @@ StartPage::Action StartPage::Draw(
     // Nothing yet: a hint where the cards will be.
     ImGui::Dummy(ImVec2(0, font * 6.0f));
     const char *lines[] = {"No recent documents",
-                           "Documents you open will show up here."};
+                           "Documents you open will show up here. You can "
+                           "also drop a file on the window."};
     ImGui::PushFont(nullptr, font * 3.0f);
     float w = ImGui::CalcTextSize(Icons::FileText).x;
     ImGui::SetCursorPosX(left + (gridWidth - w) * 0.5f);

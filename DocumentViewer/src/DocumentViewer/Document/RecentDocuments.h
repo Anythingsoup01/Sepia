@@ -17,6 +17,11 @@ public:
     std::filesystem::path Path;
     int64_t Opened = 0; // Seconds since 1970
     uint32_t Pages = 0;
+    // Where it was left: a page, how far down it in points, and the zoom.
+    // Zoom 0 means it was never left anywhere.
+    uint32_t Page = 0;
+    float Y = 0.0f;
+    float Zoom = 0.0f;
   };
 
   static constexpr size_t MaxEntries = 40;
@@ -33,6 +38,10 @@ public:
   // Replaces a document's picture, if it's on the list.
   void SetThumbnail(const std::filesystem::path &path,
                     const DocumentCore::PageBitmap &thumbnail);
+  // Remembers where a listed document was left, to go back there.
+  void SetPosition(const std::filesystem::path &path, uint32_t page, float y,
+                   float zoom);
+  const Entry *Find(const std::filesystem::path &path) const;
   void Remove(const std::filesystem::path &path);
   void Clear();
 

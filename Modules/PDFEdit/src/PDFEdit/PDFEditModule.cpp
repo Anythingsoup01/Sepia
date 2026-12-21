@@ -7,9 +7,10 @@ bool PDFEditModule::CanOpen(const std::filesystem::path &path) const {
   return PDF::PDFDocument::HasPDFHeader(path);
 }
 
-DocumentCore::OpenResult PDFEditModule::Open(const std::filesystem::path &path) {
+DocumentCore::OpenResult PDFEditModule::Open(const std::filesystem::path &path,
+                                             const std::string &password) {
   DocumentCore::OpenResult result;
-  result.Document = PDFEditDocument::Open(path, result.Error);
+  result.Document = PDFEditDocument::Open(path, result.Error, password);
   return result;
 }
 

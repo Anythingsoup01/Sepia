@@ -48,7 +48,8 @@ static std::set<uint32_t> ValidPages(const std::vector<uint32_t> &pages,
 
 std::unique_ptr<PDFEditDocument>
 PDFEditDocument::Open(const std::filesystem::path &path,
-                      DocumentCore::OpenError &error) {
+                      DocumentCore::OpenError &error,
+                      const std::string &password) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) {
     error = DocumentCore::OpenError::FileNotFound;
@@ -69,11 +70,12 @@ PDFEditDocument::Open(const std::filesystem::path &path,
   auto bytes = std::make_shared<const std::string>(std::move(data));
 
   // Poppler first: it tells a password protected file from a damaged one.
-  if (!PDF::PDFDocument::OpenMemory(bytes, path, error))
+  if (!PDF::PDFDocument::OpenMemory(bytes, path, error, password))
     return nullptr;
 
   std::unique_ptr<PDFEditDocument> document(new PDFEditDocument());
   document->m_Path = path;
+  document->m_Password = password;
   std::string message;
   if (!document->Load(bytes, message)) {
     error = DocumentCore::OpenError::Unsupported; // Poppler can, qpdf can't
@@ -154,14 +156,15 @@ bool PDFEditDocument::Load(Bytes bytes, std::string &error) {
   pdf->setSuppressWarnings(true); // Damaged files are common; Poppler copes
   try {
     std::string name = m_Path.filename().string();
-    pdf->processMemoryFile(name.c_str(), bytes->data(), bytes->size());
+    pdf->processMemoryFile(name.c_str(), bytes->data(), bytes->size(),
+                           m_Password.empty() ? nullptr : m_Password.c_str());
   } catch (const std::exception &e) {
     error = std::string("Couldn't read the PDF for editing: ") + e.what();
     return false;
   }
 
   DocumentCore::OpenError openError;
-  auto view = PDF::PDFDocument::OpenMemory(bytes, m_Path, openError);
+  auto view = PDF::PDFDocument::OpenMemory(bytes, m_Path, openError, m_Password);
   if (!view) {
     error = DocumentCore::OpenErrorToString(openError);
     return false;
@@ -599,7 +602,8 @@ bool PDFEditDocument::Save(
     QPDF pdf;
     pdf.setSuppressWarnings(true);
     pdf.processMemoryFile(path.filename().string().c_str(), m_Bytes->data(),
-                          m_Bytes->size());
+                          m_Bytes->size(),
+                          m_Password.empty() ? nullptr : m_Password.c_str());
     PDF::Annotations::Write(pdf, annotations, m_Sources);
     bytes = Write(pdf);
   } catch (const std::exception &e) {

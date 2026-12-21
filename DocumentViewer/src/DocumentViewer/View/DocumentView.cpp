@@ -61,7 +61,9 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
                                size_t cacheBudgetBytes,
                                size_t thumbnailBudgetBytes) {
   StopRendering();
+  m_Suspended = false;
   m_Layout.Clear();
+  m_ViewLayout.Clear();
   m_Document = nullptr;
   m_CurrentPage = 0;
   m_PendingScroll = ImVec2(0.0f, 0.0f);
@@ -136,11 +138,13 @@ void DocumentView::StartRendering() {
   sizes.reserve(document.GetPageCount());
   for (uint32_t i = 0; i < document.GetPageCount(); ++i)
     sizes.push_back(document.GetPageSize(i));
+  m_ViewLayout.Build(sizes, m_TwoPages);
   m_Layout.Build(std::move(sizes));
   ResetTextAndFind();
   m_CurrentPage = std::min(m_CurrentPage, m_Layout.GetCount() - 1);
 
   m_Worker = std::make_unique<RenderWorker>(document);
+  m_Worker->SetNight(m_Night);
   // The main view's cache is made first, so its pages render first.
   m_Cache = std::make_unique<PageCache>(*m_Worker, m_Layout.GetCount(),
                                         m_CacheBudget);
@@ -167,11 +171,227 @@ void DocumentView::SetCacheBudget(size_t bytes) {
 float DocumentView::GetScale() const { return m_Zoom * UnitsPerPoint; }
 
 float DocumentView::GetPageTop(uint32_t page) const {
-  return m_Layout.GetTop(page, GetScale(), PageGap);
+  return m_ViewLayout.GetTop(page, GetScale(), PageGap);
+}
+
+void DocumentView::Suspend() {
+  if (!HasDocument())
+    return;
+  // What's being typed is kept, as when saving.
+  CommitField();
+  CommitText();
+  m_SuspendedScroll = m_PendingScroll.value_or(m_Scroll);
+  m_Find.Open = false;
+  StopRendering();
+  m_Suspended = true;
+}
+
+void DocumentView::Resume() {
+  if (!m_Suspended || !m_Document)
+    return;
+  m_Suspended = false;
+  StartRendering();
+  m_PendingScroll = m_SuspendedScroll;
+}
+
+void DocumentView::CopyPreferences(const DocumentView &from) {
+  m_ShowSidebar = from.m_ShowSidebar;
+  m_ShowAnnotations = from.m_ShowAnnotations;
+  m_Section = from.m_Section;
+  SetTwoPages(from.m_TwoPages);
+  SetNight(from.m_Night);
+}
+
+std::pair<uint32_t, float> DocumentView::GetPosition() const {
+  if (m_ViewLayout.IsEmpty())
+    return {0, 0.0f};
+  const float y = m_Suspended        ? m_SuspendedScroll.y
+                  : m_PendingScroll ? m_PendingScroll->y
+                                    : m_Scroll.y;
+  const uint32_t page = GetPageAtY(y);
+  return {page, std::max(0.0f, (y - GetPageTop(page)) / GetScale())};
+}
+
+void DocumentView::SetPosition(uint32_t page, float y) {
+  if (!HasDocument() || page >= GetPageCount())
+    return;
+  m_PendingScroll = ImVec2(0.0f, GetPageTop(page) + y * GetScale());
 }
 
 uint32_t DocumentView::GetPageAtY(float y) const {
-  return m_Layout.GetPageAt(y, GetScale(), PageGap);
+  return m_ViewLayout.GetPageAt(y, GetScale(), PageGap);
+}
+
+void DocumentView::SetTwoPages(bool twoPages) {
+  if (twoPages == m_TwoPages)
+    return;
+  // The same page stays at the top.
+  auto [page, y] = GetPosition();
+  m_TwoPages = twoPages;
+  if (m_ViewLayout.IsEmpty())
+    return;
+  std::vector<DocumentCore::PageSize> sizes;
+  for (uint32_t i = 0; i < m_Layout.GetCount(); ++i)
+    sizes.push_back(m_Layout.GetSize(i));
+  m_ViewLayout.Build(std::move(sizes), m_TwoPages);
+  if (m_Suspended)
+    m_SuspendedScroll = ImVec2(0.0f, GetPageTop(page) + y * GetScale());
+  else
+    SetPosition(page, y);
+}
+
+void DocumentView::SetNight(bool night) {
+  if (night == m_Night)
+    return;
+  m_Night = night;
+  if (!m_Worker)
+    return;
+  // Every page renders again; those shown stay until their new ones come.
+  m_Worker->SetNight(night);
+  m_Cache->Invalidate();
+  m_Sidebar.InvalidatePages();
+}
+
+void DocumentView::StartPresenting() {
+  if (!HasDocument())
+    return;
+  m_Presenting = true;
+  m_PresentFocus = true;
+  m_PresentPage = m_CurrentPage;
+  m_PresentLabel = 2.0f;
+  m_PresentIdle = 0.0f;
+}
+
+void DocumentView::StopPresenting() {
+  if (!m_Presenting)
+    return;
+  m_Presenting = false;
+  // Back in the view at the page it got to.
+  GoToPage(m_PresentPage);
+}
+
+void DocumentView::DrawPresentation() {
+  ImGuiIO &io = ImGui::GetIO();
+  const ImGuiViewport *viewport = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(viewport->Pos);
+  ImGui::SetNextWindowSize(viewport->Size);
+  if (std::exchange(m_PresentFocus, false))
+    ImGui::SetNextWindowFocus();
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 255));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::Begin("##presentation", nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                   ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav |
+                   ImGuiWindowFlags_NoScrollWithMouse);
+  ImGui::PopStyleVar(3);
+  ImGui::PopStyleColor();
+
+  // Next: Right, Down, Page Down, Space, Enter, a click or the wheel down.
+  // Back: Left, Up, Page Up, Backspace, a right click or the wheel up.
+  const uint32_t count = GetPageCount();
+  const bool hovered = ImGui::IsWindowHovered();
+  auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, true); };
+  uint32_t page = m_PresentPage;
+  if (pressed(ImGuiKey_RightArrow) || pressed(ImGuiKey_DownArrow) ||
+      pressed(ImGuiKey_PageDown) || pressed(ImGuiKey_Space) ||
+      pressed(ImGuiKey_Enter) ||
+      (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                   io.MouseWheel < 0.0f)))
+    page = std::min(page + 1, count - 1);
+  if (pressed(ImGuiKey_LeftArrow) || pressed(ImGuiKey_UpArrow) ||
+      pressed(ImGuiKey_PageUp) || pressed(ImGuiKey_Backspace) ||
+      (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                   io.MouseWheel > 0.0f)))
+    page = page > 0 ? page - 1 : 0;
+  if (pressed(ImGuiKey_Home))
+    page = 0;
+  if (pressed(ImGuiKey_End))
+    page = count - 1;
+  if (page != m_PresentPage) {
+    m_PresentPage = page;
+    m_PresentLabel = 1.5f;
+  }
+  m_CurrentPage = m_PresentPage;
+
+  // The page, as large as fits, in the middle.
+  const DocumentCore::PageSize &size = m_Layout.GetSize(m_PresentPage);
+  const float scale = std::min(viewport->Size.x / size.Width,
+                               viewport->Size.y / size.Height);
+  const ImVec2 pageSize(size.Width * scale, size.Height * scale);
+  const ImVec2 min(viewport->Pos.x + (viewport->Size.x - pageSize.x) * 0.5f,
+                   viewport->Pos.y + (viewport->Size.y - pageSize.y) * 0.5f);
+  const ImVec2 max(min.x + pageSize.x, min.y + pageSize.y);
+  const float density = io.DisplayFramebufferScale.y;
+  auto renderScale = [&](uint32_t p) {
+    const DocumentCore::PageSize &s = m_Layout.GetSize(p);
+    float points = std::min(viewport->Size.x / s.Width,
+                            viewport->Size.y / s.Height) * density;
+    float pixels = s.Width * s.Height * points * points;
+    if (pixels > MaxPagePixels)
+      points *= std::sqrt(MaxPagePixels / pixels);
+    return points;
+  };
+  m_Cache->BeginFrame();
+  Ferret::Ref<Ferret::Texture2D> texture =
+      m_Cache->Request(m_PresentPage, renderScale(m_PresentPage));
+  // The next page ready before it's asked for.
+  if (m_PresentPage + 1 < count)
+    m_Cache->Request(m_PresentPage + 1, renderScale(m_PresentPage + 1));
+  m_Cache->EndFrame();
+  ImDrawList *draw = ImGui::GetWindowDrawList();
+  if (texture)
+    draw->AddImage(texture->GetImGuiTextureID(), min, max);
+  else
+    draw->AddRectFilled(min, max, m_Night ? IM_COL32(28, 28, 28, 255)
+                                          : IM_COL32(255, 255, 255, 255));
+
+  // The page number, for a moment after it changes.
+  m_PresentLabel -= io.DeltaTime;
+  if (m_PresentLabel > 0.0f) {
+    char label[32];
+    std::snprintf(label, sizeof(label), "%u / %u", m_PresentPage + 1, count);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    const ImVec2 at(viewport->Pos.x + (viewport->Size.x - text.x) * 0.5f,
+                    viewport->Pos.y + viewport->Size.y - text.y * 3.0f);
+    const float alpha = std::min(1.0f, m_PresentLabel * 2.0f);
+    draw->AddRectFilled(ImVec2(at.x - 12.0f, at.y - 6.0f),
+                        ImVec2(at.x + text.x + 12.0f, at.y + text.y + 6.0f),
+                        IM_COL32(0, 0, 0, int(170 * alpha)), 6.0f);
+    draw->AddText(at, IM_COL32(255, 255, 255, int(255 * alpha)), label);
+  }
+
+  // The pointer hides when it's still.
+  if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f)
+    m_PresentIdle = 0.0f;
+  else
+    m_PresentIdle += io.DeltaTime;
+  if (m_PresentIdle > 2.0f && hovered)
+    ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+
+  ImGui::End();
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+      ImGui::IsKeyPressed(ImGuiKey_F5, false))
+    StopPresenting();
+}
+
+void DocumentView::FitPage() {
+  if (!HasDocument() || m_ViewSize.x <= 0.0f)
+    return;
+  const uint32_t page = m_ViewLayout.GetRowStart(m_CurrentPage);
+  const uint32_t columns = m_ViewLayout.GetRowEnd(page) - page;
+  const float width = m_ViewSize.x - PageGap * float(columns + 1) -
+                      GetMarginWidth() * 2.0f;
+  const float height = m_ViewSize.y - PageGap * 2.0f;
+  const float zoom =
+      std::min(std::max(width, m_ViewSize.x * 0.35f) /
+                   m_ViewLayout.GetRowWidth(page),
+               height / m_ViewLayout.GetRowHeight(page)) /
+      UnitsPerPoint;
+  SetZoom(zoom);
+  GoToPage(page);
 }
 
 // ---------------------------------------------------------------------------
@@ -186,8 +406,8 @@ void DocumentView::ZoomAround(float zoom, ImVec2 anchor) {
 
   // Where the anchor is: a page and how far down it.
   float y = m_Scroll.y + anchor.y;
-  uint32_t page = m_Layout.GetPageAt(y, GetScale(), PageGap);
-  float oldHeight = m_Layout.GetSize(page).Height * GetScale();
+  uint32_t page = GetPageAtY(y);
+  float oldHeight = m_ViewLayout.GetRowHeight(page) * GetScale();
   float fraction =
       oldHeight > 0.0f ? std::clamp((y - GetPageTop(page)) / oldHeight, 0.0f, 1.0f)
                        : 0.0f;
@@ -197,7 +417,7 @@ void DocumentView::ZoomAround(float zoom, ImVec2 anchor) {
 
   // Put the same spot back under the anchor.
   float newY =
-      GetPageTop(page) + fraction * m_Layout.GetSize(page).Height * GetScale();
+      GetPageTop(page) + fraction * m_ViewLayout.GetRowHeight(page) * GetScale();
   float newX = (m_Scroll.x + anchor.x) * (GetScale() / oldScale);
   m_PendingScroll = ImVec2(std::max(0.0f, newX - anchor.x),
                            std::max(0.0f, newY - anchor.y));
@@ -213,9 +433,11 @@ void DocumentView::ZoomOut() { SetZoom(m_Zoom / ZoomStep); }
 void DocumentView::FitWidth() {
   if (!HasDocument() || m_ViewSize.x <= 0.0f)
     return;
-  float available = m_ViewSize.x - PageGap * 2.0f - GetMarginWidth() * 2.0f;
+  float available =
+      m_ViewSize.x - PageGap * float(m_ViewLayout.GetMaxColumns() + 1) -
+      GetMarginWidth() * 2.0f;
   available = std::max(available, m_ViewSize.x * 0.35f);
-  SetZoom(available / (m_Layout.GetMaxWidth() * UnitsPerPoint));
+  SetZoom(available / (m_ViewLayout.GetMaxWidth() * UnitsPerPoint));
 }
 
 void DocumentView::GoToPage(uint32_t page) {
@@ -240,7 +462,12 @@ void DocumentView::ScrollByPage(int direction) {
 void DocumentView::Draw() {
   if (!HasDocument()) {
     // The toolbar still offers Open; the start page goes under it.
+    m_Presenting = false;
     DrawToolbar();
+    return;
+  }
+  if (m_Presenting) {
+    DrawPresentation();
     return;
   }
 
@@ -344,7 +571,9 @@ void DocumentView::DrawStatusBar() {
   const std::string digits(std::to_string(GetPageCount()).size(), '0');
   const float pageWidth =
       ImGui::CalcTextSize(digits.c_str()).x + style.FramePadding.x * 2.0f;
-  const float width = buttonWidth("Fit Width") + buttonWidth("100%") +
+  const float width = ImGui::GetFrameHeight() * 2.0f + buttonWidth("Fit Page") +
+                      style.ItemSpacing.x * 3.0f + buttonWidth("Fit Width") +
+                      buttonWidth("100%") +
                       sliderWidth + percentWidth + pageGap +
                       ImGui::CalcTextSize("Page").x + pageWidth +
                       ImGui::CalcTextSize(pageCount).x +
@@ -378,6 +607,18 @@ void DocumentView::DrawStatusBar() {
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
   Widgets::SameLineRightAligned(width);
 
+  if (Widgets::IconButton(Icons::Moon, "Night colours: dark pages, light text",
+                          m_Night))
+    SetNight(!m_Night);
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::BookOpen,
+                          "Two pages side by side, as in a book", m_TwoPages))
+    SetTwoPages(!m_TwoPages);
+  ImGui::SameLine();
+  if (ImGui::Button("Fit Page"))
+    FitPage();
+  ImGui::SetItemTooltip("Zoom so the whole page fits in the view");
+  ImGui::SameLine();
   if (ImGui::Button("Fit Width"))
     FitWidth();
   ImGui::SetItemTooltip("Zoom so the widest page fills the view");
@@ -440,8 +681,10 @@ void DocumentView::DrawPages() {
 
   const float scale = GetScale();
   const float contentWidth =
-      m_Layout.GetMaxWidth() * scale + (PageGap + margin) * 2.0f;
-  const float contentHeight = m_Layout.GetTotalHeight(scale, PageGap);
+      m_ViewLayout.GetMaxWidth() * scale +
+      PageGap * float(m_ViewLayout.GetMaxColumns() - 1) +
+      (PageGap + margin) * 2.0f;
+  const float contentHeight = m_ViewLayout.GetTotalHeight(scale, PageGap);
 
   // Telling ImGui the size up front means it never sees the pages that
   // aren't drawn, and scrolling past them works.
@@ -465,10 +708,11 @@ void DocumentView::DrawPages() {
   m_ViewSize = window->InnerRect.GetSize();
   m_Scroll = ImVec2(ImGui::GetScrollX(), ImGui::GetScrollY());
 
-  uint32_t first = m_Layout.GetPageAt(m_Scroll.y, scale, PageGap);
-  uint32_t last = m_Layout.GetPageAt(m_Scroll.y + m_ViewSize.y, scale, PageGap);
-  m_CurrentPage =
-      m_Layout.GetPageAt(m_Scroll.y + m_ViewSize.y * 0.5f, scale, PageGap);
+  uint32_t first = GetPageAtY(m_Scroll.y);
+  // Every page of the last row in view.
+  uint32_t last =
+      m_ViewLayout.GetRowEnd(GetPageAtY(m_Scroll.y + m_ViewSize.y)) - 1;
+  m_CurrentPage = GetPageAtY(m_Scroll.y + m_ViewSize.y * 0.5f);
 
   // Render at the screen's real pixel density, capped by MaxPagePixels.
   const float pixelDensity = io.DisplayFramebufferScale.y;
@@ -502,7 +746,14 @@ void DocumentView::DrawPages() {
   for (uint32_t page : order) {
     const DocumentCore::PageSize &size = m_Layout.GetSize(page);
     ImVec2 pageSize(size.Width * scale, size.Height * scale);
-    float x = std::max(PageGap + margin, (stripWidth - pageSize.x) * 0.5f);
+    // The row is centred; pages in it go left to right, a gap apart.
+    const uint32_t rowStart = m_ViewLayout.GetRowStart(page);
+    const float rowWidth =
+        m_ViewLayout.GetRowWidth(page) * scale +
+        PageGap * float(m_ViewLayout.GetRowEnd(page) - rowStart - 1);
+    float x = std::max(PageGap + margin, (stripWidth - rowWidth) * 0.5f);
+    for (uint32_t i = rowStart; i < page; ++i)
+      x += m_Layout.GetSize(i).Width * scale + PageGap;
 
     ImGui::SetCursorPos(ImVec2(x, GetPageTop(page)));
     ImVec2 min = ImGui::GetCursorScreenPos();
@@ -519,7 +770,8 @@ void DocumentView::DrawPages() {
       ImGui::Image(texture->GetImGuiTextureID(), pageSize);
     } else {
       // Not rendered yet: a blank page, so the layout never jumps.
-      drawList->AddRectFilled(min, max, IM_COL32(255, 255, 255, 255));
+      drawList->AddRectFilled(min, max, m_Night ? IM_COL32(28, 28, 28, 255)
+                                                : IM_COL32(255, 255, 255, 255));
       ImGui::Dummy(pageSize);
     }
   }

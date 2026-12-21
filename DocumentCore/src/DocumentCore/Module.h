@@ -12,7 +12,7 @@ enum class OpenError {
   None = 0,
   FileNotFound,
   InvalidFormat,    // Not a file this module understands, or it is corrupt
-  PasswordRequired, // Encrypted; passwords are not supported yet
+  PasswordRequired, // Encrypted: no password given, or the wrong one
   Unsupported,      // Valid, but uses a feature the module can't handle
   Unknown,
 };
@@ -41,8 +41,12 @@ public:
   virtual bool CanOpen(const std::filesystem::path &path) const = 0;
 
   // Reads only what is needed to know the pages and their sizes. Page
-  // contents are read later, in RenderPage.
-  virtual OpenResult Open(const std::filesystem::path &path) = 0;
+  // contents are read later, in RenderPage. password opens an encrypted
+  // document (empty for none); the document keeps it, to read and save
+  // itself.
+  virtual OpenResult Open(const std::filesystem::path &path,
+                          const std::string &password) = 0;
+  OpenResult Open(const std::filesystem::path &path) { return Open(path, {}); }
 };
 
 } // namespace DocumentCore
@@ -60,7 +64,8 @@ public:
 // 9: text boxes have a TextStyle: font, styles, alignment
 // 10: ConvertPageText, turning a page's text into a text box
 // 11: IDocument::GetLinks and GetOutline
-#define DOCUMENT_MODULE_API_VERSION 11
+// 12: passwords for IDocumentModule::Open
+#define DOCUMENT_MODULE_API_VERSION 12
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

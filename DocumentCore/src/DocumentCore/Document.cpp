@@ -18,7 +18,7 @@ const char *OpenErrorToString(OpenError error) {
   case OpenError::InvalidFormat:
     return "Not a valid document, or the file is damaged";
   case OpenError::PasswordRequired:
-    return "The document is password protected";
+    return "The document is protected by a password";
   case OpenError::Unsupported:
     return "The document uses a feature that isn't supported yet";
   case OpenError::Unknown:

@@ -33,6 +33,9 @@ void PageCache::BeginFrame() {
     uint32_t page = result.Request.Page;
     if (!result.Ok || !result.Bitmap.IsValid())
       continue;
+    // Night colours switched while it rendered: it's asked for again.
+    if (result.Night != m_Worker.IsNight())
+      continue;
     // Scrolled away while it rendered: not worth the upload or the memory.
     if (m_RequestedFrame[page] + 1 < m_Frame)
       continue;

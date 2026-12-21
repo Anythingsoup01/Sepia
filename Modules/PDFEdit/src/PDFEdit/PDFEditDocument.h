@@ -29,7 +29,8 @@ namespace PDFEdit {
 class PDFEditDocument : public DocumentCore::IEditableDocument {
 public:
   static std::unique_ptr<PDFEditDocument>
-  Open(const std::filesystem::path &path, DocumentCore::OpenError &error);
+  Open(const std::filesystem::path &path, DocumentCore::OpenError &error,
+       const std::string &password = {});
   ~PDFEditDocument() override;
 
   // IDocument, from the view side
@@ -112,6 +113,9 @@ private:
 
 private:
   std::filesystem::path m_Path;
+  // What it was opened with, if encrypted: every copy written keeps the
+  // encryption, so each one read needs it.
+  std::string m_Password;
 
   // Members that read from bytes come after them, so they go first.
   Bytes m_Bytes; // The current state

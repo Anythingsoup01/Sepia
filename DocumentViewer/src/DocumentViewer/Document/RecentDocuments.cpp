@@ -91,6 +91,9 @@ void RecentDocuments::Load(const fs::path &folder) {
     entry.Path = fs::path(item["path"].get<std::string>());
     entry.Opened = item.value("opened", int64_t(0));
     entry.Pages = item.value("pages", 0u);
+    entry.Page = item.value("page", 0u);
+    entry.Y = item.value("y", 0.0f);
+    entry.Zoom = item.value("zoom", 0.0f);
     m_Entries.push_back(std::move(entry));
     if (m_Entries.size() >= MaxEntries)
       break;
@@ -102,8 +105,12 @@ void RecentDocuments::Save() const {
     return;
   nlohmann::json documents = nlohmann::json::array();
   for (const Entry &e : m_Entries)
-    documents.push_back(
-        {{"path", e.Path.string()}, {"opened", e.Opened}, {"pages", e.Pages}});
+    documents.push_back({{"path", e.Path.string()},
+                         {"opened", e.Opened},
+                         {"pages", e.Pages},
+                         {"page", e.Page},
+                         {"y", e.Y},
+                         {"zoom", e.Zoom}});
   std::error_code ec;
   fs::create_directories(m_Folder, ec);
   fs::path target = m_Folder / "recent.json", temp = target;
@@ -130,10 +137,17 @@ void RecentDocuments::Add(const fs::path &path, uint32_t pages,
                           const DocumentCore::PageBitmap &thumbnail) {
   std::error_code ec;
   fs::path absolute = fs::absolute(path, ec).lexically_normal();
+  // Where it was left is kept.
+  Entry entry{absolute, Now(), pages};
+  if (const Entry *old = Find(absolute)) {
+    entry.Page = old->Page;
+    entry.Y = old->Y;
+    entry.Zoom = old->Zoom;
+  }
   m_Entries.erase(std::remove_if(m_Entries.begin(), m_Entries.end(),
                                  [&](const Entry &e) { return e.Path == absolute; }),
                   m_Entries.end());
-  m_Entries.insert(m_Entries.begin(), Entry{absolute, Now(), pages});
+  m_Entries.insert(m_Entries.begin(), entry);
   while (m_Entries.size() > MaxEntries) {
     fs::remove(ThumbnailPath(m_Entries.back().Path), ec);
     m_Entries.pop_back();
@@ -151,6 +165,29 @@ void RecentDocuments::SetThumbnail(const fs::path &path,
                             [&](const Entry &e) { return e.Path == absolute; });
   if (listed && WritePng(ThumbnailPath(absolute), thumbnail))
     ++m_ThumbnailVersion;
+}
+
+const RecentDocuments::Entry *RecentDocuments::Find(const fs::path &path) const {
+  std::error_code ec;
+  fs::path absolute = fs::absolute(path, ec).lexically_normal();
+  for (const Entry &e : m_Entries)
+    if (e.Path == absolute)
+      return &e;
+  return nullptr;
+}
+
+void RecentDocuments::SetPosition(const fs::path &path, uint32_t page, float y,
+                                  float zoom) {
+  std::error_code ec;
+  fs::path absolute = fs::absolute(path, ec).lexically_normal();
+  for (Entry &e : m_Entries)
+    if (e.Path == absolute) {
+      e.Page = page;
+      e.Y = y;
+      e.Zoom = zoom;
+      Save();
+      return;
+    }
 }
 
 void RecentDocuments::Remove(const fs::path &path) {

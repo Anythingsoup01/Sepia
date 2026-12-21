@@ -39,6 +39,9 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false,
                           layer->IsEditMode()))
         layer->RequestSaveAs();
+      if (ImGui::MenuItem("Print...", "Ctrl+P", false, layer->HasDocument()))
+        layer->RequestPrint();
+      ImGui::Separator();
       if (ImGui::MenuItem("Close", "Ctrl+W", false, layer->HasDocument()))
         layer->RequestClose();
       ImGui::Separator();
@@ -120,8 +123,21 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.SetZoom(1.0f);
       if (ImGui::MenuItem("Fit Width", nullptr, false, open))
         view.FitWidth();
+      if (ImGui::MenuItem("Fit Page", nullptr, false, open))
+        view.FitPage();
       if (ImGui::MenuItem("Back", "Alt+Left", false, view.CanGoBack()))
         view.GoBack();
+      ImGui::Separator();
+      bool twoPages = view.GetTwoPages();
+      if (ImGui::MenuItem("Two Pages", nullptr, &twoPages))
+        view.SetTwoPages(twoPages);
+      bool night = view.GetNight();
+      if (ImGui::MenuItem("Night Colours", nullptr, &night))
+        view.SetNight(night);
+      if (ImGui::MenuItem("Full Screen", "F11", layer->IsFullScreen()))
+        layer->SetFullScreen(!layer->IsFullScreen());
+      if (ImGui::MenuItem("Presentation", "F5", false, open))
+        view.StartPresenting();
       ImGui::Separator();
       ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
       // While editing they're always shown.

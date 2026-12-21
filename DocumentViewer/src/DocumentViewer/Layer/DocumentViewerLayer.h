@@ -32,8 +32,12 @@ public:
 
   // These do it straight away, losing unsaved changes; the Request versions
   // below ask first.
+  // An encrypted document without its password asks for it.
+  // In a new tab, or the tab it's already open in; inPlace replaces the
+  // active tab's document instead (switching between viewing and editing).
   void OpenDocument(const std::filesystem::path &path,
-                    DocumentViewer::OpenMode mode = DocumentViewer::OpenMode::View);
+                    DocumentViewer::OpenMode mode = DocumentViewer::OpenMode::View,
+                    const std::string &password = {}, bool inPlace = false);
   void CloseDocument();
   // Edit mode reopens the open document with its format's edit module, and
   // leaving it reopens it with the view module, keeping the place. If the
@@ -44,12 +48,18 @@ public:
   // save them first.
   void RequestOpen(const std::filesystem::path &path);
   void RequestClose();
+  // With unsaved changes, asks whether to save them first: the saved file is
+  // what's printed.
+  void RequestPrint();
+  // The window filling the screen (F11); presentation turns it on too.
+  bool IsFullScreen() const;
+  void SetFullScreen(bool fullScreen);
   void RequestEditMode(bool edit);
   void RequestExit();
 
   bool IsEditMode() const { return m_Document && m_Document->IsEditable(); }
   bool CanEditDocument() const;
-  bool IsModified() const { return m_View.IsModified(); }
+  bool IsModified() const { return m_View->IsModified(); }
   // Saves over the document's file; Save As asks where to save a copy, which
   // then becomes the open document.
   bool Save();
@@ -58,13 +68,13 @@ public:
   void RequestOpenDialog() { m_OpenDialogRequested = true; }
   bool HasDocument() const { return m_Document != nullptr; }
 
-  DocumentViewer::DocumentView &GetView() { return m_View; }
+  DocumentViewer::DocumentView &GetView() { return *m_View; }
   bool &ShowPerformance() { return m_ShowPerformance; }
   const DocumentViewer::RecentDocuments &GetRecent() const { return m_Recent; }
 
 private:
   // Something waiting on the unsaved changes question.
-  enum class PendingAction { None, Open, Close, LeaveEdit, Exit };
+  enum class PendingAction { None, Open, Close, LeaveEdit, Exit, Print };
   void ConfirmThen(PendingAction action, std::filesystem::path path = {});
   void Perform(PendingAction action, const std::filesystem::path &path);
   bool SaveAs(const std::filesystem::path &path);
@@ -84,10 +94,53 @@ private:
   DocumentViewer::ModuleLoader m_Loader;
   // Declared after m_Loader and before m_View, so destruction goes view
   // (stops the render thread), then document, then modules.
+  // Open documents, one to a tab, in order. The active tab's document, view
+  // and password are moved out into the members below while it's active;
+  // the others wait here with their rendering suspended.
+  struct Tab {
+    uint32_t Id = 0; // For ImGui, which keeps each tab's state by it
+    std::unique_ptr<DocumentViewer::Document> Doc;
+    std::unique_ptr<DocumentViewer::DocumentView> View;
+    std::string Password;
+  };
+  std::vector<Tab> m_Tabs;
+  int m_Active = -1; // -1: no document, the start page
+  uint32_t m_NextTabId = 1;
+  int m_SwitchTo = -1, m_CloseTab = -1; // Asked for by the tab bar
+  bool m_SelectTab = false; // Tell the tab bar which tab is active
+  bool m_Exiting = false;
+  void DrawTabs();
+  void ActivateTab(int index);
+  void StashActive();
+  void LoadActive(int index, const DocumentViewer::DocumentView *from);
+  void CloseTab(); // The active one, discarding changes
+
   std::unique_ptr<DocumentViewer::Document> m_Document;
-  DocumentViewer::DocumentView m_View;
+  std::unique_ptr<DocumentViewer::DocumentView> m_View =
+      std::make_unique<DocumentViewer::DocumentView>();
   float m_OpenTimeMs = 0.0f;
   std::string m_LastError;
+  // The open document's password, if it needed one: switching between
+  // viewing and editing reopens it. Kept only while it's open.
+  std::string m_Password;
+  void Print();
+  // A passing message (printing sent), shown for a few seconds.
+  // The window's place before going full screen.
+  int m_WindowedX = 0, m_WindowedY = 0, m_WindowedW = 0, m_WindowedH = 0;
+  bool m_WasPresenting = false;
+  bool m_FullScreenForPresenting = false; // Undone when presenting ends
+  std::string m_Status;
+  float m_StatusTime = 0.0f;
+  struct PasswordPrompt {
+    bool Requested = false;
+    std::filesystem::path Path;
+    DocumentViewer::OpenMode Mode = DocumentViewer::OpenMode::View;
+    bool Wrong = false; // A password was tried and didn't work
+    bool Done = false;  // A document opened: close the prompt if it's up
+    bool InPlace = false;
+    char Buffer[256] = {};
+  } m_PasswordPrompt;
+  void DrawPasswordDialog();
 
   std::filesystem::path m_StartupPath;
   DocumentViewer::RecentDocuments m_Recent;

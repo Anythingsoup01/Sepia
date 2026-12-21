@@ -2,6 +2,7 @@
 
 #include "DocumentCore/Document.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -36,6 +37,7 @@ public:
     DocumentCore::PageBitmap Bitmap;
     float Milliseconds = 0.0f;
     bool Ok = false;
+    bool Night = false; // Rendered with night colours
   };
   struct TextResult {
     uint32_t Page = 0;
@@ -74,6 +76,11 @@ public:
 
   static bool SameJob(const Job &a, const Job &b);
 
+  // Night colours: pages come out dark, with light text, for reading in the
+  // dark. Pages rendered before a change come back marked as such.
+  void SetNight(bool night) { m_Night = night; }
+  bool IsNight() const { return m_Night; }
+
 private:
   struct Client {
     std::deque<Job> Queue;
@@ -93,6 +100,7 @@ private:
   std::deque<uint32_t> m_TextQueue;   // Guarded by m_Mutex
   std::vector<TextResult> m_TextDone; // Guarded by m_Mutex
   bool m_Stop = false;
+  std::atomic<bool> m_Night = false;
 
   std::thread m_Thread; // Last, so it starts after everything above exists
 };

@@ -79,7 +79,8 @@ CheckLoaded(std::unique_ptr<poppler::document> doc,
 std::unique_ptr<PDFDocument>
 PDFDocument::OpenMemory(std::shared_ptr<const std::string> data,
                         const std::filesystem::path &path,
-                        DocumentCore::OpenError &error) {
+                        DocumentCore::OpenError &error,
+                        const std::string &password) {
   std::string_view head(*data);
   if (head.substr(0, HeaderSearchBytes).find(HeaderMagic) ==
       std::string_view::npos) {
@@ -87,19 +88,21 @@ PDFDocument::OpenMemory(std::shared_ptr<const std::string> data,
     return nullptr;
   }
   // Poppler doesn't copy raw data, so the document keeps data alive.
+  // Poppler tries the password as the owner's and as the user's.
   std::unique_ptr<poppler::document> doc(poppler::document::load_from_raw_data(
-      data->data(), static_cast<int>(data->size())));
+      data->data(), static_cast<int>(data->size()), password, password));
   doc = CheckLoaded(std::move(doc), error);
   if (!doc)
     return nullptr;
   auto document = std::make_unique<PDFDocument>(doc.release(), path, data);
   document->m_Bytes = std::move(data);
+  document->m_Password = password;
   return document;
 }
 
 std::unique_ptr<PDFDocument>
 PDFDocument::Open(const std::filesystem::path &path,
-                  DocumentCore::OpenError &error) {
+                  DocumentCore::OpenError &error, const std::string &password) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) {
     error = DocumentCore::OpenError::FileNotFound;
@@ -111,7 +114,7 @@ PDFDocument::Open(const std::filesystem::path &path,
   }
 
   std::unique_ptr<poppler::document> doc(
-      poppler::document::load_from_file(path.string()));
+      poppler::document::load_from_file(path.string(), password, password));
   doc = CheckLoaded(std::move(doc), error);
   if (!doc)
     return nullptr;
@@ -121,7 +124,8 @@ PDFDocument::Open(const std::filesystem::path &path,
   // pages shown from a copy without them. A file without any is shown
   // straight from disk, as before.
   std::vector<DocumentCore::Annotation> annotations;
-  if (auto copy = TakeAnnotations(path, annotations)) {
+  if (auto copy = TakeAnnotations(path, password, annotations)) {
+    // The copy is written without the encryption: it's only in memory.
     DocumentCore::OpenError copyError;
     if (auto document = OpenMemory(std::move(copy), path, copyError)) {
       document->m_FileAnnotations = std::move(annotations);
@@ -129,18 +133,22 @@ PDFDocument::Open(const std::filesystem::path &path,
       return document;
     }
   }
-  return std::make_unique<PDFDocument>(doc.release(), path);
+  auto document = std::make_unique<PDFDocument>(doc.release(), path);
+  document->m_Password = password;
+  return document;
 }
 
 std::shared_ptr<const std::string>
 PDFDocument::TakeAnnotations(const std::filesystem::path &path,
+                             const std::string &password,
                              std::vector<DocumentCore::Annotation> &out) {
   try {
     // qpdf reads objects as they're asked for, so looking costs the pages'
     // annotation lists, not the file.
     QPDF pdf;
     pdf.setSuppressWarnings(true);
-    pdf.processFile(path.string().c_str());
+    pdf.processFile(path.string().c_str(),
+                    password.empty() ? nullptr : password.c_str());
     std::vector<Annotations::Source> sources;
     if (Annotations::Extract(pdf, out, sources) == 0)
       return nullptr;
@@ -148,6 +156,7 @@ PDFDocument::TakeAnnotations(const std::filesystem::path &path,
       a.SourceKey = 0; // Means nothing outside the edit module
     QPDFWriter writer(pdf);
     writer.setOutputMemory();
+    writer.setPreserveEncryption(false);
     writer.write();
     std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
     return std::make_shared<const std::string>(
@@ -272,11 +281,12 @@ void PDFDocument::ReadNavigation() {
   try {
     QPDF pdf;
     pdf.setSuppressWarnings(true);
+    const char *password = m_Password.empty() ? nullptr : m_Password.c_str();
     if (m_Bytes)
       pdf.processMemoryFile(m_Path.filename().string().c_str(),
-                            m_Bytes->data(), m_Bytes->size());
+                            m_Bytes->data(), m_Bytes->size(), password);
     else
-      pdf.processFile(m_Path.string().c_str());
+      pdf.processFile(m_Path.string().c_str(), password);
     Links::ReadLinks(pdf, m_Links);
     Links::ReadOutline(pdf, m_Outline);
   } catch (const std::exception &) {

@@ -45,6 +45,15 @@ public:
                    size_t thumbnailBudgetBytes);
   bool HasDocument() const { return m_Cache != nullptr; }
 
+  // For a tab in the background: rendering stops and page pictures go, but
+  // the document and everything done to it stay. Resume picks up at the same
+  // place.
+  void Suspend();
+  void Resume();
+  // The choices that apply to every document (sidebar, layout, colours),
+  // taken from another view, as when a new tab opens or one comes forward.
+  void CopyPreferences(const DocumentView &from);
+
   // Draws the toolbar, sidebar and pages into the current ImGui window.
   void Draw();
 
@@ -53,6 +62,19 @@ public:
   void ZoomIn();
   void ZoomOut();
   void FitWidth();
+  // Zoom so the current page (both, side by side) fits in the view.
+  void FitPage();
+  // Pages two side by side, as in a book, with the first on its own.
+  bool GetTwoPages() const { return m_TwoPages; }
+  void SetTwoPages(bool twoPages);
+  // Night colours: dark pages with light text.
+  bool GetNight() const { return m_Night; }
+  void SetNight(bool night);
+  // Presentation: one page at a time filling the screen, nothing else.
+  // The owner makes the window full screen while it's on.
+  bool IsPresenting() const { return m_Presenting; }
+  void StartPresenting();
+  void StopPresenting();
 
   uint32_t GetPageCount() const { return m_Layout.GetCount(); }
   uint32_t GetCurrentPage() const { return m_CurrentPage; } // 0 based
@@ -61,6 +83,10 @@ public:
   // A link's or contents entry's destination; Back returns from it.
   void GoTo(const DocumentCore::Destination &target);
   bool CanGoBack() const { return !m_Back.empty(); }
+  // The page at the top of the view and how far down it, in points; and
+  // going back there (after SetDocument, say).
+  std::pair<uint32_t, float> GetPosition() const;
+  void SetPosition(uint32_t page, float y);
   void GoBack();
 
   // Find (DocumentViewNavigation.cpp). OpenFind shows the find bar and puts
@@ -89,6 +115,7 @@ public:
     return std::exchange(m_EditRequest, std::nullopt);
   }
   // True once after the toolbar's Open button was pressed.
+  bool TakePrintRequest() { return std::exchange(m_PrintRequested, false); }
   bool TakeOpenRequest() {
     return std::exchange(m_OpenRequested, false);
   }
@@ -331,7 +358,18 @@ private:
   void ZoomAround(float zoom, ImVec2 anchor);
 
 private:
-  PageLayout m_Layout;
+  PageLayout m_Layout;     // One page to a row: the thumbnails'
+  PageLayout m_ViewLayout; // The main view's, with spreads if chosen
+  bool m_TwoPages = false;
+  bool m_Suspended = false;
+  ImVec2 m_SuspendedScroll;
+  bool m_Night = false;
+  bool m_Presenting = false;
+  bool m_PresentFocus = false;  // Bring its window to the front next frame
+  uint32_t m_PresentPage = 0;
+  float m_PresentIdle = 0.0f;   // Seconds since the mouse moved
+  float m_PresentLabel = 0.0f;  // Seconds left showing the page number
+  void DrawPresentation();
   // Destroyed in reverse: the sidebar and cache, which use the worker, go
   // first.
   std::unique_ptr<RenderWorker> m_Worker;
@@ -360,6 +398,7 @@ private:
   bool m_EditAvailable = false;
   std::optional<bool> m_EditRequest;
   bool m_OpenRequested = false;
+  bool m_PrintRequested = false;
   float m_ToolbarWidths[2] = {}; // Each row's, as last drawn, to centre it
   float m_SectionsWidth = 0.0f;  // The section tabs', as last drawn
   ToolbarSection m_Section = ToolbarSection::Home;

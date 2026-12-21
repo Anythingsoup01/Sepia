@@ -1,9 +1,12 @@
 #include "DocumentViewerLayer.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/UI/IconFont.h"
+#include "DocumentViewer/UI/Printing.h"
 #include "Ferret.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNodeFlags_NoTabBar
+
+#include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +22,15 @@ static constexpr size_t ThumbnailBudgetBytes = 48 * BytesPerMB;
 
 DocumentViewerLayer::DocumentViewerLayer(std::filesystem::path startupPath)
     : m_StartupPath(std::move(startupPath)) {}
+
+// Files dropped on the window, from GLFW's callback (on the main thread,
+// while events are polled); opened in the next frame.
+static std::vector<std::filesystem::path> s_DroppedFiles;
+
+static void OnFilesDropped(GLFWwindow *, int count, const char **paths) {
+  for (int i = 0; i < count; ++i)
+    s_DroppedFiles.emplace_back(paths[i]);
+}
 
 void DocumentViewerLayer::OnAttach() {
   // Load a font before the first frame. Left to itself, ImGui picks its
@@ -52,14 +64,19 @@ void DocumentViewerLayer::OnAttach() {
   if (!DocumentViewer::FileDialog::Init(dialogError))
     FE_CLI_ERROR("File dialogs unavailable: {}", dialogError);
 
+  // Ferret doesn't use GLFW's drop callback; ImGui's backend doesn't either.
+  glfwSetDropCallback(Application::Get().GetWindow()->Get(), OnFilesDropped);
+
   Settings &settings = Application::Get().GetSettings();
   m_Recent.Load(settings.GetDirectory());
   m_ShowPerformance = settings.Get("show-performance", false);
   m_CacheBudgetMB = settings.Get("page-cache-mb", 256);
-  m_View.SetZoom(settings.Get("zoom", 1.0f));
-  m_View.ShowSidebar() = settings.Get("show-sidebar", true);
-  m_View.ShowAnnotations() = settings.Get("show-annotations", false);
-  m_View.Section() = static_cast<DocumentViewer::ToolbarSection>(
+  m_View->SetZoom(settings.Get("zoom", 1.0f));
+  m_View->ShowSidebar() = settings.Get("show-sidebar", true);
+  m_View->ShowAnnotations() = settings.Get("show-annotations", false);
+  m_View->SetTwoPages(settings.Get("two-pages", false));
+  m_View->SetNight(settings.Get("night-colours", false));
+  m_View->Section() = static_cast<DocumentViewer::ToolbarSection>(
       std::clamp(settings.Get("toolbar-section", 0), 0, 2));
   Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
 
@@ -68,14 +85,21 @@ void DocumentViewerLayer::OnAttach() {
 }
 
 void DocumentViewerLayer::OnDetach() {
+  glfwSetDropCallback(Application::Get().GetWindow()->Get(), nullptr);
   Settings &settings = Application::Get().GetSettings();
   settings.Set("show-performance", m_ShowPerformance);
   settings.Set("page-cache-mb", m_CacheBudgetMB);
-  settings.Set("zoom", m_View.GetZoom());
-  settings.Set("show-sidebar", m_View.ShowSidebar());
-  settings.Set("show-annotations", m_View.ShowAnnotations());
-  settings.Set("toolbar-section", static_cast<int>(m_View.Section()));
+  settings.Set("zoom", m_View->GetZoom());
+  settings.Set("show-sidebar", m_View->ShowSidebar());
+  settings.Set("show-annotations", m_View->ShowAnnotations());
+  settings.Set("two-pages", m_View->GetTwoPages());
+  settings.Set("night-colours", m_View->GetNight());
+  settings.Set("toolbar-section", static_cast<int>(m_View->Section()));
   settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
+  // Every tab, remembering where each was left; none renders again.
+  m_Exiting = true;
+  while (!m_Tabs.empty())
+    CloseTab();
   CloseDocument();
   DocumentViewer::FileDialog::Quit();
 }
@@ -99,42 +123,116 @@ void DocumentViewerLayer::UpdateMemoryUsage() {
     m_ResidentBytes = resident * static_cast<size_t>(sysconf(_SC_PAGESIZE));
 }
 
+// Overwritten before it's let go, so it doesn't linger in freed memory.
+static void Forget(std::string &secret) {
+  std::fill(secret.begin(), secret.end(), '\0');
+  secret.clear();
+}
+
 void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
-                                       DocumentViewer::OpenMode mode) {
-  // Close the current document first, so opening a file of the same type
-  // reuses the loaded module while one of another type lets it unload.
-  CloseDocument();
+                                       DocumentViewer::OpenMode mode,
+                                       const std::string &password,
+                                       bool inPlace) {
+  // Already open: its tab comes forward.
+  if (!inPlace) {
+    std::error_code ec;
+    auto same = [&](const DocumentViewer::Document *doc) {
+      return doc && std::filesystem::equivalent(doc->GetPath(), path, ec);
+    };
+    if (same(m_Document.get()))
+      return;
+    for (int i = 0; i < static_cast<int>(m_Tabs.size()); ++i)
+      if (i != m_Active && same(m_Tabs[i].Doc.get())) {
+        ActivateTab(i);
+        return;
+      }
+  }
+
+  // A new tab, with a view making the same choices as the last; or, in
+  // place, the active tab's document closed first.
+  const int previous = m_Active;
+  const bool newTab = !inPlace || m_Active < 0;
+  if (newTab) {
+    auto view = std::make_unique<DocumentViewer::DocumentView>();
+    view->CopyPreferences(*m_View);
+    view->SetZoom(m_View->GetZoom());
+    StashActive();
+    m_Tabs.push_back(Tab{m_NextTabId++, nullptr, nullptr, {}});
+    m_Active = static_cast<int>(m_Tabs.size()) - 1;
+    m_View = std::move(view);
+    m_SelectTab = true;
+  } else {
+    CloseDocument();
+  }
+  // It didn't open: the new tab goes, and the one before comes back.
+  auto dropNewTab = [&] {
+    if (!newTab)
+      return;
+    m_Tabs.erase(m_Tabs.begin() + m_Active);
+    m_Active = -1;
+    if (previous >= 0)
+      LoadActive(previous, m_View.get());
+  };
 
   auto start = std::chrono::steady_clock::now();
-  DocumentViewer::OpenDocumentResult result = m_Loader.Open(path, mode);
+  DocumentViewer::OpenDocumentResult result =
+      m_Loader.Open(path, mode, password);
   auto end = std::chrono::steady_clock::now();
   m_OpenTimeMs = std::chrono::duration<float, std::milli>(end - start).count();
 
+  if (!result.Doc && result.NeedsPassword) {
+    // Ask for it, and open it again with what's typed.
+    m_PasswordPrompt.Requested = true;
+    m_PasswordPrompt.Path = path;
+    m_PasswordPrompt.Mode = mode;
+    m_PasswordPrompt.Wrong = !password.empty();
+    m_PasswordPrompt.InPlace = inPlace;
+    m_LastError.clear();
+    dropNewTab();
+    return;
+  }
   if (!result.Doc) {
     m_LastError = path.string() + ": " + result.Error;
     FE_CLI_ERROR("{}", m_LastError);
+    dropNewTab();
     return;
   }
 
   m_LastError.clear();
   m_Document = std::move(result.Doc);
-  // Before the render thread takes the document.
-  m_Recent.Add(path, m_Document->Get().GetPageCount(), RenderThumbnail());
-  m_View.SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
+  m_Password = password;
+  m_PasswordPrompt.Done = true;
+  // Before the render thread takes the document. A protected document's
+  // first page isn't saved as a picture, where anyone could see it.
+  m_Recent.Add(path, m_Document->Get().GetPageCount(),
+               m_Password.empty() ? RenderThumbnail()
+                                  : DocumentCore::PageBitmap{});
+  m_View->SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
                      ThumbnailBudgetBytes);
-  m_View.SetEditAvailable(m_Loader.CanEdit(path));
+  m_View->SetEditAvailable(m_Loader.CanEdit(path));
+  // Back where it was left last time.
+  if (const DocumentViewer::RecentDocuments::Entry *entry = m_Recent.Find(path))
+    if (entry->Zoom > 0.0f) {
+      m_View->SetZoom(entry->Zoom);
+      m_View->SetPosition(entry->Page, entry->Y);
+    }
   Application::Get().GetSettings().Set("last-open-path", path.string());
   FE_CLI_INFO("Opened {} ({} pages{}) in {:.2f} ms", path.string(),
-              m_View.GetPageCount(), IsEditMode() ? ", for editing" : "",
+              m_View->GetPageCount(), IsEditMode() ? ", for editing" : "",
               m_OpenTimeMs);
 }
 
 void DocumentViewerLayer::CloseDocument() {
-  m_View.SetDocument(nullptr, 0, 0); // Stops the render thread first
+  if (m_Document) {
+    auto [page, y] = m_View->GetPosition();
+    m_Recent.SetPosition(m_Document->GetPath(), page, y, m_View->GetZoom());
+  }
+  m_View->SetDocument(nullptr, 0, 0); // Stops the render thread first
   // The picture as the document was left, edits and all.
-  if (m_Document)
+  if (m_Document && m_Password.empty())
     m_Recent.SetThumbnail(m_Document->GetPath(), RenderThumbnail());
   m_Document.reset();
+  Forget(m_Password);
 }
 
 DocumentCore::PageBitmap DocumentViewerLayer::RenderThumbnail() {
@@ -154,7 +252,178 @@ DocumentCore::PageBitmap DocumentViewerLayer::RenderThumbnail() {
 // Saving, and asking before unsaved changes are lost
 
 void DocumentViewerLayer::RequestOpen(const std::filesystem::path &path) {
-  ConfirmThen(PendingAction::Open, path);
+  // In a tab of its own: nothing open is lost.
+  OpenDocument(path);
+}
+
+void DocumentViewerLayer::StashActive() {
+  if (m_Active < 0)
+    return;
+  Tab &tab = m_Tabs[m_Active];
+  m_View->Suspend();
+  tab.View = std::move(m_View);
+  tab.Doc = std::move(m_Document);
+  tab.Password = std::move(m_Password);
+  m_Active = -1;
+}
+
+void DocumentViewerLayer::LoadActive(int index,
+                                     const DocumentViewer::DocumentView *from) {
+  Tab &tab = m_Tabs[index];
+  // Choices made in the last tab carry over.
+  if (from && from != tab.View.get())
+    tab.View->CopyPreferences(*from);
+  m_View = std::move(tab.View);
+  m_Document = std::move(tab.Doc);
+  m_Password = std::move(tab.Password);
+  m_Active = index;
+  m_SelectTab = true;
+  if (!m_Exiting)
+    m_View->Resume();
+}
+
+void DocumentViewerLayer::ActivateTab(int index) {
+  if (index == m_Active || index < 0 ||
+      index >= static_cast<int>(m_Tabs.size()))
+    return;
+  // The outgoing view waits in its tab, so it's still there to copy from.
+  DocumentViewer::DocumentView *from = m_View.get();
+  StashActive();
+  LoadActive(index, from);
+}
+
+void DocumentViewerLayer::CloseTab() {
+  if (m_Active < 0) {
+    CloseDocument();
+    return;
+  }
+  CloseDocument();
+  m_Tabs.erase(m_Tabs.begin() + m_Active);
+  const int next = std::min(m_Active, static_cast<int>(m_Tabs.size()) - 1);
+  m_Active = -1;
+  // The next tab, or the start page with this (now empty) view.
+  if (next >= 0) {
+    std::unique_ptr<DocumentViewer::DocumentView> old = std::move(m_View);
+    LoadActive(next, old.get());
+  }
+}
+
+void DocumentViewerLayer::DrawTabs() {
+  if (m_Tabs.empty())
+    return;
+  const bool select = std::exchange(m_SelectTab, false);
+  if (!ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_Reorderable |
+                                        ImGuiTabBarFlags_FittingPolicyScroll |
+                                        ImGuiTabBarFlags_TabListPopupButton))
+    return;
+  for (int i = 0; i < static_cast<int>(m_Tabs.size()); ++i) {
+    const bool active = i == m_Active;
+    const DocumentViewer::Document *doc =
+        active ? m_Document.get() : m_Tabs[i].Doc.get();
+    const DocumentViewer::DocumentView *view =
+        active ? m_View.get() : m_Tabs[i].View.get();
+    std::string label = doc ? doc->GetPath().filename().string() : "...";
+    if (doc && doc->IsEditable())
+      label = std::string(DocumentViewer::Icons::SquarePen) + " " + label;
+    label += "###tab" + std::to_string(m_Tabs[i].Id);
+
+    ImGuiTabItemFlags flags = 0;
+    if (view && view->IsModified())
+      flags |= ImGuiTabItemFlags_UnsavedDocument;
+    if (active && select)
+      flags |= ImGuiTabItemFlags_SetSelected;
+    bool open = true;
+    if (ImGui::BeginTabItem(label.c_str(), &open, flags)) {
+      // A click on another tab; not while telling it which is active.
+      if (!active && !select)
+        m_SwitchTo = i;
+      ImGui::EndTabItem();
+    }
+    if (doc)
+      ImGui::SetItemTooltip("%s%s", doc->GetPath().string().c_str(),
+                            doc->IsEditable() ? "\n(editing)" : "");
+    if (!open)
+      m_CloseTab = i;
+  }
+  // Another document, in a new tab.
+  if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing |
+                                    ImGuiTabItemFlags_NoTooltip))
+    RequestOpenDialog();
+  ImGui::SetItemTooltip("Open a document in a new tab (Ctrl+O)");
+  ImGui::EndTabBar();
+}
+
+bool DocumentViewerLayer::IsFullScreen() const {
+  return glfwGetWindowMonitor(Application::Get().GetWindow()->Get()) != nullptr;
+}
+
+// The monitor most of the window is on; the first one where that can't be
+// known (Wayland doesn't tell windows where they are).
+static GLFWmonitor *MonitorOf(GLFWwindow *window) {
+  int count = 0;
+  GLFWmonitor **monitors = glfwGetMonitors(&count);
+  if (count == 0)
+    return nullptr;
+  int wx = 0, wy = 0, ww = 0, wh = 0;
+  glfwGetWindowPos(window, &wx, &wy);
+  glfwGetWindowSize(window, &ww, &wh);
+  GLFWmonitor *best = monitors[0];
+  long bestArea = 0;
+  for (int i = 0; i < count; ++i) {
+    int mx = 0, my = 0;
+    glfwGetMonitorPos(monitors[i], &mx, &my);
+    const GLFWvidmode *mode = glfwGetVideoMode(monitors[i]);
+    if (!mode)
+      continue;
+    long w = std::min(wx + ww, mx + mode->width) - std::max(wx, mx);
+    long h = std::min(wy + wh, my + mode->height) - std::max(wy, my);
+    if (w > 0 && h > 0 && w * h > bestArea) {
+      bestArea = w * h;
+      best = monitors[i];
+    }
+  }
+  return best;
+}
+
+void DocumentViewerLayer::SetFullScreen(bool fullScreen) {
+  GLFWwindow *window = Application::Get().GetWindow()->Get();
+  if (fullScreen == IsFullScreen())
+    return;
+  if (fullScreen) {
+    glfwGetWindowPos(window, &m_WindowedX, &m_WindowedY);
+    glfwGetWindowSize(window, &m_WindowedW, &m_WindowedH);
+    GLFWmonitor *monitor = MonitorOf(window);
+    const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+    if (mode)
+      glfwSetWindowMonitor(window, monitor, 0, 0, mode->width, mode->height,
+                           mode->refreshRate);
+  } else {
+    glfwSetWindowMonitor(window, nullptr, m_WindowedX, m_WindowedY,
+                         std::max(m_WindowedW, 640), std::max(m_WindowedH, 480),
+                         GLFW_DONT_CARE);
+  }
+}
+
+void DocumentViewerLayer::RequestPrint() {
+  if (m_Document)
+    ConfirmThen(PendingAction::Print);
+}
+
+void DocumentViewerLayer::Print() {
+  if (!m_Document)
+    return;
+  // The printing system reads the file itself, and can't open one that
+  // needs a password.
+  if (!m_Password.empty()) {
+    m_LastError = "Documents protected by a password can't be printed yet";
+    return;
+  }
+  std::string error;
+  DocumentViewer::Printing::Result result = DocumentViewer::Printing::Print(
+      m_Document->GetPath(), m_Document->GetPath().filename().string(),
+      m_View->GetCurrentPage(), error);
+  if (result == DocumentViewer::Printing::Result::Failed)
+    m_LastError = error;
 }
 
 void DocumentViewerLayer::RequestClose() {
@@ -170,7 +439,20 @@ void DocumentViewerLayer::RequestEditMode(bool edit) {
     ConfirmThen(PendingAction::LeaveEdit);
 }
 
-void DocumentViewerLayer::RequestExit() { ConfirmThen(PendingAction::Exit); }
+void DocumentViewerLayer::RequestExit() {
+  // Each tab with unsaved changes comes forward in turn to ask.
+  if (IsModified()) {
+    ConfirmThen(PendingAction::Exit);
+    return;
+  }
+  for (int i = 0; i < static_cast<int>(m_Tabs.size()); ++i)
+    if (i != m_Active && m_Tabs[i].View && m_Tabs[i].View->IsModified()) {
+      ActivateTab(i);
+      ConfirmThen(PendingAction::Exit);
+      return;
+    }
+  Application::Get().OnApplicationExit();
+}
 
 void DocumentViewerLayer::ConfirmThen(PendingAction action,
                                       std::filesystem::path path) {
@@ -192,13 +474,18 @@ void DocumentViewerLayer::Perform(PendingAction action,
     OpenDocument(path);
     break;
   case PendingAction::Close:
-    CloseDocument();
+    CloseTab();
     break;
   case PendingAction::LeaveEdit:
     SetEditMode(false);
     break;
   case PendingAction::Exit:
-    Application::Get().OnApplicationExit();
+    // This tab is dealt with; on to the next with changes, or quit.
+    CloseTab();
+    RequestExit();
+    break;
+  case PendingAction::Print:
+    Print();
     break;
   }
 }
@@ -206,7 +493,7 @@ void DocumentViewerLayer::Perform(PendingAction action,
 bool DocumentViewerLayer::Save() {
   if (!IsEditMode())
     return false;
-  bool saved = m_View.Save(m_Document->GetPath());
+  bool saved = m_View->Save(m_Document->GetPath());
   if (saved)
     FE_CLI_INFO("Saved {}", m_Document->GetPath().string());
   return saved;
@@ -220,12 +507,12 @@ void DocumentViewerLayer::RequestSaveAs() {
 bool DocumentViewerLayer::SaveAs(const std::filesystem::path &path) {
   if (!IsEditMode() || path.empty())
     return false;
-  if (!m_View.Save(path))
+  if (!m_View->Save(path))
     return false;
   // The open document is the copy now, as in other editors.
   m_Document->SetPath(path);
   Application::Get().GetSettings().Set("last-open-path", path.string());
-  m_Recent.Add(path, m_View.GetPageCount(), {});
+  m_Recent.Add(path, m_View->GetPageCount(), {});
   FE_CLI_INFO("Saved as {}", path.string());
   return true;
 }
@@ -246,10 +533,14 @@ void DocumentViewerLayer::DrawUnsavedDialog() {
     doing = "leaving edit mode";
   else if (m_Pending == PendingAction::Exit)
     doing = "quitting";
+  else if (m_Pending == PendingAction::Print)
+    doing = "printing";
   std::string name =
       m_Document ? m_Document->GetPath().filename().string() : "the document";
   ImGui::Text("Save changes to %s before %s?", name.c_str(), doing);
-  ImGui::TextDisabled("Changes that aren't saved will be lost.");
+  ImGui::TextDisabled(m_Pending == PendingAction::Print
+                          ? "Changes that aren't saved won't be printed."
+                          : "Changes that aren't saved will be lost.");
   ImGui::Spacing();
 
   PendingAction run = PendingAction::None;
@@ -274,6 +565,64 @@ void DocumentViewerLayer::DrawUnsavedDialog() {
     m_Pending = PendingAction::None;
     Perform(run, path);
   }
+}
+
+void DocumentViewerLayer::DrawPasswordDialog() {
+  static const char *popup = "Password Required";
+  PasswordPrompt &prompt = m_PasswordPrompt;
+  if (prompt.Requested) {
+    ImGui::OpenPopup(popup);
+    prompt.Requested = false;
+    prompt.Done = false;
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(popup, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize |
+                                  ImGuiWindowFlags_NoSavedSettings))
+    return;
+
+  if (std::exchange(prompt.Done, false)) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  ImGui::Text("%s is protected by a password.",
+              prompt.Path.filename().string().c_str());
+  ImGui::TextDisabled("Enter its password to open it.");
+  ImGui::Spacing();
+  if (ImGui::IsWindowAppearing())
+    ImGui::SetKeyboardFocusHere();
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20.0f);
+  bool open = ImGui::InputText("##password", prompt.Buffer,
+                               sizeof(prompt.Buffer),
+                               ImGuiInputTextFlags_Password |
+                                   ImGuiInputTextFlags_EnterReturnsTrue);
+  if (prompt.Wrong)
+    ImGui::TextColored({1.0f, 0.45f, 0.4f, 1.0f},
+                       "That password didn't work. Try again.");
+  ImGui::Spacing();
+
+  open |= ImGui::Button("Open");
+  ImGui::SameLine();
+  bool cancel = ImGui::Button("Cancel") ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+  std::string password;
+  if (open) {
+    password = prompt.Buffer;
+    ImGui::CloseCurrentPopup();
+  }
+  if (open || cancel) {
+    std::fill(std::begin(prompt.Buffer), std::end(prompt.Buffer), '\0');
+    if (cancel)
+      ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+
+  // Opening may ask again, if it's wrong.
+  if (open)
+    OpenDocument(prompt.Path, prompt.Mode, password, prompt.InPlace);
+  Forget(password);
 }
 
 void DocumentViewerLayer::DrawSaveAsDialog() {
@@ -323,29 +672,69 @@ void DocumentViewerLayer::SetEditMode(bool edit) {
     return;
 
   std::filesystem::path path = m_Document->GetPath();
-  ImVec2 scroll = m_View.GetScroll();
+  ImVec2 scroll = m_View->GetScroll();
   auto mode = edit ? DocumentViewer::OpenMode::Edit
                    : DocumentViewer::OpenMode::View;
 
   // Close before reopening: the worker finishes pending saves, so the other
   // module reads the latest annotations, and the old module can unload.
-  OpenDocument(path, mode);
+  // Closing forgets the password, so it's held on to here.
+  std::string password = m_Password;
+  OpenDocument(path, mode, password, true);
   if (!m_Document) {
     // The other module couldn't open it: go back to how it was.
     std::string error = m_LastError;
-    OpenDocument(path, edit ? DocumentViewer::OpenMode::View
-                            : DocumentViewer::OpenMode::Edit);
+    OpenDocument(path,
+                 edit ? DocumentViewer::OpenMode::View
+                      : DocumentViewer::OpenMode::Edit,
+                 password, true);
     m_LastError = error;
   }
+  Forget(password);
   // Zoom is the view's own, so the same scroll is the same place.
   if (m_Document)
-    m_View.SetScroll(scroll);
+    m_View->SetScroll(scroll);
 }
 
 void DocumentViewerLayer::OnUIRender() {
+  // Presenting fills the screen, and leaves it as it found it.
+  if (m_View->IsPresenting() != m_WasPresenting) {
+    m_WasPresenting = m_View->IsPresenting();
+    if (m_WasPresenting) {
+      m_FullScreenForPresenting = !IsFullScreen();
+      SetFullScreen(true);
+    } else if (std::exchange(m_FullScreenForPresenting, false)) {
+      SetFullScreen(false);
+    }
+  }
+  // A print job finishing, and passing messages going.
+  std::string printed;
+  bool printFailed = false;
+  if (DocumentViewer::Printing::Poll(printed, printFailed)) {
+    if (printFailed)
+      m_LastError = printed;
+    else {
+      m_Status = printed;
+      m_StatusTime = 4.0f;
+    }
+  }
+  if (m_StatusTime > 0.0f && (m_StatusTime -= ImGui::GetIO().DeltaTime) <= 0.0f)
+    m_Status.clear();
+  // A dropped file opens like one picked in the Open dialog; with several,
+  // the first that some module can open.
+  if (!s_DroppedFiles.empty()) {
+    std::vector<std::filesystem::path> dropped;
+    dropped.swap(s_DroppedFiles);
+    for (const std::filesystem::path &path : dropped)
+      if (m_Loader.CanOpen(path)) {
+        RequestOpen(path);
+        break;
+      }
+  }
   DrawOpenDialog();
   DrawUnsavedDialog();
   DrawSaveAsDialog();
+  DrawPasswordDialog();
 
   // Always fill Ferret's dockspace. OnUIRender runs inside its "MyDockSpace"
   // window, so this gives the same ID. Docking into a split dockspace puts
@@ -362,7 +751,13 @@ void DocumentViewerLayer::OnUIRender() {
                ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNavInputs);
   if (!m_LastError.empty())
     ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", m_LastError.c_str());
-  m_View.Draw();
+  else if (!m_Status.empty())
+    ImGui::TextDisabled("%s", m_Status.c_str());
+  DrawTabs();
+  // Each tab's view keeps its own ImGui state (scroll, sidebar).
+  ImGui::PushID(m_Active >= 0 ? static_cast<int>(m_Tabs[m_Active].Id) : 0);
+  m_View->Draw();
+  ImGui::PopID();
   // With nothing open, the documents opened before.
   DocumentViewer::StartPage::Action start;
   if (!m_Document)
@@ -385,11 +780,20 @@ void DocumentViewerLayer::OnUIRender() {
     break;
   }
 
+  // Tabs chosen or closed in the tab bar.
+  if (m_SwitchTo >= 0)
+    ActivateTab(std::exchange(m_SwitchTo, -1));
+  if (m_CloseTab >= 0) {
+    ActivateTab(std::exchange(m_CloseTab, -1));
+    RequestClose();
+  }
   // After drawing, not during: reopening replaces what the view drew from.
-  if (std::optional<bool> edit = m_View.TakeEditRequest())
+  if (std::optional<bool> edit = m_View->TakeEditRequest())
     RequestEditMode(*edit);
-  if (m_View.TakeOpenRequest())
+  if (m_View->TakeOpenRequest())
     RequestOpenDialog();
+  if (m_View->TakePrintRequest())
+    RequestPrint();
 
   if (m_ShowPerformance)
     DrawPerformance();
@@ -449,9 +853,9 @@ void DocumentViewerLayer::DrawPerformance() {
               static_cast<double>(m_ResidentBytes) / BytesPerMB);
 
   ImGui::SeparatorText("Document");
-  if (const DocumentViewer::PageCacheStats *stats = m_View.GetCacheStats()) {
+  if (const DocumentViewer::PageCacheStats *stats = m_View->GetCacheStats()) {
     ImGui::Text("Opened in %.2f ms, %u pages", m_OpenTimeMs,
-                m_View.GetPageCount());
+                m_View->GetPageCount());
     ImGui::Text("Page textures: %u, %.1f / %.0f MB", stats->Textures,
                 static_cast<double>(stats->TextureBytes) / BytesPerMB,
                 static_cast<double>(stats->BudgetBytes) / BytesPerMB);
@@ -461,7 +865,7 @@ void DocumentViewerLayer::DrawPerformance() {
     ImGui::Text("Render time: last %.1f ms, avg %.1f ms", stats->LastRenderMs,
                 stats->AverageRenderMs);
     if (const DocumentViewer::PageCacheStats *thumbs =
-            m_View.GetThumbnailStats())
+            m_View->GetThumbnailStats())
       ImGui::Text("Thumbnails: %u, %.1f / %.0f MB, %u queued", thumbs->Textures,
                   static_cast<double>(thumbs->TextureBytes) / BytesPerMB,
                   static_cast<double>(thumbs->BudgetBytes) / BytesPerMB,
@@ -472,7 +876,7 @@ void DocumentViewerLayer::DrawPerformance() {
 
   ImGui::SetNextItemWidth(160.0f);
   if (ImGui::SliderInt("Cache budget (MB)", &m_CacheBudgetMB, 32, 2048))
-    m_View.SetCacheBudget(static_cast<size_t>(m_CacheBudgetMB) * BytesPerMB);
+    m_View->SetCacheBudget(static_cast<size_t>(m_CacheBudgetMB) * BytesPerMB);
 
   ImGui::SeparatorText("Modules");
   for (const auto &info : m_Loader.GetModules()) {
@@ -507,6 +911,9 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   // Keys typed into a text box (a note, the page number) are its own.
   if (ImGui::GetIO().WantTextInput)
     return false;
+  // While presenting, the presentation takes the keys (it ends with Esc).
+  if (m_View->IsPresenting())
+    return true;
 
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
               Input::IsKeyPressed(KeyCode::LeftControl);
@@ -526,50 +933,63 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
       return true;
     case KeyCode::Z:
       if (shift)
-        m_View.Redo();
+        m_View->Redo();
       else
-        m_View.Undo();
+        m_View->Undo();
       return true;
     case KeyCode::Y:
-      m_View.Redo();
+      m_View->Redo();
+      return true;
+    case KeyCode::P:
+      RequestPrint();
       return true;
     case KeyCode::O:
       RequestOpenDialog();
       return true;
     case KeyCode::A:
       if (!shift) {
-        m_View.SelectAllText();
-        return !m_View.IsEditing();
+        m_View->SelectAllText();
+        return !m_View->IsEditing();
       }
-      if (m_View.IsEditing())
+      if (m_View->IsEditing())
         return false;
-      m_View.ShowAnnotations() = !m_View.ShowAnnotations();
+      m_View->ShowAnnotations() = !m_View->ShowAnnotations();
       return true;
     case KeyCode::C:
-      if (!m_View.HasTextSelection())
+      if (!m_View->HasTextSelection())
         return false;
-      m_View.CopySelection();
+      m_View->CopySelection();
       return true;
     case KeyCode::F:
-      m_View.OpenFind();
+      m_View->OpenFind();
       return true;
     case KeyCode::G: // Next match, or with Shift the one before
-      m_View.FindNext(shift);
+      m_View->FindNext(shift);
+      return true;
+    case KeyCode::Tab: // Ctrl+Tab and Ctrl+Shift+Tab: the next or last tab
+    case KeyCode::PageDown:
+    case KeyCode::PageUp:
+      if (m_Tabs.size() > 1 && m_Active >= 0) {
+        const int count = static_cast<int>(m_Tabs.size());
+        const bool back = e.GetKeyCode() == KeyCode::PageUp ||
+                          (e.GetKeyCode() == KeyCode::Tab && shift);
+        m_SwitchTo = (m_Active + (back ? count - 1 : 1)) % count;
+      }
       return true;
     case KeyCode::W:
       RequestClose();
       return true;
     case KeyCode::Equal: // Ctrl+= and Ctrl++ (same key)
     case KeyCode::KPAdd:
-      m_View.ZoomIn();
+      m_View->ZoomIn();
       return true;
     case KeyCode::Minus:
     case KeyCode::KPSubtract:
-      m_View.ZoomOut();
+      m_View->ZoomOut();
       return true;
     case KeyCode::D0:
     case KeyCode::KP0:
-      m_View.SetZoom(1.0f);
+      m_View->SetZoom(1.0f);
       return true;
     default:
       return false;
@@ -577,24 +997,30 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   }
 
   switch (e.GetKeyCode()) {
+  case KeyCode::F5:
+    m_View->StartPresenting();
+    return true;
+  case KeyCode::F11:
+    SetFullScreen(!IsFullScreen());
+    return true;
   case KeyCode::F3:
     m_ShowPerformance = !m_ShowPerformance;
     return true;
   case KeyCode::F4:
-    m_View.ShowSidebar() = !m_View.ShowSidebar();
+    m_View->ShowSidebar() = !m_View->ShowSidebar();
     return true;
   case KeyCode::PageDown:
-    m_View.ScrollByPage(1);
+    m_View->ScrollByPage(1);
     return true;
   case KeyCode::PageUp:
-    m_View.ScrollByPage(-1);
+    m_View->ScrollByPage(-1);
     return true;
   case KeyCode::Home:
-    m_View.GoToPage(0);
+    m_View->GoToPage(0);
     return true;
   case KeyCode::End:
-    if (m_View.GetPageCount() > 0)
-      m_View.GoToPage(m_View.GetPageCount() - 1);
+    if (m_View->GetPageCount() > 0)
+      m_View->GoToPage(m_View->GetPageCount() - 1);
     return true;
   default:
     return false;

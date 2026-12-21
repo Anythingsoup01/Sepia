@@ -19,6 +19,7 @@ src/DocumentViewer/View/StartPage.cpp
 src/DocumentViewer/View/TextSelection.cpp
 src/DocumentViewer/UI/FileDialog.cpp
 src/DocumentViewer/UI/Formats.cpp
+src/DocumentViewer/UI/Printing.cpp
 src/DocumentViewer/UI/TextFonts.cpp
 src/DocumentViewer/UI/Widgets.cpp
 src/DocumentViewer/Annotation/Annotation.h
@@ -35,6 +36,7 @@ src/DocumentViewer/View/StartPage.h
 src/DocumentViewer/View/TextSelection.h
 src/DocumentViewer/UI/FileDialog.h
 src/DocumentViewer/UI/Formats.h
+src/DocumentViewer/UI/Printing.h
 src/DocumentViewer/UI/IconFont.h
 src/DocumentViewer/UI/TextFonts.h
 src/DocumentViewer/UI/Widgets.h

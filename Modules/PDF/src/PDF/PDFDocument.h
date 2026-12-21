@@ -22,13 +22,16 @@ public:
   // True if the file has a PDF header. Doesn't parse it.
   static bool HasPDFHeader(const std::filesystem::path &path);
   // Opens path; null with error set if it can't be.
+  // password is for an encrypted file; empty for none.
   static std::unique_ptr<PDFDocument> Open(const std::filesystem::path &path,
-                                           DocumentCore::OpenError &error);
+                                           DocumentCore::OpenError &error,
+                                           const std::string &password = {});
   // Opens a PDF held in memory, which the document keeps alive. path is
   // where it came from, for its annotations.
   static std::unique_ptr<PDFDocument>
   OpenMemory(std::shared_ptr<const std::string> data,
-             const std::filesystem::path &path, DocumentCore::OpenError &error);
+             const std::filesystem::path &path, DocumentCore::OpenError &error,
+             const std::string &password = {});
 
   // Takes ownership of doc, which must be unlocked and have at least one page.
   // keepAlive holds whatever doc reads from, if it reads from memory.
@@ -57,6 +60,7 @@ private:
   // the file without them; null if it has none, or qpdf can't read it.
   static std::shared_ptr<const std::string>
   TakeAnnotations(const std::filesystem::path &path,
+                  const std::string &password,
                   std::vector<DocumentCore::Annotation> &out);
 
   void ReadNavigation();
@@ -72,6 +76,7 @@ private:
   std::vector<DocumentCore::Annotation> m_FileAnnotations;
   // What it was opened from, when that was memory rather than m_Path.
   std::shared_ptr<const std::string> m_Bytes;
+  std::string m_Password; // To read it again with qpdf
   bool m_NavigationRead = false;
   std::vector<DocumentCore::PageLink> m_Links;
   std::vector<DocumentCore::OutlineItem> m_Outline;

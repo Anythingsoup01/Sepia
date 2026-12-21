@@ -6,6 +6,30 @@
 
 namespace DocumentViewer {
 
+// Night colours: each pixel's brightness turned around, its colour kept, so
+// white paper goes dark grey, black text light grey, and a red heading stays
+// red. Softer than black and white, which glare in the dark.
+static void ToNight(DocumentCore::PageBitmap &bitmap) {
+  constexpr int Darkest = 28, Lightest = 215;
+  uint8_t *p = bitmap.Pixels.data();
+  const size_t count = size_t(bitmap.Width) * bitmap.Height;
+  for (size_t i = 0; i < count; ++i, p += 4) {
+    const int r = p[0], g = p[1], b = p[2];
+    const int luma = (r * 77 + g * 150 + b * 29) >> 8;
+    const int target = Darkest + (255 - luma) * (Lightest - Darkest) / 255;
+    // Moved by the same amount, so the colour stays; scaled down a little
+    // so strong colours don't glare either.
+    const int shift = target - luma;
+    auto channel = [&](int c) {
+      int v = target + (c + shift - target) * 3 / 4;
+      return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
+    };
+    p[0] = channel(r);
+    p[1] = channel(g);
+    p[2] = channel(b);
+  }
+}
+
 RenderWorker::RenderWorker(DocumentCore::IDocument &document)
     : m_Document(document), m_Thread(&RenderWorker::WorkerLoop, this) {}
 
@@ -130,10 +154,13 @@ void RenderWorker::WorkerLoop() {
     Result result;
     result.Request = job;
     auto start = std::chrono::steady_clock::now();
+    result.Night = m_Night;
     {
       std::lock_guard document(m_DocumentMutex);
       result.Ok = m_Document.RenderPage(job.Page, job.Scale, result.Bitmap);
     }
+    if (result.Ok && result.Night)
+      ToNight(result.Bitmap);
     auto end = std::chrono::steady_clock::now();
     result.Milliseconds =
         std::chrono::duration<float, std::milli>(end - start).count();

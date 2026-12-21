@@ -33,6 +33,11 @@ void DocumentView::DrawToolbar() {
   // the edit mode switch at the far right.
   if (Widgets::IconButton(Icons::FolderOpen, "Open a document (Ctrl+O)"))
     m_OpenRequested = true;
+  if (HasDocument()) {
+    ImGui::SameLine();
+    if (Widgets::IconButton(Icons::Printer, "Print (Ctrl+P)"))
+      m_PrintRequested = true;
+  }
   if (IsEditing()) {
     Widgets::Separator();
     if (Widgets::IconButton(Icons::Undo2, "Undo (Ctrl+Z)", false, CanUndo()))

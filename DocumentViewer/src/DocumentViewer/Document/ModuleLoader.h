@@ -61,6 +61,7 @@ enum class OpenMode {
 struct OpenDocumentResult {
   std::unique_ptr<Document> Doc; // Null on failure
   std::string Error;             // Why it failed, for the user
+  bool NeedsPassword = false;    // Encrypted, and the password didn't open it
 };
 
 // Finds the module for a file by its extension, loads it the first time it is
@@ -71,8 +72,10 @@ class ModuleLoader {
 public:
   ModuleLoader();
 
+  // password opens an encrypted document; empty for none.
   OpenDocumentResult Open(const std::filesystem::path &path,
-                          OpenMode mode = OpenMode::View);
+                          OpenMode mode = OpenMode::View,
+                          const std::string &password = {});
 
   // True while the module's library is loaded, for the debug overlay.
   bool IsLoaded(const std::string &libraryName) const;
@@ -89,6 +92,10 @@ public:
   };
   const std::vector<ModuleInfo> &GetModules() const { return m_Modules; }
 
+  // True if some module opens files like path (by its extension).
+  bool CanOpen(const std::filesystem::path &path) const {
+    return FindModule(path) != nullptr;
+  }
   // True if files like path have an edit module.
   bool CanEdit(const std::filesystem::path &path) const;
 

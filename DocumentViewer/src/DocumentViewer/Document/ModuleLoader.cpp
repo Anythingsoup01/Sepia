@@ -169,7 +169,8 @@ bool ModuleLoader::CanEdit(const std::filesystem::path &path) const {
 }
 
 OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path,
-                                      OpenMode mode) {
+                                      OpenMode mode,
+                                      const std::string &password) {
   ModuleInfo *info = FindModule(path);
   if (!info) {
     std::string extension = ToLower(path.extension().string());
@@ -189,9 +190,10 @@ OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path,
 
   // If this fails, module goes out of scope here, and the library unloads
   // again unless another document still uses it.
-  DocumentCore::OpenResult result = module->Get().Open(path);
+  DocumentCore::OpenResult result = module->Get().Open(path, password);
   if (!result.Document)
-    return {nullptr, DocumentCore::OpenErrorToString(result.Error)};
+    return {nullptr, DocumentCore::OpenErrorToString(result.Error),
+            result.Error == DocumentCore::OpenError::PasswordRequired};
 
   if (mode == OpenMode::Edit && !result.Document->AsEditable()) {
     // Destroy the document while its library is surely still loaded.
