@@ -43,6 +43,7 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
 
   m_Annotations.Clear();
   m_Editable = nullptr;
+  m_Recovered = false;
   m_EditFeatures = 0;
   m_EditRequest.reset();
   m_DocumentModified = m_DocumentCanUndo = m_DocumentCanRedo = false;
@@ -97,9 +98,10 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
 
 void DocumentView::StopRendering() {
   // An export reads from the document through the worker's pause; it can't
-  // go on without either.
+  // go on without either. Nor can recognising text.
   if (m_Export)
     FinishExport(true);
+  StopOcr();
   // Everything that renders goes before the worker, which may be rendering
   // from the document.
   m_Sidebar.SetDocument(nullptr, nullptr, 0);
@@ -177,6 +179,9 @@ void DocumentView::CopyPreferences(const DocumentView &from) {
   m_Section = from.m_Section;
   SetTwoPages(from.m_TwoPages);
   SetNight(from.m_Night);
+  m_SignatureFolder = from.m_SignatureFolder;
+  if (m_Signature.empty())
+    m_Signature = from.m_Signature;
 }
 
 std::pair<uint32_t, float> DocumentView::GetPosition() const {
@@ -526,6 +531,10 @@ void DocumentView::Draw() {
   DrawSplitDialog();
   DrawExportDialog();
   DrawExportProgress();
+  DrawRedactDialog();
+  DrawSignatureDialog();
+  DrawOcrDialog();
+  DrawOcrProgress();
 }
 
 
@@ -850,6 +859,11 @@ bool DocumentView::HasTool(EditTool tool) const {
   case EditTool::Arrow:
   case EditTool::Pen:
     return (m_EditFeatures & DocumentCore::EditFeature_Shapes) != 0;
+  case EditTool::RedactText:
+  case EditTool::RedactArea:
+    return (m_EditFeatures & DocumentCore::EditFeature_Redaction) != 0;
+  case EditTool::Signature:
+    return (m_EditFeatures & DocumentCore::EditFeature_PageItems) != 0;
   }
   return false;
 }
@@ -920,8 +934,30 @@ void DocumentView::ForgetMissingSelection() {
 }
 
 bool DocumentView::IsModified() const {
-  return IsEditing() && (m_DocumentModified || (m_Annotations.CanEdit() &&
-                                                m_Annotations.IsModified()));
+  return IsEditing() &&
+         (m_Recovered || m_DocumentModified ||
+          (m_Annotations.CanEdit() && m_Annotations.IsModified()));
+}
+
+uint64_t DocumentView::GetChangeVersion() const {
+  // Both only go up, so their sum does too.
+  return m_Annotations.GetRevision() + m_ContentVersion;
+}
+
+bool DocumentView::WriteRecovery(const std::filesystem::path &path,
+                                 std::string &error) {
+  if (!m_Editable) {
+    error = "Not editing";
+    return false;
+  }
+  // Text still being typed isn't in it: it's written once committed.
+  const std::vector<DocumentCore::Annotation> annotations =
+      m_Annotations.GetForSaving();
+  if (m_Worker) {
+    std::unique_lock pause = m_Worker->Pause();
+    return m_Editable->SaveCopy(path, annotations, error);
+  }
+  return m_Editable->SaveCopy(path, annotations, error);
 }
 
 bool DocumentView::Save(const std::filesystem::path &path) {
@@ -939,6 +975,7 @@ bool DocumentView::Save(const std::filesystem::path &path) {
     return false;
   }
   m_DocumentModified = false;
+  m_Recovered = false;
   m_Annotations.MarkSaved();
   m_EditError.clear();
   return true;
@@ -979,6 +1016,8 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     m_PendingScroll = m_Scroll; // The same place, if it still exists
   }
   m_EditError = ok ? std::string() : error;
+  if (ok)
+    ++m_ContentVersion;
   return ok;
 }
 

@@ -414,7 +414,26 @@ void DocumentView::DrawFindBar() {
     ImGui::TextDisabled("(%u%%)", m_Find.Scanned * 100 / std::max(pages, 1u));
   }
 
-  Widgets::SameLineRightAligned(ImGui::GetFrameHeight());
+  // While editing: every match marked for redaction, once the search has
+  // been through the whole document.
+  const bool redact = HasTool(EditTool::RedactText);
+  const float markWidth =
+      redact ? ImGui::GetFontSize() * Widgets::IconScale +
+                   ImGui::CalcTextSize("Mark All for Redaction").x +
+                   ImGui::GetStyle().FramePadding.x * 2.0f + 6.0f +
+                   ImGui::GetStyle().ItemSpacing.x
+             : 0.0f;
+  Widgets::SameLineRightAligned(ImGui::GetFrameHeight() + markWidth);
+  if (redact) {
+    if (Widgets::IconLabelButton(
+            Icons::Eraser, "Mark All for Redaction",
+            searching ? "Wait for the search to reach the end of the document"
+                      : "Mark every match for redaction; apply them from the "
+                        "Redact tools",
+            false, any && !searching))
+      MarkMatchesForRedaction();
+    ImGui::SameLine();
+  }
   if (Widgets::IconButton(Icons::X, "Close (Escape)") || escape ||
       (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)))

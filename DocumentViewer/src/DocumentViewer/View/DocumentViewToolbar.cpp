@@ -69,6 +69,7 @@ void DocumentView::DrawToolbar() {
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
         {ToolbarSection::Pages, "Pages", CanEditPages()},
+        {ToolbarSection::Redact, "Redact", HasTool(EditTool::RedactArea)},
     };
     // One that isn't offered (another kind of document) falls back to Home.
     for (const Section &s : sections)
@@ -139,6 +140,9 @@ void DocumentView::DrawToolbar() {
     case ToolbarSection::Comment:
       DrawCommentSection();
       break;
+    case ToolbarSection::Redact:
+      DrawRedactSection();
+      break;
     default:
       DrawHomeSection();
       break;
@@ -194,6 +198,20 @@ void DocumentView::DrawInsertSection() {
                                m_Tool == EditTool::Image,
                                HasTool(EditTool::Image)))
     SetTool(EditTool::Image);
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(
+          Icons::Signature, "Sign",
+          m_Signature.empty()
+              ? "Make a signature, by drawing, typing or from a picture, "
+                "then click on a page to sign there"
+              : "Click on a page to sign there; click again to change "
+                "your signature",
+          m_Tool == EditTool::Signature, HasTool(EditTool::Signature))) {
+    if (m_Tool == EditTool::Signature || m_Signature.empty())
+      OpenSignatures();
+    else
+      SetTool(EditTool::Signature);
+  }
 }
 
 // Comment: marking up, as a reviewer would. Marks on words, notes, shapes
@@ -327,6 +345,15 @@ void DocumentView::DrawPagesSection() {
                                "Put several files together into a new "
                                "document"))
     m_CombineRequested = true;
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(
+          Icons::ScanText, "Recognize Text",
+          IsRecognizing()
+              ? "Recognizing text..."
+              : "Find the text in scanned pages, so it can be searched, "
+                "chosen and copied",
+          false, CanRecognizeText() && !IsRecognizing()))
+    OpenRecognizeText();
   Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::PanelLeft, "Page List",
                                "Show or hide the page list, to select pages "

@@ -226,6 +226,12 @@ bool DocumentView::HandleItemInput(const std::optional<PagePoint> &under,
     }
     return true;
 
+  case EditTool::Signature:
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (clicked)
+      PlaceSignature(under->Page, under->Point);
+    return true;
+
   default:
     return false;
   }
@@ -413,7 +419,7 @@ void DocumentView::AddPicture(const std::filesystem::path &file) {
   const ImVec2 point = m_PicturePoint;
   m_SelectedItem = -1;
   EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
-    return document.AddImage(page, point.x, point.y, file, error);
+    return document.AddImage(page, point.x, point.y, file, 0.0f, error);
   });
 }
 

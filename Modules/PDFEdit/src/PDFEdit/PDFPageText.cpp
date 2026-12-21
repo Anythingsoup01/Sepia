@@ -366,8 +366,10 @@ struct GraphicsState {
 class Remover : public QPDFObjectHandle::TokenFilter {
 public:
   Remover(QPDFObjectHandle fonts, const Geometry &geometry,
-          const std::vector<Rect> &boxes)
-      : m_Fonts(fonts), m_Geometry(geometry), m_Boxes(boxes) {}
+          const std::vector<Rect> &boxes, Matrix ctm = Matrix{})
+      : m_Fonts(fonts), m_Geometry(geometry), m_Boxes(boxes) {
+    m_State.CTM = ctm;
+  }
 
   const Removed &Result() {
     int most = 0;
@@ -661,6 +663,20 @@ Removed Remove(QPDF &pdf, uint32_t pageIndex, const std::vector<Rect> &boxes) {
     page.getObjectHandle().replaceKey("/Contents",
                                       QPDFObjectHandle::newStream(&pdf, content));
   return result;
+}
+
+std::string RemoveGlyphs(QPDF &pdf, const std::string &content,
+                        QPDFObjectHandle fonts, const Geometry &geometry,
+                        const std::array<double, 6> &ctm,
+                        const std::vector<Rect> &boxes, int &removed) {
+  Remover remover(fonts, geometry, boxes,
+                  Matrix{ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]});
+  QPDFObjectHandle stream = QPDFObjectHandle::newStream(&pdf, content);
+  std::string out;
+  Pl_String pipeline("redacted text", nullptr, out);
+  stream.filterAsContents(&remover, &pipeline);
+  removed = remover.Result().Glyphs;
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -38,6 +38,9 @@ public:
   Document(std::shared_ptr<LoadedModule> module,
            std::unique_ptr<DocumentCore::IDocument> document,
            std::filesystem::path path);
+  // Its recovery copy goes with it: it was saved, or its changes were let
+  // go. (After a crash there's no destructor, and the copy stays.)
+  ~Document();
 
   DocumentCore::IDocument *operator->() { return m_Document.get(); }
   DocumentCore::IDocument &Get() { return *m_Document; }
@@ -57,12 +60,27 @@ public:
   // After Save As: the document now belongs to the new file.
   void SetPath(std::filesystem::path path) { m_Path = std::move(path); }
 
+  // Autosave, kept by the owner: the recovery copy's id (empty until
+  // there's one), and when the document last changed and was written.
+  struct Autosave {
+    std::string Id;
+    uint64_t SeenVersion = 0, WrittenVersion = 0;
+    // Seconds, on ImGui's clock: the last change, and the first one not
+    // yet written.
+    double ChangedAt = 0.0, PendingSince = 0.0;
+    bool Pending = false; // Changed since written
+  };
+  Autosave &GetAutosave() { return m_Autosave; }
+  // Removes the recovery copy, if there is one.
+  void ForgetRecovery();
+
 private:
   std::shared_ptr<LoadedModule> m_Module; // Must stay first
   std::unique_ptr<DocumentCore::IDocument> m_Document;
   std::filesystem::path m_Path;
   std::string m_Untitled = "Untitled";
   std::string m_Extension;
+  Autosave m_Autosave;
 };
 
 enum class OpenMode {

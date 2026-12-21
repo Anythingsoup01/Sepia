@@ -20,11 +20,13 @@
 
 namespace DocumentViewer {
 
+class SignatureDialog;
+
 // What a click or drag on a page does in edit mode.
 // The toolbar's sections, each with its own row of tools in edit mode.
 // (Comment comes after Pages in the enum only because the chosen one is
 // saved as a number; it's shown before Pages.)
-enum class ToolbarSection { Home, Insert, Pages, Comment };
+enum class ToolbarSection { Home, Insert, Pages, Comment, Redact };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -42,6 +44,10 @@ enum class EditTool {
   Line,
   Arrow,
   Pen, // Draw freehand
+  // Marking for redaction: words dragged across, or an area dragged out.
+  RedactText,
+  RedactArea,
+  Signature, // Click to sign there, with the signature chosen
 };
 
 // The document area: the page sidebar on the left, and every page in a
@@ -51,6 +57,8 @@ enum class EditTool {
 // can be added and changed.
 class DocumentView {
 public:
+  DocumentView();
+  ~DocumentView();
   // Pass nullptr to clear. The view reads the page sizes and annotations up
   // front; after that only the render worker's thread uses the document,
   // except while the view edits or saves it with rendering paused.
@@ -183,6 +191,40 @@ public:
   void OpenSplit();
   void OpenExport();
   bool IsExporting() const { return m_Export.has_value(); }
+
+  // Redaction (DocumentViewRedact.cpp). Marks are annotations until
+  // applied, which removes what's under them from the pages.
+  size_t GetRedactionCount() const;
+  // Every match of the find bar's search, marked for redaction.
+  void MarkMatchesForRedaction();
+  void OpenApplyRedactions(); // Asks first
+
+  // Signing (DocumentViewSign.cpp): the dialog to make and choose
+  // signatures; the Signature tool then puts the chosen one on pages.
+  void OpenSignatures();
+  // Where signatures are kept (in the settings folder).
+  void SetSignatureFolder(std::filesystem::path folder) {
+    m_SignatureFolder = std::move(folder);
+  }
+
+  // Recognising text in scanned pages (DocumentViewOCR.cpp), with Tesseract
+  // if it's installed. It runs in the background, then adds the text as an
+  // invisible layer, so it can be found and copied.
+  bool CanRecognizeText() const;
+  void OpenRecognizeText();
+  bool IsRecognizing() const { return m_Ocr != nullptr; }
+  struct OcrSettings; // The dialog's choices
+  struct OcrJob;      // Recognising, as it goes (shared with its thread)
+
+  // Autosave. The change version goes up with every edit (and undo), so the
+  // owner can tell when to write a recovery copy: the document as it is
+  // now, with its annotations and text being typed, to path, leaving the
+  // document's own file, path and saved state alone.
+  uint64_t GetChangeVersion() const;
+  bool WriteRecovery(const std::filesystem::path &path, std::string &error);
+  // Opened from a recovery copy: modified until saved, though it was just
+  // opened.
+  void MarkRecovered() { m_Recovered = true; }
 
   // Edits not yet saved: page edits and annotation changes.
   bool IsModified() const;
@@ -416,6 +458,7 @@ private:
   void DrawInsertSection();
   void DrawCommentSection();
   void DrawPagesSection();
+  void DrawRedactSection();
   void DrawFormattingBar(); // Font, size, styles, colours, alignment
   // A font combo; true when one was picked.
   bool DrawFontList(std::string &font);
@@ -612,6 +655,32 @@ private:
   std::filesystem::path m_PictureFolder; // Where the last one came from
   ImVec2 m_ChoicePos;
   bool m_ChoiceRequested = false;
+
+  // Redaction
+  bool m_RedactRequested = false;
+  void DrawRedactDialog();
+  void ApplyRedactions();
+
+  // Signing
+  std::unique_ptr<SignatureDialog> m_SignatureDialog;
+  std::filesystem::path m_Signature; // The chosen one's picture
+  std::filesystem::path m_SignatureFolder;
+  bool m_SignaturesRequested = false;
+  void DrawSignatureDialog();
+  void PlaceSignature(uint32_t page, ImVec2 point);
+
+  // Recognising text
+  std::unique_ptr<OcrSettings> m_OcrSettings;
+  std::unique_ptr<OcrJob> m_Ocr;
+  bool m_OcrRequested = false;
+  void DrawOcrDialog();
+  void StepOcr();      // Each frame while it runs
+  void StopOcr();      // Cancels, waiting for the background thread
+  void DrawOcrProgress();
+
+  // Autosave
+  uint64_t m_ContentVersion = 0; // Goes up with every document edit
+  bool m_Recovered = false;
 };
 
 } // namespace DocumentViewer

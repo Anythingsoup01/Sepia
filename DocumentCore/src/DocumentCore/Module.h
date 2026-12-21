@@ -102,7 +102,8 @@ public:
 // 12: passwords for IDocumentModule::Open
 // 13: more annotation types (text marks, shapes, ink)
 // 14: new documents (templates, combining files), extracting pages
-#define DOCUMENT_MODULE_API_VERSION 14
+// 15: SaveCopy, AddImage's width, redaction, text layers (OCR)
+#define DOCUMENT_MODULE_API_VERSION 15
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

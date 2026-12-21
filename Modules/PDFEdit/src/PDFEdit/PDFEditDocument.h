@@ -79,7 +79,8 @@ public:
   void GetPageItems(std::vector<DocumentCore::PageItem> &items) override;
   bool AddText(const DocumentCore::PageItem &item, std::string &error) override;
   bool AddImage(uint32_t page, float x, float y,
-                const std::filesystem::path &file, std::string &error) override;
+                const std::filesystem::path &file, float width,
+                std::string &error) override;
   bool UpdatePageItem(uint32_t index, const DocumentCore::PageItem &item,
                       std::string &error) override;
   bool RemovePageItem(uint32_t index, std::string &error) override;
@@ -87,6 +88,11 @@ public:
                        const std::vector<DocumentCore::Rect> &words,
                        const std::string &text, DocumentCore::TextAlign align,
                        uint32_t &index, std::string &error) override;
+
+  bool ApplyRedactions(const std::vector<DocumentCore::Redaction> &redactions,
+                       uint32_t color, std::string &error) override;
+  bool AddTextLayers(const std::vector<DocumentCore::PageWords> &pages,
+                     std::string &error) override;
 
   bool CanUndo() const override { return !m_Undo.empty(); }
   bool CanRedo() const override { return !m_Redo.empty(); }
@@ -101,6 +107,9 @@ public:
   bool Save(const std::filesystem::path &path,
             const std::vector<DocumentCore::Annotation> &annotations,
             std::string &error) override;
+  bool SaveCopy(const std::filesystem::path &path,
+                const std::vector<DocumentCore::Annotation> &annotations,
+                std::string &error) override;
 
 private:
   using Bytes = std::shared_ptr<const std::string>;

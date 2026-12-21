@@ -22,12 +22,28 @@ enum EditFeature : uint32_t {
   EditFeature_PageText = 1 << 5,  // Turn a page's own text into text boxes
   EditFeature_Markup = 1 << 6, // Underline, strike out and squiggly lines
   EditFeature_Shapes = 1 << 7, // Rectangles, ellipses, lines and drawing
+  EditFeature_Redaction = 1 << 8, // Marking content and removing it for good
+  EditFeature_TextLayer = 1 << 9, // Adding recognised text (OCR) to pages
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
 // or PageRemoved. New pages (inserted ones) have no entry.
 inline constexpr uint32_t PageRemoved = UINT32_MAX;
 using PageMap = std::vector<uint32_t>;
+
+// What to remove from a page for good: everything inside the areas
+// (display coordinates), which are then filled with a colour.
+struct Redaction {
+  uint32_t Page = 0;
+  std::vector<Rect> Areas;
+};
+
+// Text recognised in a picture of a page (by OCR), to make it searchable:
+// words in display coordinates, in reading order.
+struct PageWords {
+  uint32_t Page = 0;
+  std::vector<TextWord> Words;
+};
 
 // Some of a document's pages, in the order given, and the new file to write
 // them to.
@@ -98,9 +114,10 @@ public:
   // Adds a text box (item's Type must be Text).
   virtual bool AddText(const PageItem &item, std::string &error) = 0;
   // Adds a picture from a file (PNG or JPEG), centred on x, y (display
-  // coordinates on page), at its natural size or less, to fit the page.
+  // coordinates on page): width points wide, or with width 0, at its
+  // natural size or less, to fit the page.
   virtual bool AddImage(uint32_t page, float x, float y,
-                        const std::filesystem::path &file,
+                        const std::filesystem::path &file, float width,
                         std::string &error) = 0;
   // Moves or resizes an item; for text, also sets its text, size and
   // colour. Its page and type stay the same.
@@ -116,6 +133,20 @@ public:
   virtual bool ConvertPageText(uint32_t page, const std::vector<Rect> &words,
                                const std::string &text, TextAlign align,
                                uint32_t &index, std::string &error) = 0;
+
+  // Removes, as one undo step, everything drawn inside the areas: text,
+  // the parts of pictures there, and any annotation or page item touching
+  // them; then fills each area with color (0xRRGGBB). Drawings under them
+  // are covered. The viewer removes its own annotations there.
+  virtual bool ApplyRedactions(const std::vector<Redaction> &redactions,
+                               uint32_t color, std::string &error) = 0;
+
+  // Adds recognised text to pages, as one undo step, for an
+  // EditFeature_TextLayer document: invisible, where the words are in the
+  // page's picture, so it can be found, chosen and copied. Pages keep their
+  // count, size and look.
+  virtual bool AddTextLayers(const std::vector<PageWords> &pages,
+                             std::string &error) = 0;
 
   // Undoes and redoes page edits, field values and page items.
   virtual bool CanUndo() const = 0;
@@ -134,6 +165,12 @@ public:
   virtual bool Save(const std::filesystem::path &path,
                     const std::vector<Annotation> &annotations,
                     std::string &error) = 0;
+  // Writes the document as it is now to path, with these annotations, as
+  // Save does, but as a copy on the side (a recovery copy): its path and
+  // whether it has changes to save stay as they were.
+  virtual bool SaveCopy(const std::filesystem::path &path,
+                        const std::vector<Annotation> &annotations,
+                        std::string &error) = 0;
 };
 
 } // namespace DocumentCore

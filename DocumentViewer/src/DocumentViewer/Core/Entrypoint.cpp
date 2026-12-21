@@ -48,6 +48,10 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false,
                           layer->IsEditMode()))
         layer->RequestSaveAs();
+      ImGui::MenuItem("Autosave", nullptr, &layer->AutosaveEnabled());
+      ImGui::SetItemTooltip("Keep a copy of documents being edited as they "
+                            "change, to recover them if the app closes "
+                            "without saving");
       if (ImGui::MenuItem("Export...", "Ctrl+Shift+E", false,
                           layer->HasDocument() && !layer->GetView().IsExporting()))
         layer->RequestExport();
@@ -103,6 +107,28 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Picture", "I", view.GetTool() == EditTool::Image,
                           view.HasTool(EditTool::Image)))
         view.SetTool(EditTool::Image);
+      if (ImGui::MenuItem("Sign...", nullptr,
+                          view.GetTool() == EditTool::Signature,
+                          view.HasTool(EditTool::Signature)))
+        view.OpenSignatures();
+      if (ImGui::BeginMenu("Redact", view.HasTool(EditTool::RedactArea))) {
+        if (ImGui::MenuItem("Mark Text", nullptr,
+                            view.GetTool() == EditTool::RedactText))
+          view.SetTool(EditTool::RedactText);
+        if (ImGui::MenuItem("Mark Area", nullptr,
+                            view.GetTool() == EditTool::RedactArea))
+          view.SetTool(EditTool::RedactArea);
+        if (ImGui::MenuItem("Find and Mark...", "Ctrl+F"))
+          view.OpenFind();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Apply Redactions...", nullptr, false,
+                            view.GetRedactionCount() > 0))
+          view.OpenApplyRedactions();
+        ImGui::EndMenu();
+      }
+      if (ImGui::MenuItem("Recognize Text...", nullptr, false,
+                          view.CanRecognizeText() && !view.IsRecognizing()))
+        view.OpenRecognizeText();
       ImGui::Separator();
       // On the pages selected in the sidebar, or the current page.
       if (ImGui::BeginMenu("Pages", view.CanEditPages())) {

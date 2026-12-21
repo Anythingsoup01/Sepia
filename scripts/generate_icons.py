@@ -25,6 +25,7 @@ move-horizontal x check file-text search clock ellipsis-vertical
 chevron-up arrow-left printer book-open moon maximize presentation
 square circle slash move-up-right pencil spell-check-2 messages-square
 file-plus-corner file-output file-up scissors combine
+eraser square-dashed scan-text signature shield-check history
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

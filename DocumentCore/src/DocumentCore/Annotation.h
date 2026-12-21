@@ -21,13 +21,18 @@ enum class AnnotationType {
   Ellipse,   // The ellipse inside Rects[0]
   Line,      // Strokes[0]: from, to; Arrow puts an arrowhead at "to"
   Ink,       // Freehand: each stroke of the pen a list of points
+  // Marked for redaction: the words (one rectangle per line) or areas in
+  // Rects, whose content applying redactions removes for good.
+  Redact,
 };
 
-// Marks that cover words, held as one rectangle per line.
+// Marks that cover words, held as one rectangle per line. A redaction mark
+// is one too, though it may cover an area instead.
 inline bool IsTextMarkup(AnnotationType type) {
   return type == AnnotationType::Highlight ||
          type == AnnotationType::Underline ||
-         type == AnnotationType::StrikeOut || type == AnnotationType::Squiggly;
+         type == AnnotationType::StrikeOut ||
+         type == AnnotationType::Squiggly || type == AnnotationType::Redact;
 }
 // Shapes and drawing, which have a line width.
 inline bool IsShape(AnnotationType type) {

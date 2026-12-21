@@ -29,6 +29,8 @@ static unsigned char *Compress(unsigned char *data, int length, int *outLength,
 #define STBIW_ZLIB_COMPRESS Compress
 #include "stb/stb_image_write.h"
 
+#include <stb_image.h> // Ferret's: built into it
+
 namespace DocumentViewer::ImageFile {
 
 static void Append(void *context, void *data, int size) {
@@ -73,6 +75,46 @@ bool Write(const std::filesystem::path &path,
     error = "Couldn't write " + path.string();
     return false;
   }
+  return true;
+}
+
+bool WriteRGBA(const std::filesystem::path &path, uint32_t width,
+               uint32_t height, const std::vector<uint8_t> &pixels,
+               std::string &error) {
+  if (width == 0 || height == 0 || pixels.size() < size_t(width) * height * 4) {
+    error = "There's nothing to save";
+    return false;
+  }
+  std::string encoded;
+  stbi_write_png_compression_level = 6;
+  const int w = static_cast<int>(width), h = static_cast<int>(height);
+  if (!stbi_write_png_to_func(Append, &encoded, w, h, 4, pixels.data(), w * 4)) {
+    error = "Couldn't encode " + path.filename().string();
+    return false;
+  }
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  file.write(encoded.data(), static_cast<std::streamsize>(encoded.size()));
+  file.close();
+  if (!file) {
+    error = "Couldn't write " + path.string();
+    return false;
+  }
+  return true;
+}
+
+bool ReadRGBA(const std::filesystem::path &path, uint32_t &width,
+              uint32_t &height, std::vector<uint8_t> &pixels,
+              std::string &error) {
+  int w = 0, h = 0, channels = 0;
+  stbi_uc *data = stbi_load(path.c_str(), &w, &h, &channels, 4);
+  if (!data) {
+    error = path.filename().string() + " isn't a picture that can be read";
+    return false;
+  }
+  width = static_cast<uint32_t>(w);
+  height = static_cast<uint32_t>(h);
+  pixels.assign(data, data + size_t(w) * h * 4);
+  stbi_image_free(data);
   return true;
 }
 

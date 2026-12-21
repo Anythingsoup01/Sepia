@@ -36,6 +36,8 @@ inline constexpr uint32_t InkColors[] = {
     0x000000, // Black
 };
 inline constexpr uint32_t DefaultInkColor = InkColors[0];
+// Marks for redaction, until applied.
+inline constexpr uint32_t RedactColor = 0xE03131;
 // Line widths offered for shapes and drawing, in points.
 inline constexpr float LineWidths[] = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 8.0f};
 

@@ -19,9 +19,10 @@ inline constexpr double TextPadding = 2.0;
 void List(QPDF &pdf, std::vector<DocumentCore::PageItem> &items);
 
 void AddText(QPDF &pdf, const DocumentCore::PageItem &item);
-// file is a PNG or JPEG's bytes.
+// file is a PNG or JPEG's bytes. width is in points; 0 for its natural
+// size, made smaller to fit.
 void AddImage(QPDF &pdf, uint32_t page, float x, float y,
-              const std::string &file);
+              const std::string &file, float width = 0.0f);
 // A block of solid colour (0xRRGGBB) filling box: a picture, so it can be
 // moved, resized and deleted like one.
 void AddColorBlock(QPDF &pdf, uint32_t page, const DocumentCore::Rect &box,

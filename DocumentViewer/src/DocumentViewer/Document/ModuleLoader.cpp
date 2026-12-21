@@ -1,4 +1,5 @@
 #include "DocumentViewer/Document/ModuleLoader.h"
+#include "DocumentViewer/Document/Recovery.h"
 
 #include "Ferret/Core/Log.h"
 
@@ -16,6 +17,14 @@ LoadedModule::LoadedModule(void *handle, DocumentCore::IDocumentModule *module,
                            std::filesystem::path path)
     : m_Handle(handle), m_Module(module), m_Destroy(destroy),
       m_Path(std::move(path)) {}
+
+Document::~Document() { ForgetRecovery(); }
+
+void Document::ForgetRecovery() {
+  if (!m_Autosave.Id.empty())
+    Recovery::Remove(m_Autosave.Id);
+  m_Autosave = {};
+}
 
 LoadedModule::~LoadedModule() {
   // The module object was made by the library's own code, so the library

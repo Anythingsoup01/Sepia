@@ -508,7 +508,7 @@ static QPDFObjectHandle MakeImage(QPDF &pdf, const std::string &file,
 }
 
 void AddImage(QPDF &pdf, uint32_t pageIndex, float x, float y,
-              const std::string &file) {
+              const std::string &file, float width) {
   std::vector<QPDFPageObjectHelper> pages =
       QPDFPageDocumentHelper(pdf).getAllPages();
   if (pageIndex >= pages.size())
@@ -521,7 +521,9 @@ void AddImage(QPDF &pdf, uint32_t pageIndex, float x, float y,
   double shownWidth = (g.Rotate % 180) ? g.Height() : g.Width();
   double shownHeight = (g.Rotate % 180) ? g.Width() : g.Height();
   double w = pixelsWide * 0.75, h = pixelsHigh * 0.75;
-  double fit = std::min({1.0, shownWidth * 0.5 / w, shownHeight * 0.5 / h});
+  double fit = width > 0.0f
+                   ? std::min({width / w, shownWidth / w, shownHeight / h})
+                   : std::min({1.0, shownWidth * 0.5 / w, shownHeight * 0.5 / h});
   w *= fit, h *= fit;
   double left = std::clamp(x - w / 2, 0.0, std::max(0.0, shownWidth - w));
   double top = std::clamp(y - h / 2, 0.0, std::max(0.0, shownHeight - h));

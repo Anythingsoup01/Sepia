@@ -173,6 +173,7 @@ static bool Read(QPDFObjectHandle dict, uint32_t page, const Geometry &g,
       {"/Underline", AnnotationType::Underline},
       {"/StrikeOut", AnnotationType::StrikeOut},
       {"/Squiggly", AnnotationType::Squiggly},
+      {"/Redact", AnnotationType::Redact},
   };
   for (auto [name, type] : marks)
     if (subtype == name) {
@@ -457,6 +458,36 @@ static void WriteMark(QPDF &pdf, QPDFObjectHandle dict, const Annotation &a,
                                         QPDFObjectHandle::newNull()));
 }
 
+// Marked for redaction, not yet applied: an outline round each area, with a
+// faint fill, as PDF software shows them.
+static void WriteRedact(QPDF &pdf, QPDFObjectHandle dict, const Annotation &a,
+                        const Geometry &g) {
+  dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Redact"));
+  QPDFObjectHandle::Rectangle rect;
+  dict.replaceKey("/QuadPoints", QuadPoints(a, g, rect));
+  dict.replaceKey("/Rect", QPDFObjectHandle::newArray(rect));
+  // What the area is filled with once applied: black.
+  dict.replaceKey("/IC", QPDFObjectHandle::parse("[0 0 0]"));
+  double c[3];
+  ColorComponents(a.Color, c);
+  const std::string color =
+      Number(c[0]) + " " + Number(c[1]) + " " + Number(c[2]);
+  std::string content = "/G0 gs " + color + " rg " + color + " RG 1 w\n";
+  for (const DocumentCore::Rect &r : a.Rects) {
+    auto [x0, y0] = ToPage(g, r.X0, r.Y0);
+    auto [x1, y1] = ToPage(g, r.X1, r.Y1);
+    const std::string box = Number(std::min(x0, x1)) + " " +
+                            Number(std::min(y0, y1)) + " " +
+                            Number(std::abs(x1 - x0)) + " " +
+                            Number(std::abs(y1 - y0)) + " re ";
+    content += box + "f\n" + "/G1 gs " + box + "S /G0 gs\n";
+  }
+  QPDFObjectHandle resources = QPDFObjectHandle::parse(
+      "<< /ExtGState << /G0 << /Type /ExtGState /ca 0.15 >> "
+      "/G1 << /Type /ExtGState /CA 1 >> >> >>");
+  dict.replaceKey("/AP", MakeAppearance(pdf, content, rect, resources));
+}
+
 // Rectangles, ellipses, lines and ink: outlines in their colour.
 static void WriteShape(QPDF &pdf, QPDFObjectHandle dict, const Annotation &a,
                        const Geometry &g) {
@@ -658,6 +689,8 @@ void Write(QPDF &pdf, const std::vector<Annotation> &annotations,
 
     if (a.Type == AnnotationType::Highlight)
       WriteHighlight(pdf, dict, a, g);
+    else if (a.Type == AnnotationType::Redact)
+      WriteRedact(pdf, dict, a, g);
     else if (a.Type == AnnotationType::Note)
       WriteNote(pdf, dict, a, g);
     else if (DocumentCore::IsTextMarkup(a.Type))

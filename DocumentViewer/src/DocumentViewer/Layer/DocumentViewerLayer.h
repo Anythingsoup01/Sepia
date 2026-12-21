@@ -2,6 +2,7 @@
 
 #include "DocumentViewer/Document/ModuleLoader.h"
 #include "DocumentViewer/Document/RecentDocuments.h"
+#include "DocumentViewer/Document/Recovery.h"
 #include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/View/CombineDialog.h"
 #include "DocumentViewer/View/DocumentView.h"
@@ -83,6 +84,10 @@ public:
   void RequestOpenDialog() { m_OpenDialogRequested = true; }
   bool HasDocument() const { return m_Document != nullptr; }
 
+  // Autosave: recovery copies of documents being edited, written as they
+  // change, for when the app ends without saving them.
+  bool &AutosaveEnabled() { return m_AutosaveOn; }
+
   DocumentViewer::DocumentView &GetView() { return *m_View; }
   bool &ShowPerformance() { return m_ShowPerformance; }
   const DocumentViewer::RecentDocuments &GetRecent() const { return m_Recent; }
@@ -159,9 +164,28 @@ private:
     bool Wrong = false; // A password was tried and didn't work
     bool Done = false;  // A document opened: close the prompt if it's up
     bool InPlace = false;
+    std::string RecoverId; // Recovering a copy, not opening Path
     char Buffer[256] = {};
   } m_PasswordPrompt;
   void DrawPasswordDialog();
+
+  // Autosave and recovery
+  bool m_AutosaveOn = true;
+  void Autosave(); // Each frame
+  void WriteRecovery(DocumentViewer::Document &document,
+                     DocumentViewer::DocumentView &view);
+  // Copies left by a run that ended without saving, offered at start.
+  struct Leftover {
+    DocumentViewer::Recovery::Entry Entry;
+    bool Chosen = true;
+  };
+  std::vector<Leftover> m_Leftovers;
+  bool m_RecoveryRequested = false;
+  bool m_ConfirmDiscard = false;
+  void DrawRecoveryDialog();
+  // Opens a copy for editing, as the document it was, with its changes.
+  void RecoverDocument(const DocumentViewer::Recovery::Entry &entry,
+                       const std::string &password);
 
   std::filesystem::path m_StartupPath;
   DocumentViewer::RecentDocuments m_Recent;

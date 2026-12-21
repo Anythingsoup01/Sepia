@@ -78,7 +78,15 @@ void DocumentViewerLayer::OnAttach() {
   m_View->SetTwoPages(settings.Get("two-pages", false));
   m_View->SetNight(settings.Get("night-colours", false));
   m_View->Section() = static_cast<DocumentViewer::ToolbarSection>(
-      std::clamp(settings.Get("toolbar-section", 0), 0, 3));
+      std::clamp(settings.Get("toolbar-section", 0), 0, 4));
+  m_View->SetSignatureFolder(settings.GetDirectory() / "signatures");
+  m_AutosaveOn = settings.Get("autosave", true);
+  // Copies left by a run that ended without saving: offered first.
+  DocumentViewer::Recovery::SetFolder(settings.GetDirectory() / "recovery");
+  for (DocumentViewer::Recovery::Entry &entry :
+       DocumentViewer::Recovery::FindLeftovers())
+    m_Leftovers.push_back({std::move(entry), true});
+  m_RecoveryRequested = !m_Leftovers.empty();
   m_Templates.GetPaper() = static_cast<DocumentViewer::Paper>(std::clamp(
       settings.Get("paper",
                    static_cast<int>(DocumentViewer::LocalePaper())),
@@ -102,6 +110,7 @@ void DocumentViewerLayer::OnDetach() {
   settings.Set("toolbar-section", static_cast<int>(m_View->Section()));
   settings.Set("paper", static_cast<int>(m_Templates.GetPaper()));
   settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
+  settings.Set("autosave", m_AutosaveOn);
   // Every tab, remembering where each was left; none renders again.
   m_Exiting = true;
   while (!m_Tabs.empty())
@@ -352,6 +361,10 @@ void DocumentViewerLayer::RequestOpen(const std::filesystem::path &path) {
 void DocumentViewerLayer::StashActive() {
   if (m_Active < 0)
     return;
+  // A tab put away doesn't change, so its changes are written now.
+  if (m_Document && m_AutosaveOn && m_Document->GetAutosave().Pending &&
+      m_View->IsModified())
+    WriteRecovery(*m_Document, *m_View);
   Tab &tab = m_Tabs[m_Active];
   m_View->Suspend();
   tab.View = std::move(m_View);
@@ -743,8 +756,20 @@ void DocumentViewerLayer::DrawPasswordDialog() {
   ImGui::EndPopup();
 
   // Opening may ask again, if it's wrong.
-  if (open)
+  if (open && !prompt.RecoverId.empty()) {
+    auto it = std::find_if(m_Leftovers.begin(), m_Leftovers.end(),
+                           [&](const Leftover &l) {
+                             return l.Entry.Id == prompt.RecoverId;
+                           });
+    if (it != m_Leftovers.end()) {
+      const DocumentViewer::Recovery::Entry entry = it->Entry;
+      RecoverDocument(entry, password);
+    }
+  } else if (open) {
     OpenDocument(prompt.Path, prompt.Mode, password, prompt.InPlace);
+  }
+  if (cancel)
+    prompt.RecoverId.clear();
   Forget(password);
 }
 
@@ -887,6 +912,7 @@ void DocumentViewerLayer::OnUIRender() {
   DrawUnsavedDialog();
   DrawSaveAsDialog();
   DrawPasswordDialog();
+  DrawRecoveryDialog();
 
   // Always fill Ferret's dockspace. OnUIRender runs inside its "MyDockSpace"
   // window, so this gives the same ID. Docking into a split dockspace puts
@@ -975,6 +1001,8 @@ void DocumentViewerLayer::OnUIRender() {
     m_StatusTime = 6.0f;
     m_LastError.clear();
   }
+
+  Autosave();
 
   if (m_ShowPerformance)
     DrawPerformance();
@@ -1094,7 +1122,8 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     return false;
   // While presenting, the presentation takes the keys (it ends with Esc);
   // while exporting, nothing may change the document.
-  if (m_View->IsPresenting() || m_View->IsExporting())
+  if (m_View->IsPresenting() || m_View->IsExporting() ||
+      m_View->IsRecognizing())
     return true;
 
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
@@ -1215,6 +1244,262 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     return true;
   default:
     return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Autosave and recovery
+
+// A copy is written once the document has been left alone this long, or
+// at least this often while it keeps changing.
+static constexpr double AutosaveIdle = 5.0;
+static constexpr double AutosaveEvery = 60.0;
+
+void DocumentViewerLayer::Autosave() {
+  if (!m_Document || !IsEditMode())
+    return;
+  DocumentViewer::Document::Autosave &state = m_Document->GetAutosave();
+  // Saved, or undone back to how it was: no copy needed.
+  if (!m_View->IsModified()) {
+    if (!state.Id.empty() || state.Pending)
+      m_Document->ForgetRecovery();
+    return;
+  }
+  const double now = ImGui::GetTime();
+  const uint64_t version = m_View->GetChangeVersion();
+  if (version != state.SeenVersion) {
+    if (!state.Pending)
+      state.PendingSince = now;
+    state.SeenVersion = version;
+    state.ChangedAt = now;
+    state.Pending = true;
+  }
+  if (!m_AutosaveOn || !state.Pending)
+    return;
+  if (now - state.ChangedAt >= AutosaveIdle ||
+      now - state.PendingSince >= AutosaveEvery)
+    WriteRecovery(*m_Document, *m_View);
+}
+
+void DocumentViewerLayer::WriteRecovery(DocumentViewer::Document &document,
+                                        DocumentViewer::DocumentView &view) {
+  DocumentViewer::Document::Autosave &state = document.GetAutosave();
+  if (state.Id.empty())
+    state.Id = DocumentViewer::Recovery::NewId();
+  // Not tried again until it changes again, if it fails.
+  state.Pending = false;
+  state.WrittenVersion = view.GetChangeVersion();
+  std::string error;
+  const auto start = std::chrono::steady_clock::now();
+  const bool ok = DocumentViewer::Recovery::Write(
+      state.Id, document.GetPath(), document.GetName(), document.GetExtension(),
+      [&](const std::filesystem::path &path, std::string &writeError) {
+        return view.WriteRecovery(path, writeError);
+      },
+      error);
+  if (!ok) {
+    m_LastError = "Couldn't autosave " + document.GetName() + ": " + error;
+    FE_CLI_ERROR("{}", m_LastError);
+    return;
+  }
+  FE_CLI_TRACE("Autosaved {} in {:.1f} ms", document.GetName(),
+               std::chrono::duration<float, std::milli>(
+                   std::chrono::steady_clock::now() - start)
+                   .count());
+}
+
+void DocumentViewerLayer::RecoverDocument(
+    const DocumentViewer::Recovery::Entry &entry, const std::string &password) {
+  const std::string name =
+      !entry.Original.empty() ? entry.Original.filename().string()
+      : !entry.Name.empty()   ? entry.Name
+                              : std::string("a document");
+  DocumentViewer::OpenDocumentResult result =
+      m_Loader.Open(entry.File, DocumentViewer::OpenMode::Edit, password);
+  if (!result.Doc && result.NeedsPassword) {
+    m_PasswordPrompt.Requested = true;
+    m_PasswordPrompt.Path = entry.Original.empty() ? std::filesystem::path(name)
+                                                   : entry.Original;
+    m_PasswordPrompt.Mode = DocumentViewer::OpenMode::Edit;
+    m_PasswordPrompt.Wrong = !password.empty();
+    m_PasswordPrompt.InPlace = false;
+    m_PasswordPrompt.RecoverId = entry.Id;
+    return;
+  }
+  m_PasswordPrompt.RecoverId.clear();
+  if (!result.Doc) {
+    m_LastError = "Couldn't recover " + name + ": " + result.Error;
+    FE_CLI_ERROR("{}", m_LastError);
+    return;
+  }
+
+  // In a tab of its own, as the document it was.
+  auto view = std::make_unique<DocumentViewer::DocumentView>();
+  view->CopyPreferences(*m_View);
+  view->SetZoom(m_View->GetZoom());
+  StashActive();
+  m_Tabs.push_back(Tab{m_NextTabId++, nullptr, nullptr, {}});
+  m_Active = static_cast<int>(m_Tabs.size()) - 1;
+  m_View = std::move(view);
+  m_SelectTab = true;
+
+  m_LastError.clear();
+  m_Document = std::move(result.Doc);
+  m_Document->SetPath(entry.Original);
+  if (entry.Original.empty())
+    m_Document->SetUntitledName(entry.Name.empty() ? "Recovered" : entry.Name);
+  m_Document->SetExtension(entry.Extension);
+  m_Password = password;
+  m_PasswordPrompt.Done = true;
+  m_View->SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
+                      ThumbnailBudgetBytes);
+  // Unsaved until saved, though it was just opened.
+  m_View->MarkRecovered();
+  const bool untitled = entry.Original.empty();
+  m_View->SetEditAvailable(untitled || m_Loader.CanEdit(entry.Original));
+  m_View->SetViewAvailable(!untitled);
+  UpdateDocumentInfo();
+  m_Templates.Close();
+  // The copy is this document's own now, written again (as this run's)
+  // straight away; until then it's still there to recover.
+  DocumentViewer::Document::Autosave &state = m_Document->GetAutosave();
+  state.Id = entry.Id;
+  state.SeenVersion = m_View->GetChangeVersion();
+  state.Pending = true;
+  state.ChangedAt = state.PendingSince = ImGui::GetTime() - AutosaveIdle;
+  std::erase_if(m_Leftovers,
+                [&](const Leftover &l) { return l.Entry.Id == entry.Id; });
+  m_Status = "Recovered " + name + ": save it to keep the changes";
+  m_StatusTime = 8.0f;
+  FE_CLI_INFO("Recovered {}", name);
+}
+
+// When a copy was written: the time today, else the date too.
+static std::string DescribeTime(int64_t time) {
+  const std::time_t then = static_cast<std::time_t>(time);
+  const std::time_t now = std::time(nullptr);
+  std::tm a{}, b{};
+  localtime_r(&then, &a);
+  localtime_r(&now, &b);
+  char text[64];
+  if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday)
+    std::strftime(text, sizeof(text), "Today %H:%M", &a);
+  else
+    std::strftime(text, sizeof(text), "%d %b %Y %H:%M", &a);
+  return text;
+}
+
+void DocumentViewerLayer::DrawRecoveryDialog() {
+  static const char *popup = "Recover Documents";
+  if (std::exchange(m_RecoveryRequested, false) && !m_Leftovers.empty())
+    ImGui::OpenPopup(popup);
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal(popup, nullptr,
+                              ImGuiWindowFlags_AlwaysAutoResize |
+                                  ImGuiWindowFlags_NoSavedSettings))
+    return;
+  const float font = ImGui::GetFontSize();
+  ImGui::PushTextWrapPos(font * 30.0f);
+  ImGui::TextUnformatted(
+      m_Leftovers.size() == 1
+          ? "The app closed without saving the changes to this document. "
+            "Recover it to carry on where you left off."
+          : "The app closed without saving the changes to these documents. "
+            "Recover them to carry on where you left off.");
+  ImGui::PopTextWrapPos();
+  ImGui::Spacing();
+
+  size_t chosen = 0;
+  if (ImGui::BeginTable("##leftovers", 3,
+                        ImGuiTableFlags_BordersInnerH |
+                            ImGuiTableFlags_SizingFixedFit,
+                        ImVec2(font * 30.0f, 0.0f))) {
+    ImGui::TableSetupColumn("##choose");
+    ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("##time");
+    for (size_t i = 0; i < m_Leftovers.size(); ++i) {
+      Leftover &l = m_Leftovers[i];
+      ImGui::PushID(static_cast<int>(i));
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      ImGui::Checkbox("##chosen", &l.Chosen);
+      ImGui::TableNextColumn();
+      const std::string name = !l.Entry.Original.empty()
+                                   ? l.Entry.Original.filename().string()
+                               : !l.Entry.Name.empty() ? l.Entry.Name
+                                                       : std::string("Untitled");
+      ImGui::TextUnformatted(name.c_str());
+      if (l.Entry.Original.empty())
+        ImGui::TextDisabled("Never saved");
+      else
+        ImGui::TextDisabled("%s", l.Entry.Original.parent_path().string().c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextDisabled("%s", DescribeTime(l.Entry.Time).c_str());
+      ImGui::PopID();
+      chosen += l.Chosen;
+    }
+    ImGui::EndTable();
+  }
+  ImGui::Spacing();
+
+  const float button = font * 6.5f;
+  const ImGuiStyle &style = ImGui::GetStyle();
+  ImGui::BeginDisabled(chosen == 0);
+  if (ImGui::Button("Discard...", ImVec2(button, 0.0f)))
+    m_ConfirmDiscard = true;
+  ImGui::EndDisabled();
+  ImGui::SetItemTooltip("Delete the chosen copies, losing their changes");
+  ImGui::SameLine();
+  ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - button * 2.0f -
+                       style.ItemSpacing.x);
+  bool recover = false;
+  ImGui::BeginDisabled(chosen == 0);
+  if (ImGui::Button("Recover", ImVec2(button, 0.0f)))
+    recover = true;
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Not Now", ImVec2(button, 0.0f)) ||
+      ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    ImGui::CloseCurrentPopup();
+  ImGui::SetItemTooltip("Keep them, and ask again next time");
+
+  // Discarding asks first: what's lost can't come back.
+  if (std::exchange(m_ConfirmDiscard, false))
+    ImGui::OpenPopup("##confirm-discard");
+  if (ImGui::BeginPopup("##confirm-discard")) {
+    ImGui::Text("Delete %zu %s? Their unsaved changes are lost.", chosen,
+                chosen == 1 ? "copy" : "copies");
+    if (ImGui::Button("Delete")) {
+      for (const Leftover &l : m_Leftovers)
+        if (l.Chosen)
+          DocumentViewer::Recovery::Remove(l.Entry.Id);
+      std::erase_if(m_Leftovers, [](const Leftover &l) { return l.Chosen; });
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Keep"))
+      ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+  if (m_Leftovers.empty())
+    ImGui::CloseCurrentPopup();
+
+  std::vector<DocumentViewer::Recovery::Entry> toRecover;
+  if (recover) {
+    for (const Leftover &l : m_Leftovers)
+      if (l.Chosen)
+        toRecover.push_back(l.Entry);
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+
+  // After the popup: each opens in its tab. One needing a password asks
+  // for it; the rest wait until next time.
+  for (const DocumentViewer::Recovery::Entry &entry : toRecover) {
+    RecoverDocument(entry, {});
+    if (!m_PasswordPrompt.RecoverId.empty())
+      break;
   }
 }
 

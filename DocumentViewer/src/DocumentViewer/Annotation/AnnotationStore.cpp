@@ -44,6 +44,16 @@ uint64_t AnnotationStore::Add(Annotation annotation) {
   return m_Items.back().Id;
 }
 
+void AnnotationStore::AddAll(std::vector<Annotation> annotations) {
+  if (!m_Editable || annotations.empty())
+    return;
+  BeginChange(StepKind::Annotations);
+  for (Annotation &annotation : annotations) {
+    annotation.Id = m_NextId++;
+    m_Items.push_back(std::move(annotation));
+  }
+}
+
 void AnnotationStore::Update(const Annotation &annotation) {
   if (!m_Editable)
     return;
@@ -150,6 +160,13 @@ void AnnotationStore::Redo() {
 void AnnotationStore::ClearHistory() {
   m_Undo.clear();
   m_Redo.clear();
+}
+
+void AnnotationStore::ContentEdited(const std::vector<uint64_t> &removed) {
+  BeginChange(StepKind::Content);
+  std::erase_if(m_Items, [&](const Annotation &a) {
+    return std::find(removed.begin(), removed.end(), a.Id) != removed.end();
+  });
 }
 
 void AnnotationStore::BeginChange(StepKind kind) {

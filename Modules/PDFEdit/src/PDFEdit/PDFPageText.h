@@ -1,9 +1,11 @@
 #pragma once
 
 #include "DocumentCore/Geometry.h"
+#include "PDF/PDFGeometry.h"
 
 #include <qpdf/QPDFObjectHandle.hh>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -29,6 +31,16 @@ struct Removed {
 // Text inside form XObjects is left alone.
 Removed Remove(QPDF &pdf, uint32_t page,
                const std::vector<DocumentCore::Rect> &boxes);
+
+// The same for any content (a page's, or a form XObject's), drawn with
+// the fonts given, starting from the matrix ctm (to page space) in a page
+// of the given geometry. Returns the new content; removed is set to how
+// many glyphs went.
+std::string RemoveGlyphs(QPDF &pdf, const std::string &content,
+                         QPDFObjectHandle fonts, const PDF::Geometry &geometry,
+                         const std::array<double, 6> &ctm,
+                         const std::vector<DocumentCore::Rect> &boxes,
+                         int &removed);
 
 // The family, bold and italic a PDF font dictionary is closest to, from its
 // name and descriptor, as fontconfig can look up.

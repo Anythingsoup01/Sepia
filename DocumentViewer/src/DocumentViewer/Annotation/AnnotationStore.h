@@ -41,6 +41,7 @@ public:
 
   // Each of these is one undo step. They do nothing unless CanEdit.
   uint64_t Add(Annotation annotation); // Returns the new id, or 0
+  void AddAll(std::vector<Annotation> annotations); // One step for them all
   void Update(const Annotation &annotation); // Matched by Id
   void Remove(uint64_t id);
 
@@ -60,6 +61,12 @@ public:
   // A change to what's drawn on pages (a form field's value), which leaves
   // annotations alone but is a step in the same history.
   void ContentEdited() { BeginChange(StepKind::Content); }
+  // The same, taking annotations away in that step (the ones a redaction
+  // removed from the pages with what was under them).
+  void ContentEdited(const std::vector<uint64_t> &removed);
+
+  // Goes up with every change, undo or redo.
+  uint64_t GetRevision() const { return m_Revision; }
 
   bool CanUndo() const { return !m_Undo.empty(); }
   bool CanRedo() const { return !m_Redo.empty(); }

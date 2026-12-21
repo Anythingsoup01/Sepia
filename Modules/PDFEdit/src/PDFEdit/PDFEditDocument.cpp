@@ -3,6 +3,8 @@
 #include "PDFEdit/PDFForms.h"
 #include "PDFEdit/PDFPageItems.h"
 #include "PDFEdit/PDFPageText.h"
+#include "PDFEdit/PDFRedact.h"
+#include "PDFEdit/PDFTextLayer.h"
 #include "PDFEdit/PDFTemplates.h"
 #include "PDFEdit/PDFText.h"
 
@@ -414,7 +416,8 @@ uint32_t PDFEditDocument::GetEditFeatures() const {
          DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages |
          DocumentCore::EditFeature_Forms | DocumentCore::EditFeature_PageItems |
          DocumentCore::EditFeature_PageText | DocumentCore::EditFeature_Markup |
-         DocumentCore::EditFeature_Shapes;
+         DocumentCore::EditFeature_Shapes | DocumentCore::EditFeature_Redaction |
+         DocumentCore::EditFeature_TextLayer;
 }
 
 // ---------------------------------------------------------------------------
@@ -609,7 +612,7 @@ bool PDFEditDocument::AddText(const DocumentCore::PageItem &item,
 }
 
 bool PDFEditDocument::AddImage(uint32_t page, float x, float y,
-                               const std::filesystem::path &file,
+                               const std::filesystem::path &file, float width,
                                std::string &error) {
   // Read before the edit, so a missing file is a plain error.
   std::ifstream in(file, std::ios::binary);
@@ -619,8 +622,21 @@ bool PDFEditDocument::AddImage(uint32_t page, float x, float y,
   }
   std::string bytes((std::istreambuf_iterator<char>(in)),
                     std::istreambuf_iterator<char>());
-  return Edit([&](QPDF &pdf) { PageItems::AddImage(pdf, page, x, y, bytes); },
+  return Edit(
+      [&](QPDF &pdf) { PageItems::AddImage(pdf, page, x, y, bytes, width); },
+      nullptr, error);
+}
+
+bool PDFEditDocument::ApplyRedactions(
+    const std::vector<DocumentCore::Redaction> &redactions, uint32_t color,
+    std::string &error) {
+  return Edit([&](QPDF &pdf) { Redact::Apply(pdf, redactions, color); },
               nullptr, error);
+}
+
+bool PDFEditDocument::AddTextLayers(
+    const std::vector<DocumentCore::PageWords> &pages, std::string &error) {
+  return Edit([&](QPDF &pdf) { TextLayer::Add(pdf, pages); }, nullptr, error);
 }
 
 bool PDFEditDocument::UpdatePageItem(uint32_t index,
@@ -790,6 +806,20 @@ bool PDFEditDocument::ExtractPages(
     return false;
   }
   return true;
+}
+
+bool PDFEditDocument::SaveCopy(
+    const std::filesystem::path &path,
+    const std::vector<DocumentCore::Annotation> &annotations,
+    std::string &error) {
+  Bytes bytes;
+  try {
+    bytes = WithAnnotations(annotations);
+  } catch (const std::exception &e) {
+    error = std::string("Couldn't write the annotations: ") + e.what();
+    return false;
+  }
+  return WriteFile(path, *bytes, error);
 }
 
 bool PDFEditDocument::Save(

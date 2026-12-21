@@ -87,6 +87,8 @@ static const char *TypeName(const Annotation &a) {
     return a.Arrow ? "Arrow" : "Line";
   case AnnotationType::Ink:
     return "Drawing";
+  case AnnotationType::Redact:
+    return "Marked for redaction";
   }
   return "Comment";
 }
@@ -111,6 +113,8 @@ static const char *TypeIcon(const Annotation &a) {
     return a.Arrow ? Icons::MoveUpRight : Icons::Slash;
   case AnnotationType::Ink:
     return Icons::Pencil;
+  case AnnotationType::Redact:
+    return Icons::Eraser;
   }
   return Icons::StickyNote;
 }
@@ -126,6 +130,8 @@ static std::optional<AnnotationType> MarkType(EditTool tool) {
     return AnnotationType::StrikeOut;
   case EditTool::Squiggly:
     return AnnotationType::Squiggly;
+  case EditTool::RedactText:
+    return AnnotationType::Redact;
   default:
     return std::nullopt;
   }
@@ -133,7 +139,8 @@ static std::optional<AnnotationType> MarkType(EditTool tool) {
 
 static bool IsShapeTool(EditTool tool) {
   return tool == EditTool::Rectangle || tool == EditTool::Ellipse ||
-         tool == EditTool::Line || tool == EditTool::Arrow;
+         tool == EditTool::Line || tool == EditTool::Arrow ||
+         tool == EditTool::RedactArea;
 }
 
 // Notes and shapes can be picked up and moved; text marks stay on their words.
@@ -446,7 +453,9 @@ DocumentView::DraggedAnnotation(const Drag &drag, float scale) const {
     if (shape.Rects.empty())
       return std::nullopt;
     a.Type = *type;
-    a.Color = *type == AnnotationType::Highlight ? m_Color : m_InkColor;
+    a.Color = *type == AnnotationType::Highlight ? m_Color
+              : *type == AnnotationType::Redact  ? RedactColor
+                                                 : m_InkColor;
     a.Rects = std::move(shape.Rects);
     a.Quote = std::move(shape.Quote);
     return a;
@@ -480,6 +489,14 @@ DocumentView::DraggedAnnotation(const Drag &drag, float scale) const {
     a.Type = AnnotationType::Line;
     a.Arrow = m_Tool == EditTool::Arrow;
     a.Strokes.push_back({{start.x, start.y}, {end.x, end.y}});
+    return a;
+  }
+  if (m_Tool == EditTool::RedactArea) {
+    a.Type = AnnotationType::Redact;
+    a.Color = RedactColor;
+    a.Width = 0.0f;
+    a.Rects.push_back({std::min(start.x, end.x), std::min(start.y, end.y),
+                       std::max(start.x, end.x), std::max(start.y, end.y)});
     return a;
   }
   if (drag.Constrain) {
@@ -578,6 +595,16 @@ void DocumentView::DrawAnnotation(ImDrawList *drawList, const Annotation &a,
         drawList->AddLine(toScreen(r.X0, line.Y), toScreen(r.X1, line.Y), ink,
                           thickness);
       }
+    }
+    break;
+  case AnnotationType::Redact:
+    // A faint fill with a firm outline: what will go, but still readable,
+    // so it can be checked before applying.
+    for (const Rect &r : a.Rects) {
+      drawList->AddRectFilled(toScreen(r.X0, r.Y0), toScreen(r.X1, r.Y1),
+                              ToImColor(a.Color, 46));
+      drawList->AddRect(toScreen(r.X0, r.Y0), toScreen(r.X1, r.Y1),
+                        ToImColor(a.Color), 0.0f, 0, 1.5f);
     }
     break;
   case AnnotationType::Note:
