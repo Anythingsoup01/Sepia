@@ -45,6 +45,8 @@ void TemplateGallery::Open(ModuleLoader &loader) {
     Format format;
     format.Index = i;
     format.Name = modules[i].Name;
+    if (!loader.CanCreate(i))
+      continue;
     ModuleLoader::TemplateList list = loader.GetTemplates(i);
     format.Module = list.Module;
     format.Error = list.Error;
@@ -131,7 +133,11 @@ TemplateGallery::Action TemplateGallery::Draw(ModuleLoader &loader) {
   ImGui::TextUnformatted("New document");
   ImGui::PopFont();
   const char *papers[] = {"Letter (8.5 x 11 in)", "A4 (210 x 297 mm)"};
-  const float paperWidth = font * 11.0f;
+  // Wide enough for the longest name, with its arrow.
+  float paperWidth = 0.0f;
+  for (const char *name : papers)
+    paperWidth = std::max(paperWidth, ImGui::CalcTextSize(name).x);
+  paperWidth += ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
   ImGui::SameLine();
   ImGui::SetCursorPosX(left + std::max(0.0f, gridWidth - paperWidth -
                                                  ImGui::CalcTextSize("Paper").x -

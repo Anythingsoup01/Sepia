@@ -1169,18 +1169,33 @@ void DocumentView::DrawEditor() {
   // here, in the document window, rather than in the pages' child window.
   if (m_EditorRequested) {
     ImGui::OpenPopup(EditorPopup);
-    ImGui::SetNextWindowPos(m_EditorPos);
     m_EditorRequested = false;
     m_EditorOpen = true;
+    // Until it's been drawn once, about its size.
+    m_EditorSize = ImVec2(ImGui::GetFontSize() * 23.0f, ImGui::GetFontSize() * 13.0f);
   }
   if (!m_EditorOpen)
     return;
+  // Where it was opened, but never past the window's edges.
+  {
+    const ImGuiViewport *viewport = ImGui::GetMainViewport();
+    const float margin = ImGui::GetFontSize() * 0.5f;
+    ImVec2 pos = m_EditorPos;
+    pos.x = std::max(viewport->WorkPos.x + margin,
+                     std::min(pos.x, viewport->WorkPos.x + viewport->WorkSize.x -
+                                         m_EditorSize.x - margin));
+    pos.y = std::max(viewport->WorkPos.y + margin,
+                     std::min(pos.y, viewport->WorkPos.y + viewport->WorkSize.y -
+                                         m_EditorSize.y - margin));
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
+  }
 
   const Annotation *target =
       m_EditorId ? m_Annotations.Find(m_EditorId)
                  : (m_PendingNote ? &*m_PendingNote : nullptr);
 
   if (target && ImGui::BeginPopup(EditorPopup)) {
+    m_EditorSize = ImGui::GetWindowSize();
     if (target->Type == AnnotationType::Note)
       ImGui::TextUnformatted("Note");
     else
@@ -1212,7 +1227,8 @@ void DocumentView::DrawEditor() {
       ImGui::SetKeyboardFocusHere();
     ImGui::InputTextMultiline("##text", m_EditorBuffer, sizeof(m_EditorBuffer),
                               ImVec2(ImGui::GetFontSize() * 22.0f,
-                                     ImGui::GetTextLineHeight() * 6.0f));
+                                     ImGui::GetTextLineHeight() * 6.0f),
+                              ImGuiInputTextFlags_WordWrap);
 
     bool done = ImGui::Button("Done");
     ImGui::SetItemTooltip("Ctrl+Enter");
@@ -1341,7 +1357,17 @@ void DocumentView::DrawMarkBar() {
     m_TextSelection.reset();
     return;
   }
-  ImGui::SetNextWindowPos(m_MarkBarPos, ImGuiCond_Always);
+  // Beside the selection, but never past the window's edges.
+  const ImGuiViewport *viewport = ImGui::GetMainViewport();
+  const float margin = ImGui::GetFontSize() * 0.5f;
+  ImVec2 pos = m_MarkBarPos;
+  pos.x = std::max(viewport->WorkPos.x + margin,
+                   std::min(pos.x, viewport->WorkPos.x + viewport->WorkSize.x -
+                                       m_MarkBarSize.x - margin));
+  pos.y = std::max(viewport->WorkPos.y + margin,
+                   std::min(pos.y, viewport->WorkPos.y + viewport->WorkSize.y -
+                                       m_MarkBarSize.y - margin));
+  ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
   const ImGuiWindowFlags flags =
@@ -1349,6 +1375,7 @@ void DocumentView::DrawMarkBar() {
       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##mark-bar", nullptr, flags)) {
+    m_MarkBarSize = ImGui::GetWindowSize();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
     uint32_t color = m_Color;
     if (Swatches("##highlight", AnnotationColors, m_Color, color)) {

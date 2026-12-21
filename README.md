@@ -1,68 +1,122 @@
-# Ferret App Template
+# DocumentViewer
 
-Using [Ferret](https://github.com/Anythingsoup01/Ferret), my application framework, I have built a basic application template.
+**A fast PDF editor and e-book reader for Linux.** Change the text already on a PDF's pages, fill in and sign forms, redact, mark up and comment. It also reads EPUB e-books, which you can annotate as you read and fix when they're badly made, and opens pictures. It's free and open source.
 
-## Getting started
+![The start page, with recent PDFs and e-books](docs/screenshots/start-page.png)
 
-First install the packages listed in [Ferret's README](https://github.com/Anythingsoup01/Ferret#1-install-the-packages). Linux only.
+## What it does
 
-DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them), nlohmann-json (to save annotations), GTK 3 (for the file dialogs), fontconfig and HarfBuzz (to find system fonts, lay out text in them and embed them), libtiff, libwebp, libheif and librsvg (to show pictures), and libxml2 and Pango (to lay out e-books):
+### Edit PDFs
 
-Ubuntu 24.04 or newer, Debian 13 or newer:
-```
-sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev libtiff-dev libwebp-dev libheif-dev librsvg2-dev libxml2-dev libpango1.0-dev
-```
+![Changing a flyer's title, right on the page](docs/screenshots/pdf-editing.png)
 
-Fedora:
-```
-sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-devel harfbuzz-devel libtiff-devel libwebp-devel libheif-devel librsvg2-devel libxml2-devel pango-devel
-```
+- **Change the text that's already there.** Click a line on the page and retype it. Its font, size and colour are matched as closely as your installed fonts allow.
+- **Add text boxes and pictures** with any font on your system. Bold, italic, underline, colours and alignment work as they do in a word processor.
+- **Mark up and comment.** Highlight, underline, strike out, sticky notes, shapes and freehand ink. All comments are in one list in the sidebar.
+- **Forms and signatures.** Fill in PDF forms, and sign with a drawn, typed or picture signature.
+- **Redact** text and parts of pictures. They're removed from the file for good, not just covered up.
+- **Text recognition (OCR)** makes scanned pages searchable and copyable, using Tesseract.
+- **Pages.** Rotate, delete, reorder, combine documents, split, and extract pages. Export pages as PNG, JPEG or plain text.
+- **New documents.** Start from blank or from a template: resume, letter, flyer, invoice, meeting notes, certificate.
+- **Autosave.** Your changes are kept as you work, and can be recovered if the app closes unexpectedly.
+- Open password-protected PDFs, and print.
 
-Arch:
-```
-sudo pacman -S --needed poppler qpdf nlohmann-json gtk3 fontconfig harfbuzz libtiff libwebp libheif librsvg libxml2 pango
-```
+![Starting a new document from a template](docs/screenshots/templates.png)
 
-### 1. Clone
+### Read and annotate e-books
 
-```
-git clone --recursive https://github.com/Anythingsoup01/DocumentViewer MyApp
-cd MyApp
-```
+![Two pages of an illustrated e-book, with a sentence being highlighted](docs/screenshots/ebook-reading.png)
 
-If you cloned without `--recursive`, run `git submodule update --init --recursive`.
+- EPUB books are laid out by DocumentViewer's own engine: styled text, pictures, drop caps, links and the table of contents.
+- **Highlight, underline and add notes while you read**, without leaving reading mode. Select text and a small bar appears. Notes are kept by the app, so the book file isn't changed.
+- Notes appear beside the page, and every note in a book is in the Comments list.
 
-### 2. Name your app
+![A highlighted line with its note beside the page](docs/screenshots/ebook-notes.png)
 
-```
-./new-app.sh MyApp
-```
+### Fix badly made e-books
 
-This renames the folders, files, classes and build targets. You only run it once.
+![Editing an e-book, with the Clean Up menu open](docs/screenshots/ebook-editing.png)
 
-### 3. Build and run
+- **Edit the text on the page:** type, set paragraph styles (headings, body text), bold and italic, alignment, and add new chapters.
+- **Clean Up** fixes a whole book at once. It can join lines broken mid-sentence (common in scanned or converted books), drop the book's own fonts for your reader's, and rebuild the table of contents from the headings.
+- **Book Details** edits the title, author and language.
 
-```
-cmake -B build
-cmake --build build -j
-./build/DocumentViewer/DocumentViewer
-```
+### Pleasant to read with
 
-This makes a Debug build. For a Release build, use `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
+![Night mode and two pages side by side](docs/screenshots/night-mode.png)
 
-## Installing
+- Tabs, with one window for all your documents. Opening a file from the file manager adds a tab.
+- Find, copy text, and follow links and the table of contents.
+- Night mode, two pages side by side, fit page or fit width, full screen (F11) and presenting (F5).
+- Pictures open too: PNG, JPEG, GIF, BMP, TGA, TIFF, WebP, HEIC/HEIF, AVIF and SVG.
+- **Light on your computer.** It only draws when something changes, so an open document uses no processor time while you read. E-books are read from the file as needed rather than all kept in memory.
 
-To put it in the applications menu and open PDFs from the file manager:
+## Install
+
+DocumentViewer runs on Linux. On Windows it runs inside WSL2: see [Running on Windows](#running-on-windows-wsl2).
+
+### Arch Linux
+
+`packaging/arch/PKGBUILD` builds a package. Copy it to an empty folder and run `makepkg -si` there.
+
+### Other distributions
+
+Build it from source (below), then run:
 
 ```
 scripts/install.sh
 ```
 
-It builds a release copy and installs it in `~/.local`, with its icon and desktop entry. Add `--default-pdf` to make it the app PDFs open with, `--prefix /usr/local` to install for everyone (with `sudo`), or `--uninstall` to remove it. Tesseract is needed only to recognize text in scanned pages (`sudo pacman -S tesseract tesseract-data-eng`).
+It builds a release copy and installs it in `~/.local`, with its icon and desktop entry, so it appears in your applications menu and opens files from the file manager.
 
-On Arch, `packaging/arch/PKGBUILD` builds a package instead: copy it to an empty folder and run `makepkg -si` there.
+- `--default-pdf` makes it the app PDFs open with.
+- `--prefix /usr/local` installs it for everyone (run it with `sudo`).
+- `--uninstall` removes it.
 
-Opening a file while the app is running opens it in a new tab of the window already open. `DocumentViewer --new-window` starts a separate copy, and `--new` starts a new document from a template.
+Text recognition needs Tesseract and its English data, for example `sudo pacman -S tesseract tesseract-data-eng` or `sudo apt install tesseract-ocr`. Everything else works without it.
+
+### Using it
+
+Opening a file while the app is running adds it as a tab in the window that's already open. `DocumentViewer --new-window` starts a separate copy, and `DocumentViewer --new` starts a new document from a template.
+
+Press **Ctrl+E**, or the **Edit** button at the top right, to switch a document between reading and editing.
+
+## Build from source
+
+You need a C++20 compiler, CMake, Vulkan, and these libraries.
+
+**Ubuntu 24.04+ / Debian 13+**
+
+```
+sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-bin libxkbcommon-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libvulkan-dev mesa-vulkan-drivers
+sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev libtiff-dev libwebp-dev libheif-dev librsvg2-dev libxml2-dev libpango1.0-dev
+```
+
+**Fedora**
+
+```
+sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-devel harfbuzz-devel libtiff-devel libwebp-devel libheif-devel librsvg2-devel libxml2-devel pango-devel
+```
+
+**Arch**
+
+```
+sudo pacman -S poppler qpdf nlohmann-json gtk3 fontconfig harfbuzz libtiff libwebp libheif librsvg libxml2 pango
+```
+
+The packages for Fedora and Arch are DocumentViewer's own. [Ferret](https://github.com/Anythingsoup01/Ferret), the framework it's built on, lists the windowing and Vulkan packages it needs in its README.
+
+Then:
+
+```
+git clone --recursive https://github.com/Anythingsoup01/DocumentViewer
+cd DocumentViewer
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/DocumentViewer/DocumentViewer
+```
+
+If you cloned without `--recursive`, run `git submodule update --init --recursive` first. Leave out `-DCMAKE_BUILD_TYPE=Release` for a debug build.
 
 ## Running on Windows (WSL2)
 
@@ -149,13 +203,12 @@ Then run `fc-cache -f` and start DocumentViewer again.
 - **It runs slowly, or fails to start with a Vulkan error.** Run `sudo apt install vulkan-tools`, then `vulkaninfo --summary`, to see which devices Vulkan found. If it only lists `llvmpipe`, drawing happens on the processor instead of the graphics card. That still works, but more slowly. Updating your Windows graphics driver usually fixes it.
 - **The build fails on a missing package.** Check that Ubuntu is 24.04 or newer with `lsb_release -a`.
 
-## Where things are
+## For developers
 
-- `DocumentViewer/src/DocumentViewer/Core/Entrypoint.cpp` sets the window options and the menu bar, and adds your layers.
-- `DocumentViewer/src/DocumentViewer/Layer/DocumentViewerLayer.cpp` is your first layer. Draw your UI in `OnUIRender`.
-- Use `Application::Get().GetSettings()` to remember values between runs. They are saved in `~/.config/DocumentViewer/settings.yaml`.
-
-## Adding files
+- `DocumentViewer/` is the app: the window, tabs, toolbars and views.
+- `DocumentCore/` is the interface the file formats implement.
+- `Modules/` holds one library per format, each loaded only when needed: `PDF` and `Image` for reading, `EPUB` for e-books, and `PDFEdit` and `EPUBEdit` for editing.
+- `Ferret/` is the framework (Vulkan, Dear ImGui, GLFW), as a submodule.
 
 The `CMakeLists.txt` files are generated by [Prebuild](https://github.com/Anythingsoup01/Prebuild). After adding or removing source files, or changing a `prebuild.lua`, run:
 
@@ -163,10 +216,14 @@ The `CMakeLists.txt` files are generated by [Prebuild](https://github.com/Anythi
 prebuild cmake
 ```
 
-This also rewrites `CMakeLists.txt` files inside the `Ferret` submodule. Your app builds either way, but don't commit those changes to Ferret.
+This also rewrites the `CMakeLists.txt` files inside the `Ferret` submodule. The app builds either way, but don't commit those changes to Ferret.
+
+Bug reports and ideas are welcome in the [issue tracker](https://github.com/Anythingsoup01/DocumentViewer/issues).
 
 ## License
 
-Anyone is free to use this software however they choose, just so long as this file & the license is located __with__ the framework.
+DocumentViewer's own code is under the Apache License 2.0: see [LICENSE.TXT](LICENSE.TXT).
 
-Thank you for your support.
+It uses other open source libraries, which keep their own licenses. Among them are Poppler (GPL), qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW. Check their terms if you distribute builds of DocumentViewer.
+
+The books in the screenshots are public-domain Project Gutenberg editions.

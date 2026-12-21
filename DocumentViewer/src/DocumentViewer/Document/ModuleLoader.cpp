@@ -207,6 +207,24 @@ int ModuleLoader::FormatOfExtension(const std::string &extension) const {
   return -1;
 }
 
+bool ModuleLoader::CanCreate(size_t format) {
+  if (format >= m_Modules.size() || m_Modules[format].Edit.Name.empty())
+    return false;
+  int &creates = m_Modules[format].Creates;
+  if (creates < 0) {
+    // Asked for a blank one: a module that can't make documents says so
+    // straight away, and one that can makes a page of nothing.
+    std::string error;
+    std::shared_ptr<LoadedModule> module = Load(m_Modules[format].Edit, error);
+    DocumentCore::NewDocument spec;
+    creates = module && module->Get().Create(spec).Error !=
+                            DocumentCore::OpenError::Unsupported
+                  ? 1
+                  : 0;
+  }
+  return creates == 1;
+}
+
 ModuleLoader::TemplateList ModuleLoader::GetTemplates(size_t format) {
   TemplateList list;
   if (format >= m_Modules.size() || m_Modules[format].Edit.Name.empty()) {

@@ -546,6 +546,9 @@ void DocumentView::DrawFlowToolbar() {
   if (Widgets::IconLabelButton(Icons::Eraser, "Clean Up",
                                "Fix a badly made book all at once"))
     ImGui::OpenPopup(CleanupMenu);
+  // Dropping down from the button, not over the toolbar.
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f),
+                          ImGuiCond_Appearing);
   if (ImGui::BeginPopup(CleanupMenu)) {
     struct Item {
       const char *Label, *Tip;

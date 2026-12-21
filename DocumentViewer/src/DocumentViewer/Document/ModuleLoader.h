@@ -121,6 +121,7 @@ public:
     std::vector<std::string> Extensions; // Lowercase, with the dot
     Library View;
     Library Edit; // Empty Name: the format can't be edited
+    int Creates = -1; // CanCreate's answer: -1 not asked yet, 0 no, 1 yes
   };
   const std::vector<ModuleInfo> &GetModules() const { return m_Modules; }
 
@@ -130,6 +131,9 @@ public:
   }
   // True if files like path have an edit module.
   bool CanEdit(const std::filesystem::path &path) const;
+  // Whether the format's edit module makes new documents. Loads it the
+  // first time, and remembers the answer.
+  bool CanCreate(size_t format);
   // The format of files like path, as an index into GetModules, or -1.
   int FormatOf(const std::filesystem::path &path) const;
   // The same, by an extension with its dot (".pdf").

@@ -695,6 +695,8 @@ private:
   // The bar of marks offered for the text just chosen while viewing.
   bool m_MarkBar = false;
   ImVec2 m_MarkBarPos;
+  ImVec2 m_MarkBarSize; // As last drawn, to keep it inside the window
+  ImVec2 m_EditorSize; // The comment editor's, likewise
   bool m_HasMarginNotes = false;   // Worked out each frame
   uint64_t m_HoveredAnnotation = 0; // On the page, while viewing
   std::optional<Drag> m_Drag;

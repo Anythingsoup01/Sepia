@@ -343,8 +343,12 @@ void DocumentViewerLayer::RequestNew() {
       spec.Paper = m_View->GetPageCount() > 0
                        ? m_View->GetPageSize(m_View->GetCurrentPage())
                        : DocumentViewer::PaperSize(m_Templates.GetPaper());
-      NewDocument(static_cast<size_t>(format), spec);
-      return;
+      // Some kinds that can be edited can't be made (e-books): then the
+      // gallery, as when nothing's open.
+      if (m_Loader.CanCreate(static_cast<size_t>(format))) {
+        NewDocument(static_cast<size_t>(format), spec);
+        return;
+      }
     }
   }
   ShowTemplates();
