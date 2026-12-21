@@ -195,8 +195,9 @@ modules:
       - cmake --build build-release -j "$FLATPAK_BUILDER_N_JOBS"
       - scripts/install.sh --prefix /app --skip-build --build-dir build-release
     sources:
-      # The release, with its submodules (Ferret and what it uses).
-      # Raise the tag, and set the commit it names, for each release.
+      # Sepia, with its submodules (Ferret and what it uses), at the commit
+      # that made it work in the Flatpak sandbox. Move it on to a release's
+      # tag and commit once one includes that.
       - type: git
         url: https://github.com/Anythingsoup01/Sepia.git
-        tag: v0.1.0
+        commit: 78d28830f4eb26108ee3b86714cfdfa448a43e33
