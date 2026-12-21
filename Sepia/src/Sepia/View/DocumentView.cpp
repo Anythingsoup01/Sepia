@@ -96,7 +96,13 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   if (!loaded && m_Editable)
     error += ". Editing them is off, so they aren't overwritten.";
   m_Keeps = document->KeepsAnnotations();
-  m_Annotations.Reset(annotations, (m_Editable || m_Keeps) && loaded, error);
+  // Annotations are edited only where they're kept: a document edited
+  // with no tool that makes them (a Word document) has none to add.
+  constexpr uint32_t annotating =
+      DocumentCore::EditFeature_Highlights | DocumentCore::EditFeature_Notes |
+      DocumentCore::EditFeature_Markup | DocumentCore::EditFeature_Shapes;
+  const bool annotates = m_Keeps || (m_EditFeatures & annotating) != 0;
+  m_Annotations.Reset(annotations, annotates && loaded, error);
   m_KeptSaved = m_Annotations.GetRevision();
   m_Flow = m_Editable ? m_Editable->AsFlowText() : nullptr;
   // Text that flows is mostly there to be typed in.

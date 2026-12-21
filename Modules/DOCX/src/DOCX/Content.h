@@ -13,7 +13,23 @@
 // list of blocks, paragraphs and tables, and a table's cells hold blocks of
 // their own. Every paragraph and table of every story is kept in one list
 // (Body::Paragraphs, Body::Tables) and blocks point into them.
+typedef struct _xmlNode xmlNode;
+
 namespace DOCX {
+
+// Where a piece of a paragraph's text came from, for an editor (recorded
+// only when reading for one): the element in the part's XML.
+enum class SourceKind : uint8_t {
+  Text,   // A w:t: its text, byte for byte
+  Tab,    // A w:tab
+  Break,  // A w:br or w:cr
+  Object, // Anything else that's one thing: a picture, a symbol, a note's mark
+};
+struct Source {
+  uint32_t Start = 0, End = 0; // In the paragraph's text
+  xmlNode *Node = nullptr;
+  SourceKind Kind = SourceKind::Text;
+};
 
 // A run of text in one look, with every property decided.
 struct Span {
@@ -99,6 +115,13 @@ struct Paragraph {
   std::string MarkFont;
   float MarkSize = 11.0f;
   uint32_t Section = 0; // The main story's section it's in
+
+  // For an editor: its w:p (shared by the paragraphs a page break split
+  // one into), the w:br that split it before this one, and where its text
+  // came from. Text no source covers (a list's number) was made up.
+  xmlNode *Element = nullptr;
+  xmlNode *BreakBefore = nullptr;
+  std::vector<Source> Sources;
 };
 
 enum class BlockKind : uint8_t { Paragraph, Table };
@@ -231,7 +254,8 @@ struct Body {
 };
 
 // Reads the document's main part and what it uses. False with a message if
-// it can't be read.
-bool ReadBody(const Package &package, Body &out, std::string &message);
+// it can't be read. sources: paragraphs say which elements their text came
+// from (for an editor, whose package keeps its parts parsed).
+bool ReadBody(const Package &package, Body &out, std::string &message, bool sources = false);
 
 } // namespace DOCX

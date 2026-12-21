@@ -4,6 +4,7 @@
 #include "DocumentCore/Zip.h"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -11,6 +12,8 @@
 // An Office Open XML package: a zip of XML parts, tied together by
 // relationships. A part's relationships say which other parts it uses (the
 // document's styles, its pictures) and which web addresses it links to.
+typedef struct _xmlDoc xmlDoc;
+
 namespace DOCX {
 
 struct Relationship {
@@ -41,11 +44,48 @@ public:
   const Relationships &RelationshipsOf(const std::string &part) const;
   // The first part related to part with the given type, or "".
   std::string Related(const std::string &part, const std::string &type) const;
+  // The relationships file of a part: "word/_rels/document.xml.rels".
+  static std::string RelsPath(const std::string &part);
+
+  // For an editor: its parts, parsed once and kept (by part name), which
+  // are read from then on instead of the archive. kept returns the part's
+  // document, parsing and keeping it the first time, or null if there's
+  // no such part; readers don't free it.
+  void KeepParsed(std::function<xmlDoc *(const std::string &part)> kept) {
+    m_Kept = std::move(kept);
+  }
+  bool KeepsParsed() const { return static_cast<bool>(m_Kept); }
+  xmlDoc *Kept(const std::string &part) const { return m_Kept ? m_Kept(part) : nullptr; }
+  // Read again, after an editor changed relationships.
+  void ForgetRelationships() { m_Relationships.clear(); }
 
 private:
   DocumentCore::Zip m_Zip;
   std::string m_Main;
   mutable std::map<std::string, Relationships> m_Relationships;
+  std::function<xmlDoc *(const std::string &part)> m_Kept;
+};
+
+// A part's XML, for reading: an editor's kept document, or parsed now and
+// freed when this goes. Null if there's no such part, or it isn't XML.
+class ParsedPart {
+public:
+  ParsedPart(const Package &package, const std::string &part);
+  ~ParsedPart();
+  ParsedPart(const ParsedPart &) = delete;
+  ParsedPart &operator=(const ParsedPart &) = delete;
+  xmlDoc *Doc() const { return m_Doc; }
+  explicit operator bool() const { return m_Doc != nullptr; }
+  // Kept by the reader from now on (as long as what it read is used).
+  xmlDoc *Release() {
+    m_Owned = false;
+    return m_Doc;
+  }
+  bool Owned() const { return m_Owned; }
+
+private:
+  xmlDoc *m_Doc = nullptr;
+  bool m_Owned = false;
 };
 
 // The path of target, relative to the part base, as a part's path.

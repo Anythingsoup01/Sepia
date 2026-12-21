@@ -245,6 +245,10 @@ protected:
   Package m_Package;
   Body m_Body;
   std::vector<Laid> m_Laid; // Every paragraph's, once it's laid out
+  // Layouts kept from before the body was read again (by the edit module,
+  // for the paragraphs an edit didn't change), by paragraph: Paginate
+  // starts from them.
+  std::vector<Laid> m_Carried;
   std::vector<Page> m_Pages;
   // Each paragraph's places: (page, item) pairs, in order.
   std::vector<std::vector<std::pair<uint32_t, uint32_t>>> m_Places;

@@ -469,10 +469,8 @@ int32_t ReadColour(const xmlNode *parent, const Theme &theme) {
 Theme ReadTheme(const Package &package) {
   Theme theme;
   const std::string part = package.Related(package.MainPart(), "theme");
-  auto bytes = part.empty() ? std::nullopt : package.Read(part);
-  if (!bytes)
-    return theme;
-  xmlDoc *doc = Parse(*bytes);
+  ParsedPart parsed(package, part);
+  xmlDoc *doc = parsed.Doc();
   if (!doc)
     return theme;
   // a:theme/a:themeElements/a:fontScheme/a:majorFont/a:latin@typeface
@@ -494,7 +492,6 @@ Theme ReadTheme(const Package &package) {
     if (rgb >= 0)
       theme.Colours[reinterpret_cast<const char *>(c->name)] = static_cast<uint32_t>(rgb);
   }
-  xmlFreeDoc(doc);
   return theme;
 }
 
@@ -503,10 +500,8 @@ void Styles::Read(const Package &package, const Theme &theme) {
   m_DefaultRun.Font = "Times New Roman";
   m_DefaultRun.Size = 10.0f;
   const std::string part = package.Related(package.MainPart(), "styles");
-  auto bytes = part.empty() ? std::nullopt : package.Read(part);
-  if (!bytes)
-    return;
-  xmlDoc *doc = Parse(*bytes);
+  ParsedPart parsed(package, part);
+  xmlDoc *doc = parsed.Doc();
   if (!doc)
     return;
   const xmlNode *root = xmlDocGetRootElement(doc);
@@ -566,7 +561,6 @@ void Styles::Read(const Package &package, const Theme &theme) {
       m_DefaultTable = style.Id;
     m_Styles[style.Id] = std::move(style);
   }
-  xmlFreeDoc(doc);
 }
 
 const Style *Styles::Find(const std::string &id) const {

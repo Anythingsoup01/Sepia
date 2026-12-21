@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <memory>
 
 namespace DOCX {
 
@@ -176,13 +177,15 @@ public:
     m_Endnotes.Load(package, m_Main, "endnotes", "endnote");
   }
 
+  void RecordSources(bool record) { m_Record = record; }
+
   bool Read(std::string &message) {
-    auto bytes = m_Package.Read(m_Part);
-    if (!bytes) {
+    if (!m_Package.KeepsParsed() && !m_Package.Read(m_Part)) {
       message = "The document's text can't be read: the file is damaged.";
       return false;
     }
-    xmlDoc *doc = Parse(*bytes);
+    ParsedPart parsed(m_Package, m_Part);
+    xmlDoc *doc = parsed.Doc();
     if (!doc) {
       message = "The document's text isn't valid XML: the file is damaged.";
       return false;
@@ -196,7 +199,6 @@ public:
     if (const xmlNode *sect = body ? Child(body, Ns::W, "sectPr") : nullptr)
       last = ReadSection(sect);
     m_Body.Sections.push_back(last);
-    xmlFreeDoc(doc);
     const uint32_t lastSection = static_cast<uint32_t>(m_Body.Sections.size() - 1);
     for (Paragraph &p : m_Body.Paragraphs)
       p.Section = std::min(p.Section, lastSection);
@@ -219,10 +221,8 @@ private:
 
   void ReadSettings() {
     const std::string part = m_Package.Related(m_Part, "settings");
-    auto bytes = part.empty() ? std::nullopt : m_Package.Read(part);
-    if (!bytes)
-      return;
-    if (xmlDoc *doc = Parse(*bytes)) {
+    ParsedPart parsed(m_Package, part);
+    if (xmlDoc *doc = parsed.Doc()) {
       const xmlNode *root = xmlDocGetRootElement(doc);
       if (auto tab = Number(ChildVal(root, "defaultTabStop")))
         if (*tab > 0)
@@ -235,7 +235,6 @@ private:
              c = Next(c, Ns::W, "compatSetting"))
           if (Attr(c, Ns::W, "name").value_or("") == "compatibilityMode")
             m_Body.Compatibility = static_cast<int>(Number(Attr(c, Ns::W, "val")).value_or(12));
-      xmlFreeDoc(doc);
     }
   }
 
@@ -311,11 +310,9 @@ private:
     if (known != m_PartStories.end())
       return known->second;
     int32_t story = -1;
-    if (auto bytes = m_Package.Read(part))
-      if (xmlDoc *doc = Parse(*bytes)) {
-        story = ReadStory(xmlDocGetRootElement(doc), part);
-        xmlFreeDoc(doc);
-      }
+    ParsedPart parsed(m_Package, part);
+    if (xmlDoc *doc = parsed.Doc())
+      story = ReadStory(xmlDocGetRootElement(doc), part);
     return m_PartStories[part] = story;
   }
 
@@ -362,6 +359,7 @@ private:
   int32_t ReadStory(const xmlNode *container, const std::string &part,
                     const RunProps *base = nullptr) {
     State saved = Save();
+    xmlNode *node = m_Node;
     if (base)
       m_TableRun.push_back(*base);
     m_Part = part;
@@ -372,6 +370,7 @@ private:
     Blocks(container);
     m_Body.Stories.push_back(std::move(story));
     Restore(saved);
+    m_Node = node;
     return static_cast<int32_t>(m_Body.Stories.size() - 1);
   }
 
@@ -384,18 +383,15 @@ private:
     void Load(const Package &package, const std::string &main, const char *type,
               const char *element) {
       Part = package.Related(main, type);
-      auto bytes = Part.empty() ? std::nullopt : package.Read(Part);
-      if (!bytes || !(Doc = Parse(*bytes)))
+      Parsed = std::make_unique<ParsedPart>(package, Part);
+      if (!(Doc = Parsed->Doc()))
         return;
       for (const xmlNode *n = Child(xmlDocGetRootElement(Doc), Ns::W, element); n;
            n = Next(n, Ns::W, element))
         if (auto id = Number(Attr(n, Ns::W, "id")))
           ById[*id] = n;
     }
-    ~Notes() {
-      if (Doc)
-        xmlFreeDoc(Doc);
-    }
+    std::unique_ptr<ParsedPart> Parsed;
   };
 
   // ---------------------------------------------------------------------
@@ -751,6 +747,9 @@ private:
     para.MarkFont = mark.Font.value_or("Times New Roman");
     para.MarkSize = mark.Size.value_or(10.0f);
     para.Section = m_SectionIndex;
+    if (m_Record)
+      para.Element = const_cast<xmlNode *>(p);
+    m_Node = nullptr;
 
     m_Body.Paragraphs.push_back(std::move(para));
     m_Current = &m_Body.Paragraphs.back();
@@ -825,6 +824,8 @@ private:
     next.Outline = -1;
     next.PageBreakBefore = true;
     next.Continued = true;
+    next.Element = cur.Element;
+    next.BreakBefore = m_Record ? m_Node : nullptr;
     m_Current->After = 0;
     m_Body.Paragraphs.push_back(std::move(next));
     m_Current = &m_Body.Paragraphs.back();
@@ -836,6 +837,7 @@ private:
     for (const xmlNode *n = container->children; n; n = n->next) {
       if (n->type != XML_ELEMENT_NODE)
         continue;
+      m_Node = nullptr;
       const Ns ns = NamespaceOf(n);
       const char *name = reinterpret_cast<const char *>(n->name);
       if (ns == Ns::W) {
@@ -917,8 +919,11 @@ private:
         RunProps rp = m_ParaRun;
         rp.Apply(ReadRunProps(Child(c, Ns::W, "rPr"), m_Theme));
         rp.Font = "Cambria Math";
-        if (const xmlNode *t = Child(c, Ns::M, "t"))
+        if (const xmlNode *t = Child(c, Ns::M, "t")) {
+          m_Node = const_cast<xmlNode *>(t);
           AddText(TextOf(t), rp);
+          m_Node = nullptr;
+        }
       } else {
         Math(c);
       }
@@ -1012,6 +1017,7 @@ private:
     for (const xmlNode *n = r->children; n; n = n->next) {
       if (n->type != XML_ELEMENT_NODE)
         continue;
+      m_Node = const_cast<xmlNode *>(n);
       const Ns ns = NamespaceOf(n);
       const char *name = reinterpret_cast<const char *>(n->name);
       if (ns == Ns::MC && !std::strcmp(name, "AlternateContent")) {
@@ -1154,6 +1160,17 @@ private:
     span.Start = static_cast<uint32_t>(m_Current->Text.size());
     m_Current->Text += text;
     span.End = static_cast<uint32_t>(m_Current->Text.size());
+    if (m_Record && m_Node && !force) {
+      // Text made up for a field (a check box) isn't the field's.
+      const char *name = reinterpret_cast<const char *>(m_Node->name);
+      if (std::strcmp(name, "fldChar") != 0) {
+        const SourceKind kind = !std::strcmp(name, "t")                          ? SourceKind::Text
+                                : !std::strcmp(name, "tab") || !std::strcmp(name, "ptab") ? SourceKind::Tab
+                                : !std::strcmp(name, "br") || !std::strcmp(name, "cr")    ? SourceKind::Break
+                                                                                          : SourceKind::Object;
+        m_Current->Sources.push_back({span.Start, span.End, m_Node, kind});
+      }
+    }
     std::vector<Span> &spans = m_Current->Spans;
     if (!spans.empty() && spans.back().End == span.Start && SameLook(spans.back(), span))
       spans.back().End = span.End;
@@ -1520,14 +1537,17 @@ private:
   std::vector<ParaProps> m_TablePara; // Tables' formatting, outermost first
   std::vector<RunProps> m_TableRun;
   int32_t m_Backdrop = -1; // What's behind the text being read: a cell's shading, a shape's fill
+  bool m_Record = false;     // Paragraphs' sources, for an editor
+  xmlNode *m_Node = nullptr; // The element whose text is being added
   uint32_t m_SectionIndex = 0;
   int m_FootnoteCount = 0, m_EndnoteCount = 0;
   std::string m_NoteMark;
 };
 
-bool ReadBody(const Package &package, Body &out, std::string &message) {
+bool ReadBody(const Package &package, Body &out, std::string &message, bool sources) {
   out = Body();
   Reader reader(package, out);
+  reader.RecordSources(sources);
   return reader.Read(message);
 }
 

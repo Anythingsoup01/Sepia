@@ -85,6 +85,9 @@ void DOCXDocument::Paginate() {
   m_Stories.clear();
   const std::vector<Paragraph> &paras = m_Body.Paragraphs;
   m_Laid.assign(paras.size(), Laid());
+  for (size_t i = 0; i < m_Carried.size() && i < m_Laid.size(); ++i)
+    m_Laid[i] = std::move(m_Carried[i]);
+  m_Carried.clear();
 
   // What flows: the main story, then the endnotes.
   struct Item {

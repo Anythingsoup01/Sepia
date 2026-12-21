@@ -82,10 +82,8 @@ static ListLevel ReadLevel(const xmlNode *lvl, const Theme &theme) {
 
 void Numbering::Read(const Package &package, const Theme &theme) {
   const std::string part = package.Related(package.MainPart(), "numbering");
-  auto bytes = part.empty() ? std::nullopt : package.Read(part);
-  if (!bytes)
-    return;
-  xmlDoc *doc = Parse(*bytes);
+  ParsedPart parsed(package, part);
+  xmlDoc *doc = parsed.Doc();
   if (!doc)
     return;
   const xmlNode *root = xmlDocGetRootElement(doc);
@@ -121,7 +119,6 @@ void Numbering::Read(const Package &package, const Theme &theme) {
     }
     m_Instances[static_cast<int>(*id)] = inst;
   }
-  xmlFreeDoc(doc);
 }
 
 const ListLevel *Numbering::Level(int numId, int level) const {

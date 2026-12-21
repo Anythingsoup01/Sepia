@@ -53,21 +53,36 @@ std::string ResolvePart(const std::string &base, const std::string &target) {
 
 // The relationships file of a part: "word/document.xml" has
 // "word/_rels/document.xml.rels"; the package's own is "_rels/.rels".
-static std::string RelsPath(const std::string &part) {
+std::string Package::RelsPath(const std::string &part) {
   const size_t slash = part.rfind('/');
   if (slash == std::string::npos)
     return "_rels/" + part + ".rels";
   return part.substr(0, slash + 1) + "_rels/" + part.substr(slash + 1) + ".rels";
 }
 
-static Relationships ReadRelationships(const DocumentCore::Zip &zip,
-                                       const std::string &relsPath,
+ParsedPart::ParsedPart(const Package &package, const std::string &part) {
+  if (part.empty())
+    return;
+  if (package.KeepsParsed()) {
+    m_Doc = package.Kept(part);
+    return;
+  }
+  if (auto bytes = package.Read(part)) {
+    m_Doc = Parse(*bytes);
+    m_Owned = m_Doc != nullptr;
+  }
+}
+
+ParsedPart::~ParsedPart() {
+  if (m_Owned)
+    xmlFreeDoc(m_Doc);
+}
+
+static Relationships ReadRelationships(const Package &package, const std::string &relsPath,
                                        const std::string &base) {
   Relationships out;
-  auto bytes = zip.Read(relsPath);
-  if (!bytes)
-    return out;
-  xmlDoc *doc = Parse(*bytes);
+  ParsedPart parsed(package, relsPath);
+  xmlDoc *doc = parsed.Doc();
   if (!doc)
     return out;
   for (xmlNode *r = xmlDocGetRootElement(doc)->children; r; r = r->next) {
@@ -87,7 +102,6 @@ static Relationships ReadRelationships(const DocumentCore::Zip &zip,
     rel.Target = rel.External ? *target : ResolvePart(base, *target);
     out[*id] = rel;
   }
-  xmlFreeDoc(doc);
   return out;
 }
 
@@ -118,7 +132,7 @@ bool Package::Open(const std::filesystem::path &path, OpenError &error,
     message = "This isn't a Word document, or it is damaged.";
     return false;
   }
-  for (const auto &[id, rel] : ReadRelationships(m_Zip, "_rels/.rels", ""))
+  for (const auto &[id, rel] : ReadRelationships(*this, "_rels/.rels", ""))
     if (rel.Type == "officeDocument" && !rel.External && m_Zip.Has(rel.Target)) {
       m_Main = rel.Target;
       break;
@@ -137,7 +151,7 @@ const Relationships &Package::RelationshipsOf(const std::string &part) const {
   auto it = m_Relationships.find(part);
   if (it != m_Relationships.end())
     return it->second;
-  return m_Relationships[part] = ReadRelationships(m_Zip, RelsPath(part), part);
+  return m_Relationships[part] = ReadRelationships(*this, RelsPath(part), part);
 }
 
 std::string Package::Related(const std::string &part, const std::string &type) const {

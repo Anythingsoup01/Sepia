@@ -111,7 +111,8 @@ public:
 // 15: SaveCopy, AddImage's width, redaction, text layers (OCR)
 // 16: annotations kept by documents and anchored in flowing text, data
 //     folders, IFlowText (editing text that flows: e-books)
-#define DOCUMENT_MODULE_API_VERSION 16
+// 17: EditFeature_Book: flowing text that isn't a book (Word documents)
+#define DOCUMENT_MODULE_API_VERSION 17
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

@@ -13,5 +13,6 @@ External = "Modules/Image"
 External = "Modules/EPUB"
 External = "Modules/EPUBEdit"
 External = "Modules/DOCX"
+External = "Modules/DOCXEdit"
 External = { path = "vendor/nativefiledialog-extended", ignore_prebuild_files = true }
 External = "Sepia"

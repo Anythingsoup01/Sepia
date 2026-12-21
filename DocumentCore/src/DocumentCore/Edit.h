@@ -26,6 +26,9 @@ enum EditFeature : uint32_t {
   EditFeature_Redaction = 1 << 8, // Marking content and removing it for good
   EditFeature_TextLayer = 1 << 9, // Adding recognised text (OCR) to pages
   EditFeature_FlowText = 1 << 10, // Editing text that flows: AsFlowText
+  // A book's tools for flowing text: chapters (IFlowText::StartChapter),
+  // clean-ups (Clean) and its details (GetInfo, SetInfo).
+  EditFeature_Book = 1 << 11,
 };
 
 // Where each page went after a page edit: map[old index] is its new index,

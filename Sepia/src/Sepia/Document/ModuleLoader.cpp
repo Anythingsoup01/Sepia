@@ -78,7 +78,7 @@ ModuleLoader::ModuleLoader() {
                        "Word documents",
                        {".docx", ".docm", ".dotx", ".dotm"},
                        {"DOCXModule", {}},
-                       {}});
+                       {"DOCXEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. SEPIA_MODULE_PATH, colon separated, to test other builds

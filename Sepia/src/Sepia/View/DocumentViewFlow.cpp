@@ -232,13 +232,15 @@ void DocumentView::HandleFlowInput(const std::optional<PagePoint> &under) {
       });
       FlowCaretChanged();
     }
-    ImGui::Separator();
-    if (ImGui::MenuItem("Start a New Chapter Here") && m_FlowCursor) {
-      const TextPosition here = m_FlowCursor->Caret;
-      FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-        return flow.StartChapter(here, error);
-      });
-      FlowCaretChanged();
+    if (m_EditFeatures & DocumentCore::EditFeature_Book) {
+      ImGui::Separator();
+      if (ImGui::MenuItem("Start a New Chapter Here") && m_FlowCursor) {
+        const TextPosition here = m_FlowCursor->Caret;
+        FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+          return flow.StartChapter(here, error);
+        });
+        FlowCaretChanged();
+      }
     }
     ImGui::EndPopup();
   }
@@ -528,6 +530,11 @@ void DocumentView::DrawFlowToolbar() {
       });
       FlowCaretChanged();
     }
+  }
+  // A book's own tools; a document that isn't one stops here.
+  if (!(m_EditFeatures & DocumentCore::EditFeature_Book)) {
+    ImGui::EndDisabled();
+    return;
   }
   Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::FilePlus, "New Chapter",

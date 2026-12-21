@@ -66,6 +66,10 @@
   <provides>
     <mediatype>application/pdf</mediatype>
     <mediatype>application/epub+zip</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.wordprocessingml.document</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.wordprocessingml.template</mediatype>
+    <mediatype>application/vnd.ms-word.document.macroEnabled.12</mediatype>
+    <mediatype>application/vnd.ms-word.template.macroEnabled.12</mediatype>
     <mediatype>image/png</mediatype>
     <mediatype>image/jpeg</mediatype>
     <mediatype>image/tiff</mediatype>

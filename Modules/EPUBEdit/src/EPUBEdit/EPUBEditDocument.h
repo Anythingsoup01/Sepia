@@ -52,7 +52,8 @@ public:
   DocumentCore::IFlowText *AsFlowText() override { return this; }
   uint32_t GetEditFeatures() const override {
     return DocumentCore::EditFeature_Highlights | DocumentCore::EditFeature_Notes |
-           DocumentCore::EditFeature_Markup | DocumentCore::EditFeature_FlowText;
+           DocumentCore::EditFeature_Markup | DocumentCore::EditFeature_FlowText |
+           DocumentCore::EditFeature_Book;
   }
   bool DeletePages(const std::vector<uint32_t> &, DocumentCore::PageMap &,
                    std::string &error) override {
