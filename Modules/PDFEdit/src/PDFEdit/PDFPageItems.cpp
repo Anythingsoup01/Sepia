@@ -537,6 +537,32 @@ void AddImage(QPDF &pdf, uint32_t pageIndex, float x, float y,
   Append(pdf, pages[pageIndex], dict);
 }
 
+void AddColorBlock(QPDF &pdf, uint32_t pageIndex,
+                   const DocumentCore::Rect &box, uint32_t rgb) {
+  std::vector<QPDFPageObjectHelper> pages =
+      QPDFPageDocumentHelper(pdf).getAllPages();
+  if (pageIndex >= pages.size())
+    throw std::runtime_error("That page no longer exists.");
+  // One pixel of the colour, which the picture's box stretches.
+  std::string pixel = {static_cast<char>((rgb >> 16) & 0xFF),
+                       static_cast<char>((rgb >> 8) & 0xFF),
+                       static_cast<char>(rgb & 0xFF)};
+  QPDFObjectHandle image = QPDFObjectHandle::newStream(&pdf, pixel);
+  QPDFObjectHandle dict = image.getDict();
+  dict.replaceKey("/Type", QPDFObjectHandle::newName("/XObject"));
+  dict.replaceKey("/Subtype", QPDFObjectHandle::newName("/Image"));
+  dict.replaceKey("/Width", QPDFObjectHandle::newInteger(1));
+  dict.replaceKey("/Height", QPDFObjectHandle::newInteger(1));
+  dict.replaceKey("/ColorSpace", QPDFObjectHandle::newName("/DeviceRGB"));
+  dict.replaceKey("/BitsPerComponent", QPDFObjectHandle::newInteger(8));
+
+  Geometry g = GetGeometry(pages[pageIndex]);
+  QPDFObjectHandle annotation = QPDFObjectHandle::newDictionary();
+  annotation.replaceKey("/F", QPDFObjectHandle::newInteger(FlagPrint));
+  WriteImage(pdf, annotation, image, box, g);
+  Append(pdf, pages[pageIndex], annotation);
+}
+
 void Update(QPDF &pdf, uint32_t index, const PageItem &item) {
   std::vector<QPDFPageObjectHelper> pages;
   Entry entry = Find(pdf, index, pages);

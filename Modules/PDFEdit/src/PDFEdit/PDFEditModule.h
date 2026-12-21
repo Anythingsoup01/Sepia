@@ -11,6 +11,8 @@ public:
   using IDocumentModule::Open;
   DocumentCore::OpenResult Open(const std::filesystem::path &path,
                                 const std::string &password) override;
+  std::vector<DocumentCore::DocumentTemplate> GetTemplates() const override;
+  DocumentCore::OpenResult Create(const DocumentCore::NewDocument &spec) override;
 };
 
 } // namespace PDFEdit

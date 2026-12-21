@@ -76,6 +76,53 @@ std::optional<std::filesystem::path> Open(const std::vector<Filter> &filters,
   return Finish(result, path, error);
 }
 
+std::vector<std::filesystem::path> OpenMany(const std::vector<Filter> &filters,
+                                            const std::filesystem::path &start,
+                                            std::string &error) {
+  std::vector<std::filesystem::path> chosen;
+  if (!s_Ready) {
+    error = "File dialogs aren't available";
+    return chosen;
+  }
+  std::vector<nfdu8filteritem_t> items = ToNfd(filters);
+  std::string folder = Folder(start);
+  const nfdpathset_t *set = nullptr;
+  nfdresult_t result = NFD_OpenDialogMultipleU8(
+      &set, items.data(), static_cast<nfdfiltersize_t>(items.size()),
+      folder.empty() ? nullptr : folder.c_str());
+  // For the input it clears; there's no single path to give it.
+  Finish(result == NFD_OKAY ? NFD_CANCEL : result, nullptr, error);
+  if (result != NFD_OKAY)
+    return chosen;
+  nfdpathsetsize_t count = 0;
+  NFD_PathSet_GetCount(set, &count);
+  for (nfdpathsetsize_t i = 0; i < count; ++i) {
+    nfdu8char_t *path = nullptr;
+    if (NFD_PathSet_GetPathU8(set, i, &path) == NFD_OKAY) {
+      chosen.emplace_back(reinterpret_cast<const char8_t *>(path));
+      NFD_PathSet_FreePathU8(path);
+    }
+  }
+  NFD_PathSet_Free(set);
+  return chosen;
+}
+
+std::optional<std::filesystem::path> PickFolder(const std::filesystem::path &start,
+                                                std::string &error) {
+  if (!s_Ready) {
+    error = "File dialogs aren't available";
+    return std::nullopt;
+  }
+  std::error_code ec;
+  std::string folder = std::filesystem::is_directory(start, ec)
+                           ? start.string()
+                           : Folder(start);
+  nfdu8char_t *path = nullptr;
+  nfdresult_t result =
+      NFD_PickFolderU8(&path, folder.empty() ? nullptr : folder.c_str());
+  return Finish(result, path, error);
+}
+
 std::optional<std::filesystem::path> Save(const std::vector<Filter> &filters,
                                           const std::filesystem::path &start,
                                           std::string &error) {

@@ -29,6 +29,13 @@ enum EditFeature : uint32_t {
 inline constexpr uint32_t PageRemoved = UINT32_MAX;
 using PageMap = std::vector<uint32_t>;
 
+// Some of a document's pages, in the order given, and the new file to write
+// them to.
+struct PageGroup {
+  std::vector<uint32_t> Pages;
+  std::filesystem::path Path;
+};
+
 // A document opened by a format's edit module. Format specific editing lives
 // behind this interface, so the viewer and the view modules never carry it.
 //
@@ -64,6 +71,15 @@ public:
   virtual bool InsertPagesFrom(const std::filesystem::path &source,
                                uint32_t at, PageMap &map,
                                std::string &error) = 0;
+
+  // Writes each group's pages, as they are now, to a new file of this
+  // format, with the annotations on them (as given, which replace those
+  // LoadAnnotations gave, as for Save). The document itself doesn't change,
+  // and keeps its path. Files are written one at a time; one that fails
+  // stops the rest, leaving those already written.
+  virtual bool ExtractPages(const std::vector<PageGroup> &groups,
+                            const std::vector<Annotation> &annotations,
+                            std::string &error) = 0;
 
   // The document's form, for an EditFeature_Forms document. Read again after
   // any edit: indices and boxes may change.
@@ -109,7 +125,8 @@ public:
 
   // Changed since it was opened or last saved.
   virtual bool IsModified() const = 0;
-  // Where it was opened from, or last saved to.
+  // Where it was opened from, or last saved to; empty for a new document
+  // that hasn't been saved yet.
   virtual const std::filesystem::path &GetPath() const = 0;
   // Writes the document to path, with these annotations replacing those
   // LoadAnnotations gave: its own path to save, another to save a copy,

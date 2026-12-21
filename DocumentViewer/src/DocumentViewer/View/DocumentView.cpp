@@ -96,6 +96,10 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
 }
 
 void DocumentView::StopRendering() {
+  // An export reads from the document through the worker's pause; it can't
+  // go on without either.
+  if (m_Export)
+    FinishExport(true);
   // Everything that renders goes before the worker, which may be rendering
   // from the document.
   m_Sidebar.SetDocument(nullptr, nullptr, 0);
@@ -434,9 +438,9 @@ void DocumentView::ScrollByPage(int direction) {
 
 void DocumentView::Draw() {
   if (!HasDocument()) {
-    // The toolbar still offers Open; the start page goes under it.
+    // Nothing to show: the start page takes the whole window, with its own
+    // New and Open buttons.
     m_Presenting = false;
-    DrawToolbar();
     return;
   }
   if (m_Presenting) {
@@ -518,6 +522,10 @@ void DocumentView::Draw() {
   DrawEditor();
   DrawInsertDialog();
   DrawPictureDialog();
+  DrawExtractDialog();
+  DrawSplitDialog();
+  DrawExportDialog();
+  DrawExportProgress();
 }
 
 
@@ -1136,6 +1144,12 @@ void DocumentView::HandleSidebarAction(const SidebarAction &action) {
     break;
   case SidebarAction::InsertFile:
     InsertPagesFromFile(action.Page);
+    break;
+  case SidebarAction::Extract:
+    ExtractPages();
+    break;
+  case SidebarAction::Split:
+    OpenSplit();
     break;
   case SidebarAction::Move:
     MovePages(m_Sidebar.GetSelection(), action.Page);

@@ -19,6 +19,8 @@ struct SidebarAction {
     InsertBlank, // Page: insert before this index
     InsertFile,  // Page: insert before this index
     Move,        // The selected pages, to before index Page
+    Extract,     // The selected pages, to a new file
+    Split,       // The document, before each selected page
   } Type = None;
   uint32_t Page = 0;
 };

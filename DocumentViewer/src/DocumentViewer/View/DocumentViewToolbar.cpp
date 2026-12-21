@@ -30,14 +30,22 @@ void DocumentView::DrawToolbar() {
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 4.0f));
 
   // Top row: file actions at the far left, the sections in the middle and
-  // the edit mode switch at the far right.
+  // the edit mode switch at the far right. Only drawn with a document open:
+  // the start page has its own New and Open.
+  if (Widgets::IconButton(Icons::FilePlusCorner,
+                          "New document of this kind (Ctrl+N)"))
+    m_NewRequested = true;
+  ImGui::SameLine();
   if (Widgets::IconButton(Icons::FolderOpen, "Open a document (Ctrl+O)"))
     m_OpenRequested = true;
-  if (HasDocument()) {
-    ImGui::SameLine();
-    if (Widgets::IconButton(Icons::Printer, "Print (Ctrl+P)"))
-      m_PrintRequested = true;
-  }
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::Printer, "Print (Ctrl+P)"))
+    m_PrintRequested = true;
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::FileOutput,
+                          "Export pages as pictures or text (Ctrl+Shift+E)",
+                          false, !m_Export))
+    OpenExport();
   if (IsEditing()) {
     Widgets::Separator();
     if (Widgets::IconButton(Icons::Undo2, "Undo (Ctrl+Z)", false, CanUndo()))
@@ -106,12 +114,16 @@ void DocumentView::DrawToolbar() {
     ImGui::SameLine(0.0f, 12.0f);
   }
   const char *editTooltip =
-      IsEditing()       ? "Back to viewing: reopens the document read only "
+      IsEditing() && !m_ViewAvailable
+          ? "A new document is edited until it's saved: save it to view it "
+            "read only"
+      : IsEditing()     ? "Back to viewing: reopens the document read only "
                           "(Ctrl+E)"
       : m_EditAvailable ? "Reopen the document for editing (Ctrl+E)"
                         : "This kind of document can't be edited";
-  if (Widgets::IconLabelButton(Icons::SquarePen, editLabel, editTooltip,
-                               IsEditing(), IsEditing() || m_EditAvailable))
+  if (Widgets::IconLabelButton(
+          Icons::SquarePen, editLabel, editTooltip, IsEditing(),
+          IsEditing() ? m_ViewAvailable : m_EditAvailable))
     m_EditRequest = !IsEditing();
 
   // Second row: the chosen section's tools, centred.
@@ -301,7 +313,21 @@ void DocumentView::DrawPagesSection() {
   if (Widgets::IconLabelButton(Icons::Trash2, "Delete Pages",
                                "Delete the selected pages"))
     DeletePages();
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::FileUp, "Extract",
+                               "Save the selected pages as a new document"))
+    ExtractPages();
   ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Scissors, "Split",
+                               "Split the document into several files: every "
+                               "few pages, or before each selected page"))
+    OpenSplit();
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Combine, "Combine",
+                               "Put several files together into a new "
+                               "document"))
+    m_CombineRequested = true;
+  Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::PanelLeft, "Page List",
                                "Show or hide the page list, to select pages "
                                "and drag them into a new order (F4)",

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <unistd.h>
@@ -77,7 +78,11 @@ void DocumentViewerLayer::OnAttach() {
   m_View->SetTwoPages(settings.Get("two-pages", false));
   m_View->SetNight(settings.Get("night-colours", false));
   m_View->Section() = static_cast<DocumentViewer::ToolbarSection>(
-      std::clamp(settings.Get("toolbar-section", 0), 0, 2));
+      std::clamp(settings.Get("toolbar-section", 0), 0, 3));
+  m_Templates.GetPaper() = static_cast<DocumentViewer::Paper>(std::clamp(
+      settings.Get("paper",
+                   static_cast<int>(DocumentViewer::LocalePaper())),
+      0, 1));
   Application::Get().GetWindow()->SetVSync(settings.Get("vsync", true));
 
   if (!m_StartupPath.empty())
@@ -95,12 +100,14 @@ void DocumentViewerLayer::OnDetach() {
   settings.Set("two-pages", m_View->GetTwoPages());
   settings.Set("night-colours", m_View->GetNight());
   settings.Set("toolbar-section", static_cast<int>(m_View->Section()));
+  settings.Set("paper", static_cast<int>(m_Templates.GetPaper()));
   settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
   // Every tab, remembering where each was left; none renders again.
   m_Exiting = true;
   while (!m_Tabs.empty())
     CloseTab();
   CloseDocument();
+  m_Templates.Close();
   DocumentViewer::FileDialog::Quit();
 }
 
@@ -210,6 +217,8 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
   m_View->SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
                      ThumbnailBudgetBytes);
   m_View->SetEditAvailable(m_Loader.CanEdit(path));
+  UpdateDocumentInfo();
+  m_Templates.Close();
   // Back where it was left last time.
   if (const DocumentViewer::RecentDocuments::Entry *entry = m_Recent.Find(path))
     if (entry->Zoom > 0.0f) {
@@ -223,16 +232,100 @@ void DocumentViewerLayer::OpenDocument(const std::filesystem::path &path,
 }
 
 void DocumentViewerLayer::CloseDocument() {
-  if (m_Document) {
+  // A new document that was never saved isn't in the recent list.
+  const bool remembered = m_Document && !m_Document->IsUntitled();
+  if (remembered) {
     auto [page, y] = m_View->GetPosition();
     m_Recent.SetPosition(m_Document->GetPath(), page, y, m_View->GetZoom());
   }
   m_View->SetDocument(nullptr, 0, 0); // Stops the render thread first
   // The picture as the document was left, edits and all.
-  if (m_Document && m_Password.empty())
+  if (remembered && m_Password.empty())
     m_Recent.SetThumbnail(m_Document->GetPath(), RenderThumbnail());
   m_Document.reset();
   Forget(m_Password);
+}
+
+void DocumentViewerLayer::NewDocument(size_t format,
+                                      const DocumentCore::NewDocument &spec) {
+  DocumentViewer::OpenDocumentResult result = m_Loader.Create(format, spec);
+  if (!result.Doc) {
+    m_LastError = result.Error;
+    FE_CLI_ERROR("Couldn't make a new document: {}", result.Error);
+    return;
+  }
+  // In a tab of its own, like a document opened.
+  auto view = std::make_unique<DocumentViewer::DocumentView>();
+  view->CopyPreferences(*m_View);
+  view->SetZoom(m_View->GetZoom());
+  StashActive();
+  m_Tabs.push_back(Tab{m_NextTabId++, nullptr, nullptr, {}});
+  m_Active = static_cast<int>(m_Tabs.size()) - 1;
+  m_View = std::move(view);
+  m_SelectTab = true;
+
+  m_LastError.clear();
+  m_Document = std::move(result.Doc);
+  m_Document->SetUntitledName(
+      spec.Sources.empty() ? "Untitled " + std::to_string(++m_Untitled)
+                           : "Combined " + std::to_string(++m_Combined));
+  m_View->SetDocument(&m_Document->Get(), m_CacheBudgetMB * BytesPerMB,
+                      ThumbnailBudgetBytes);
+  // It can't be viewed read only until it's a file.
+  m_View->SetEditAvailable(true);
+  m_View->SetViewAvailable(false);
+  UpdateDocumentInfo();
+  m_Templates.Close();
+  FE_CLI_INFO("New document ({} pages)", m_View->GetPageCount());
+}
+
+void DocumentViewerLayer::RequestNew() {
+  // Another of the open document's kind, blank, on paper the size of its
+  // current page.
+  if (m_Document) {
+    int format = m_Loader.FormatOfExtension(m_Document->GetExtension());
+    if (format >= 0 && !m_Loader.GetModules()[format].Edit.Name.empty()) {
+      DocumentCore::NewDocument spec;
+      spec.Paper = m_View->GetPageCount() > 0
+                       ? m_View->GetPageSize(m_View->GetCurrentPage())
+                       : DocumentViewer::PaperSize(m_Templates.GetPaper());
+      NewDocument(static_cast<size_t>(format), spec);
+      return;
+    }
+  }
+  ShowTemplates();
+}
+
+void DocumentViewerLayer::ShowTemplates() { m_Templates.Open(m_Loader); }
+
+void DocumentViewerLayer::RequestCombine() {
+  // Starting with the open document, if it's a file that can be combined.
+  std::vector<std::filesystem::path> files;
+  if (m_Document && !m_Document->IsUntitled() &&
+      m_Loader.CanEdit(m_Document->GetPath()))
+    files.push_back(m_Document->GetPath());
+  m_Combine.Open(std::move(files));
+}
+
+void DocumentViewerLayer::UpdateDocumentInfo() {
+  if (!m_Document)
+    return;
+  const std::filesystem::path &path = m_Document->GetPath();
+  int format = m_Loader.FormatOfExtension(m_Document->GetExtension());
+  std::string name = path.empty() ? m_Document->GetName() : path.stem().string();
+  m_View->SetDocumentInfo(name, path.empty() ? DefaultFolder() : path.parent_path(),
+                          format >= 0 ? FormatFilter(static_cast<size_t>(format))
+                                      : DocumentViewer::FileDialog::Filter{});
+}
+
+std::filesystem::path DocumentViewerLayer::DefaultFolder() const {
+  const char *home = std::getenv("HOME");
+  if (!home)
+    return {};
+  std::error_code ec;
+  std::filesystem::path documents = std::filesystem::path(home) / "Documents";
+  return std::filesystem::is_directory(documents, ec) ? documents
+                                                      : std::filesystem::path(home);
 }
 
 DocumentCore::PageBitmap DocumentViewerLayer::RenderThumbnail() {
@@ -322,7 +415,7 @@ void DocumentViewerLayer::DrawTabs() {
         active ? m_Document.get() : m_Tabs[i].Doc.get();
     const DocumentViewer::DocumentView *view =
         active ? m_View.get() : m_Tabs[i].View.get();
-    std::string label = doc ? doc->GetPath().filename().string() : "...";
+    std::string label = doc ? doc->GetName() : "...";
     if (doc && doc->IsEditable())
       label = std::string(DocumentViewer::Icons::SquarePen) + " " + label;
     label += "###tab" + std::to_string(m_Tabs[i].Id);
@@ -340,7 +433,9 @@ void DocumentViewerLayer::DrawTabs() {
       ImGui::EndTabItem();
     }
     if (doc)
-      ImGui::SetItemTooltip("%s%s", doc->GetPath().string().c_str(),
+      ImGui::SetItemTooltip("%s%s",
+                            doc->IsUntitled() ? "Not saved yet"
+                                              : doc->GetPath().string().c_str(),
                             doc->IsEditable() ? "\n(editing)" : "");
     if (!open)
       m_CloseTab = i;
@@ -412,8 +507,12 @@ void DocumentViewerLayer::RequestPrint() {
 void DocumentViewerLayer::Print() {
   if (!m_Document)
     return;
-  // The printing system reads the file itself, and can't open one that
-  // needs a password.
+  // The printing system reads the file itself, so there has to be one.
+  if (m_Document->IsUntitled()) {
+    m_LastError = "Save the document first to print it";
+    return;
+  }
+  // It can't open one that needs a password.
   if (!m_Password.empty()) {
     m_LastError = "Documents protected by a password can't be printed yet";
     return;
@@ -432,6 +531,9 @@ void DocumentViewerLayer::RequestClose() {
 }
 
 void DocumentViewerLayer::RequestEditMode(bool edit) {
+  // A new document has no file to view until it's saved.
+  if (!edit && IsUntitled())
+    return;
   // Only leaving edit mode can lose anything.
   if (edit)
     SetEditMode(true);
@@ -493,6 +595,17 @@ void DocumentViewerLayer::Perform(PendingAction action,
 bool DocumentViewerLayer::Save() {
   if (!IsEditMode())
     return false;
+  // A new document asks where to go, the first time.
+  if (IsUntitled()) {
+    std::string error;
+    std::optional<std::filesystem::path> path = DocumentViewer::FileDialog::Save(
+        DocumentFilters(false),
+        DefaultFolder() / (m_Document->GetName() + m_Document->GetExtension()),
+        error);
+    if (!error.empty())
+      m_LastError = error;
+    return path && SaveAs(*path);
+  }
   bool saved = m_View->Save(m_Document->GetPath());
   if (saved)
     FE_CLI_INFO("Saved {}", m_Document->GetPath().string());
@@ -507,13 +620,24 @@ void DocumentViewerLayer::RequestSaveAs() {
 bool DocumentViewerLayer::SaveAs(const std::filesystem::path &path) {
   if (!IsEditMode() || path.empty())
     return false;
-  if (!m_View->Save(path))
+  // The dialog may leave the extension off.
+  std::filesystem::path target = path;
+  if (!target.has_extension())
+    target += m_Document->GetExtension();
+  if (!m_View->Save(target))
     return false;
   // The open document is the copy now, as in other editors.
-  m_Document->SetPath(path);
-  Application::Get().GetSettings().Set("last-open-path", path.string());
-  m_Recent.Add(path, m_View->GetPageCount(), {});
-  FE_CLI_INFO("Saved as {}", path.string());
+  const bool wasUntitled = m_Document->IsUntitled();
+  m_Document->SetPath(target);
+  Application::Get().GetSettings().Set("last-open-path", target.string());
+  m_Recent.Add(target, m_View->GetPageCount(), {});
+  if (wasUntitled) {
+    // A file now, which can be viewed read only.
+    m_View->SetViewAvailable(true);
+    m_View->SetEditAvailable(m_Loader.CanEdit(target));
+  }
+  UpdateDocumentInfo();
+  FE_CLI_INFO("Saved as {}", target.string());
   return true;
 }
 
@@ -535,8 +659,7 @@ void DocumentViewerLayer::DrawUnsavedDialog() {
     doing = "quitting";
   else if (m_Pending == PendingAction::Print)
     doing = "printing";
-  std::string name =
-      m_Document ? m_Document->GetPath().filename().string() : "the document";
+  std::string name = m_Document ? m_Document->GetName() : "the document";
   ImGui::Text("Save changes to %s before %s?", name.c_str(), doing);
   ImGui::TextDisabled(m_Pending == PendingAction::Print
                           ? "Changes that aren't saved won't be printed."
@@ -633,8 +756,12 @@ void DocumentViewerLayer::DrawSaveAsDialog() {
     return;
   // The desktop's dialog asks before replacing a file.
   std::string error;
+  std::filesystem::path start =
+      IsUntitled() ? DefaultFolder() /
+                         (m_Document->GetName() + m_Document->GetExtension())
+                   : m_Document->GetPath();
   std::optional<std::filesystem::path> path = DocumentViewer::FileDialog::Save(
-      DocumentFilters(false), m_Document->GetPath(), error);
+      DocumentFilters(false), start, error);
   if (!error.empty())
     m_LastError = error;
   if (path)
@@ -663,12 +790,22 @@ DocumentViewerLayer::DocumentFilters(bool all) const {
   return filters;
 }
 
+DocumentViewer::FileDialog::Filter
+DocumentViewerLayer::FormatFilter(size_t format) const {
+  const auto &module = m_Loader.GetModules()[format];
+  std::string extensions;
+  for (const std::string &extension : module.Extensions)
+    extensions += (extensions.empty() ? "" : ",") + extension.substr(1);
+  return {module.Name + " documents", extensions};
+}
+
 bool DocumentViewerLayer::CanEditDocument() const {
   return m_Document && m_Loader.CanEdit(m_Document->GetPath());
 }
 
 void DocumentViewerLayer::SetEditMode(bool edit) {
-  if (!m_Document || edit == IsEditMode() || (edit && !CanEditDocument()))
+  if (!m_Document || edit == IsEditMode() || (edit && !CanEditDocument()) ||
+      m_Document->IsUntitled())
     return;
 
   std::filesystem::path path = m_Document->GetPath();
@@ -732,6 +869,21 @@ void DocumentViewerLayer::OnUIRender() {
       }
   }
   DrawOpenDialog();
+  if (std::optional<std::vector<std::filesystem::path>> files =
+          m_Combine.Draw(DocumentFilters(false), m_LastError)) {
+    // All of one kind, which that kind's edit module puts together.
+    int format = m_Loader.FormatOf(files->front());
+    bool same = std::all_of(files->begin(), files->end(), [&](const auto &f) {
+      return m_Loader.FormatOf(f) == format;
+    });
+    if (format < 0 || !same)
+      m_LastError = "Files to combine must all be the same kind of document";
+    else {
+      DocumentCore::NewDocument spec;
+      spec.Sources = std::move(*files);
+      NewDocument(static_cast<size_t>(format), spec);
+    }
+  }
   DrawUnsavedDialog();
   DrawSaveAsDialog();
   DrawPasswordDialog();
@@ -756,15 +908,30 @@ void DocumentViewerLayer::OnUIRender() {
   DrawTabs();
   // Each tab's view keeps its own ImGui state (scroll, sidebar).
   ImGui::PushID(m_Active >= 0 ? static_cast<int>(m_Tabs[m_Active].Id) : 0);
-  m_View->Draw();
-  ImGui::PopID();
-  // With nothing open, the documents opened before.
+  // The template gallery, while it's open, in place of everything else.
+  DocumentViewer::TemplateGallery::Action gallery;
   DocumentViewer::StartPage::Action start;
-  if (!m_Document)
-    start = m_StartPage.Draw(m_Recent, [this](const std::filesystem::path &p) {
-      return m_Loader.CanEdit(p);
-    });
+  if (m_Templates.IsOpen()) {
+    gallery = m_Templates.Draw(m_Loader);
+  } else {
+    m_View->Draw();
+    // With nothing open, the documents opened before.
+    if (!m_Document)
+      start = m_StartPage.Draw(m_Recent, [this](const std::filesystem::path &p) {
+        return m_Loader.CanEdit(p);
+      });
+  }
+  ImGui::PopID();
   ImGui::End();
+
+  if (gallery.Type == DocumentViewer::TemplateGallery::Action::Back)
+    m_Templates.Close();
+  else if (gallery.Type == DocumentViewer::TemplateGallery::Action::Create) {
+    DocumentCore::NewDocument spec;
+    spec.Template = gallery.Template;
+    spec.Paper = DocumentViewer::PaperSize(m_Templates.GetPaper());
+    NewDocument(gallery.Format, spec);
+  }
 
   switch (start.Type) {
   case DocumentViewer::StartPage::Action::Open:
@@ -776,11 +943,16 @@ void DocumentViewerLayer::OnUIRender() {
   case DocumentViewer::StartPage::Action::OpenDialog:
     RequestOpenDialog();
     break;
+  case DocumentViewer::StartPage::Action::New:
+    ShowTemplates();
+    break;
   default:
     break;
   }
 
-  // Tabs chosen or closed in the tab bar.
+  // Tabs chosen or closed in the tab bar; either leaves the gallery.
+  if (m_SwitchTo >= 0 || m_CloseTab >= 0)
+    m_Templates.Close();
   if (m_SwitchTo >= 0)
     ActivateTab(std::exchange(m_SwitchTo, -1));
   if (m_CloseTab >= 0) {
@@ -794,6 +966,15 @@ void DocumentViewerLayer::OnUIRender() {
     RequestOpenDialog();
   if (m_View->TakePrintRequest())
     RequestPrint();
+  if (m_View->TakeNewRequest())
+    RequestNew();
+  if (m_View->TakeCombineRequest())
+    RequestCombine();
+  if (std::string status = m_View->TakeStatus(); !status.empty()) {
+    m_Status = std::move(status);
+    m_StatusTime = 6.0f;
+    m_LastError.clear();
+  }
 
   if (m_ShowPerformance)
     DrawPerformance();
@@ -911,8 +1092,9 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   // Keys typed into a text box (a note, the page number) are its own.
   if (ImGui::GetIO().WantTextInput)
     return false;
-  // While presenting, the presentation takes the keys (it ends with Esc).
-  if (m_View->IsPresenting())
+  // While presenting, the presentation takes the keys (it ends with Esc);
+  // while exporting, nothing may change the document.
+  if (m_View->IsPresenting() || m_View->IsExporting())
     return true;
 
   bool ctrl = Input::IsKeyPressed(KeyCode::RightControl) ||
@@ -923,7 +1105,16 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
   if (ctrl) {
     switch (e.GetKeyCode()) {
     case KeyCode::E:
-      RequestEditMode(!IsEditMode());
+      if (shift)
+        RequestExport();
+      else
+        RequestEditMode(!IsEditMode());
+      return true;
+    case KeyCode::N:
+      if (shift)
+        ShowTemplates();
+      else
+        RequestNew();
       return true;
     case KeyCode::S:
       if (shift)

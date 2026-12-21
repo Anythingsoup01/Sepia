@@ -20,7 +20,7 @@ namespace DocumentViewer {
 class StartPage {
 public:
   struct Action {
-    enum Kind { None, Open, OpenForEditing, OpenDialog } Type = None;
+    enum Kind { None, Open, OpenForEditing, OpenDialog, New } Type = None;
     std::filesystem::path Path;
   };
 

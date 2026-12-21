@@ -119,14 +119,22 @@ StartPage::Action StartPage::Draw(
   ImGui::TextUnformatted("Recent documents");
   ImGui::PopFont();
   const float searchWidth = font * 14.0f;
-  const float openWidth = font * Widgets::IconScale + ImGui::CalcTextSize("Open...").x +
-                          ImGui::GetStyle().FramePadding.x * 2.0f + 6.0f;
+  auto buttonWidth = [&](const char *label) {
+    return font * Widgets::IconScale + ImGui::CalcTextSize(label).x +
+           Widgets::ToolbarPadding.x * 2.0f + 6.0f;
+  };
+  const float openWidth = buttonWidth("New...") + buttonWidth("Open...") + 8.0f;
   ImGui::SameLine();
   ImGui::SetCursorPosX(left + std::max(0.0f, gridWidth - searchWidth - openWidth - 8.0f));
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   ImGui::SetNextItemWidth(searchWidth);
   const std::string hint = std::string(Icons::Search) + "  Search";
   ImGui::InputTextWithHint("##recent-search", hint.c_str(), m_Search, sizeof(m_Search));
+  ImGui::SameLine(0.0f, 8.0f);
+  if (Widgets::IconLabelButton(Icons::FilePlusCorner, "New...",
+                               "Start a new document, blank or from a template "
+                               "(Ctrl+N)"))
+    action.Type = Action::New;
   ImGui::SameLine(0.0f, 8.0f);
   if (Widgets::IconLabelButton(Icons::FolderOpen, "Open...", "Open a document (Ctrl+O)"))
     action.Type = Action::OpenDialog;
@@ -137,7 +145,8 @@ StartPage::Action StartPage::Draw(
     ImGui::Dummy(ImVec2(0, font * 6.0f));
     const char *lines[] = {"No recent documents",
                            "Documents you open will show up here. You can "
-                           "also drop a file on the window."};
+                           "also drop a file on the window, or start a new "
+                           "one with New."};
     ImGui::PushFont(nullptr, font * 3.0f);
     float w = ImGui::CalcTextSize(Icons::FileText).x;
     ImGui::SetCursorPosX(left + (gridWidth - w) * 0.5f);

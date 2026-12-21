@@ -1,5 +1,6 @@
 #include "PDFEdit/PDFEditModule.h"
 #include "PDFEdit/PDFEditDocument.h"
+#include "PDFEdit/PDFTemplates.h"
 
 namespace PDFEdit {
 
@@ -11,6 +12,18 @@ DocumentCore::OpenResult PDFEditModule::Open(const std::filesystem::path &path,
                                              const std::string &password) {
   DocumentCore::OpenResult result;
   result.Document = PDFEditDocument::Open(path, result.Error, password);
+  return result;
+}
+
+std::vector<DocumentCore::DocumentTemplate>
+PDFEditModule::GetTemplates() const {
+  return Templates::List();
+}
+
+DocumentCore::OpenResult
+PDFEditModule::Create(const DocumentCore::NewDocument &spec) {
+  DocumentCore::OpenResult result;
+  result.Document = PDFEditDocument::Create(spec, result.Error, result.Message);
   return result;
 }
 

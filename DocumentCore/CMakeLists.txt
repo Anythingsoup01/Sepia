@@ -7,6 +7,7 @@ src/DocumentCore/Document.cpp
 src/DocumentCore/Fonts.cpp
 src/DocumentCore/Annotation.h
 src/DocumentCore/AnnotationFile.h
+src/DocumentCore/AnnotationShapes.h
 src/DocumentCore/Document.h
 src/DocumentCore/Edit.h
 src/DocumentCore/Fonts.h

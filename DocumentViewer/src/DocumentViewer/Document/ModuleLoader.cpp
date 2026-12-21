@@ -52,7 +52,8 @@ static std::string ToLower(std::string text) {
 ModuleLoader::ModuleLoader() {
   // Which module opens which files. Only this table is known up front: a
   // module's library is not touched until a matching file is opened.
-  m_Modules.push_back({{".pdf"}, {"PDFModule", {}}, {"PDFEditModule", {}}});
+  m_Modules.push_back(
+      {"PDF", {".pdf"}, {"PDFModule", {}}, {"PDFEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. DOCUMENTVIEWER_MODULE_PATH, colon separated, to test other builds
@@ -163,6 +164,55 @@ ModuleLoader::FindModule(const std::filesystem::path &path) const {
   return nullptr;
 }
 
+int ModuleLoader::FormatOf(const std::filesystem::path &path) const {
+  return FormatOfExtension(path.extension().string());
+}
+
+int ModuleLoader::FormatOfExtension(const std::string &extension) const {
+  std::string lower = ToLower(extension);
+  for (size_t i = 0; i < m_Modules.size(); ++i)
+    if (std::find(m_Modules[i].Extensions.begin(), m_Modules[i].Extensions.end(),
+                  lower) != m_Modules[i].Extensions.end())
+      return static_cast<int>(i);
+  return -1;
+}
+
+ModuleLoader::TemplateList ModuleLoader::GetTemplates(size_t format) {
+  TemplateList list;
+  if (format >= m_Modules.size() || m_Modules[format].Edit.Name.empty()) {
+    list.Error = "This kind of document can't be made here";
+    return list;
+  }
+  list.Module = Load(m_Modules[format].Edit, list.Error);
+  if (list.Module)
+    list.Templates = list.Module->Get().GetTemplates();
+  return list;
+}
+
+OpenDocumentResult ModuleLoader::Create(size_t format,
+                                        const DocumentCore::NewDocument &spec) {
+  if (format >= m_Modules.size() || m_Modules[format].Edit.Name.empty())
+    return {nullptr, "This kind of document can't be made here"};
+  std::string error;
+  std::shared_ptr<LoadedModule> module = Load(m_Modules[format].Edit, error);
+  if (!module)
+    return {nullptr, error};
+  DocumentCore::OpenResult result = module->Get().Create(spec);
+  if (!result.Document)
+    return {nullptr, !result.Message.empty()
+                         ? result.Message
+                         : DocumentCore::OpenErrorToString(result.Error)};
+  if (!result.Document->AsEditable()) {
+    result.Document.reset();
+    return {nullptr, module->GetPath().string() + " is not an edit module"};
+  }
+  auto document = std::make_unique<Document>(std::move(module),
+                                             std::move(result.Document),
+                                             std::filesystem::path());
+  document->SetExtension(m_Modules[format].Extensions.front());
+  return {std::move(document), {}};
+}
+
 bool ModuleLoader::CanEdit(const std::filesystem::path &path) const {
   const ModuleInfo *info = FindModule(path);
   return info && !info->Edit.Name.empty();
@@ -192,7 +242,10 @@ OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path,
   // again unless another document still uses it.
   DocumentCore::OpenResult result = module->Get().Open(path, password);
   if (!result.Document)
-    return {nullptr, DocumentCore::OpenErrorToString(result.Error),
+    return {nullptr,
+            !result.Message.empty()
+                ? result.Message
+                : DocumentCore::OpenErrorToString(result.Error),
             result.Error == DocumentCore::OpenError::PasswordRequired};
 
   if (mode == OpenMode::Edit && !result.Document->AsEditable()) {
@@ -201,9 +254,10 @@ OpenDocumentResult ModuleLoader::Open(const std::filesystem::path &path,
     return {nullptr, module->GetPath().string() + " is not an edit module"};
   }
 
-  return {std::make_unique<Document>(std::move(module),
-                                     std::move(result.Document), path),
-          {}};
+  auto document = std::make_unique<Document>(std::move(module),
+                                             std::move(result.Document), path);
+  document->SetExtension(ToLower(path.extension().string()));
+  return {std::move(document), {}};
 }
 
 bool ModuleLoader::IsLoaded(const std::string &libraryName) const {

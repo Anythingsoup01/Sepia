@@ -76,6 +76,12 @@ void PageSidebar::DrawPageMenu(uint32_t page, SidebarAction &action) {
   std::snprintf(label, sizeof(label), "Delete %zu %s", count, pages);
   if (ImGui::MenuItem(label, "Delete", false, count < m_Selected.size()))
     action = {SidebarAction::Delete, page};
+  std::snprintf(label, sizeof(label), "Extract %zu %s...", count, pages);
+  if (ImGui::MenuItem(label))
+    action = {SidebarAction::Extract, page};
+  if (ImGui::MenuItem("Split Before Selected Pages...", nullptr, false,
+                      GetSelection().back() > 0))
+    action = {SidebarAction::Split, page};
   ImGui::Separator();
   if (ImGui::MenuItem("Insert Blank Page Before"))
     action = {SidebarAction::InsertBlank, page};

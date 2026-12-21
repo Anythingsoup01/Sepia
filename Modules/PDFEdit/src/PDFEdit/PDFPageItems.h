@@ -22,6 +22,10 @@ void AddText(QPDF &pdf, const DocumentCore::PageItem &item);
 // file is a PNG or JPEG's bytes.
 void AddImage(QPDF &pdf, uint32_t page, float x, float y,
               const std::string &file);
+// A block of solid colour (0xRRGGBB) filling box: a picture, so it can be
+// moved, resized and deleted like one.
+void AddColorBlock(QPDF &pdf, uint32_t page, const DocumentCore::Rect &box,
+                   uint32_t rgb);
 void Update(QPDF &pdf, uint32_t index, const DocumentCore::PageItem &item);
 void Remove(QPDF &pdf, uint32_t index);
 

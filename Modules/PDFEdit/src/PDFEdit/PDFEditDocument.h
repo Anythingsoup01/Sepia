@@ -31,6 +31,11 @@ public:
   static std::unique_ptr<PDFEditDocument>
   Open(const std::filesystem::path &path, DocumentCore::OpenError &error,
        const std::string &password = {});
+  // A new document, from a template or by combining files; not yet saved
+  // anywhere. Error, and message where there's more to say, on failure.
+  static std::unique_ptr<PDFEditDocument>
+  Create(const DocumentCore::NewDocument &spec, DocumentCore::OpenError &error,
+         std::string &message);
   ~PDFEditDocument() override;
 
   // IDocument, from the view side
@@ -61,6 +66,10 @@ public:
   bool InsertPagesFrom(const std::filesystem::path &source, uint32_t at,
                        DocumentCore::PageMap &map,
                        std::string &error) override;
+
+  bool ExtractPages(const std::vector<DocumentCore::PageGroup> &groups,
+                    const std::vector<DocumentCore::Annotation> &annotations,
+                    std::string &error) override;
 
   void GetForm(std::vector<DocumentCore::FormField> &fields,
                std::vector<DocumentCore::FormWidget> &widgets) override;
@@ -105,8 +114,11 @@ private:
   bool Edit(const std::function<void(QPDF &)> &edit,
             DocumentCore::PageMap *map, std::string &error);
   void TrimUndo();
-  // Takes the annotations out of the working copy, and reads the sidecar.
-  void LoadAnnotationsOnOpen();
+  // Takes the annotations out of the working copy, and reads the sidecar
+  // (a new document has none).
+  void LoadAnnotationsOnOpen(bool sidecar = true);
+  // The working copy with these annotations written into it, for saving.
+  Bytes WithAnnotations(const std::vector<DocumentCore::Annotation> &annotations);
   // The words under each highlight read from the PDF, for the viewer.
   void FillQuotes();
   static Bytes Write(QPDF &pdf);

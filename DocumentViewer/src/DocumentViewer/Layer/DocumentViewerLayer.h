@@ -3,8 +3,10 @@
 #include "DocumentViewer/Document/ModuleLoader.h"
 #include "DocumentViewer/Document/RecentDocuments.h"
 #include "DocumentViewer/UI/FileDialog.h"
+#include "DocumentViewer/View/CombineDialog.h"
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/View/StartPage.h"
+#include "DocumentViewer/View/TemplateGallery.h"
 
 #include "Ferret/Core/Event/ApplicationEvent.h"
 #include "Ferret/Core/Event/Event.h"
@@ -39,6 +41,17 @@ public:
                     DocumentViewer::OpenMode mode = DocumentViewer::OpenMode::View,
                     const std::string &password = {}, bool inPlace = false);
   void CloseDocument();
+  // A new document of a format (an index into the loader's modules), in a
+  // new tab, open for editing and not saved anywhere yet.
+  void NewDocument(size_t format, const DocumentCore::NewDocument &spec);
+
+  // New: with a document open, a blank one of its kind; otherwise the
+  // template gallery, which ShowTemplates opens anyway.
+  void RequestNew();
+  void ShowTemplates();
+  // The dialog for choosing files to combine into a new document.
+  void RequestCombine();
+  void RequestExport() { m_View->OpenExport(); }
   // Edit mode reopens the open document with its format's edit module, and
   // leaving it reopens it with the view module, keeping the place. If the
   // other module can't open it, the document stays open as it was.
@@ -58,6 +71,8 @@ public:
   void RequestExit();
 
   bool IsEditMode() const { return m_Document && m_Document->IsEditable(); }
+  // A new document that hasn't been saved yet.
+  bool IsUntitled() const { return m_Document && m_Document->IsUntitled(); }
   bool CanEditDocument() const;
   bool IsModified() const { return m_View->IsModified(); }
   // Saves over the document's file; Save As asks where to save a copy, which
@@ -82,6 +97,12 @@ private:
   void DrawSaveAsDialog();
   // File dialog filters for the formats there are modules for.
   std::vector<DocumentViewer::FileDialog::Filter> DocumentFilters(bool all) const;
+  // The filter for one format ("PDF documents", "pdf").
+  DocumentViewer::FileDialog::Filter FormatFilter(size_t format) const;
+  // Tells the view the document's name, folder and format.
+  void UpdateDocumentInfo();
+  // Where new documents are saved first: ~/Documents, or home.
+  std::filesystem::path DefaultFolder() const;
 
   void DrawOpenDialog();
   void DrawPerformance();
@@ -145,6 +166,11 @@ private:
   std::filesystem::path m_StartupPath;
   DocumentViewer::RecentDocuments m_Recent;
   DocumentViewer::StartPage m_StartPage;
+  DocumentViewer::TemplateGallery m_Templates;
+  DocumentViewer::CombineDialog m_Combine;
+  // New documents made so far, to number them: blank or from a template,
+  // and combined from files.
+  int m_Untitled = 0, m_Combined = 0;
   bool m_OpenDialogRequested = false;
 
   PendingAction m_Pending = PendingAction::None;

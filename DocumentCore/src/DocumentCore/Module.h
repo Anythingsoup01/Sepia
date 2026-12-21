@@ -4,7 +4,9 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace DocumentCore {
 
@@ -22,6 +24,26 @@ const char *OpenErrorToString(OpenError error);
 struct OpenResult {
   std::unique_ptr<IDocument> Document; // Null when Error is not None
   OpenError Error = OpenError::None;
+  // More about what went wrong, for the user, when there's more to say than
+  // Error does (which file of several couldn't be read, say). May be empty.
+  std::string Message;
+};
+
+// A starting point for a new document, which an edit module offers: a
+// resume, a flyer, a letter.
+struct DocumentTemplate {
+  std::string Id;          // The module's own name for it, for Create
+  std::string Name;        // "Resume"
+  std::string Description; // A line about it, for the gallery
+};
+
+// What a new document starts as: a template's pages (an empty Template is
+// one blank page) on paper of the given size, or, with Sources, every page
+// of those files in order (they're combined, and Template is not used).
+struct NewDocument {
+  std::string Template;
+  PageSize Paper{612.0f, 792.0f}; // US Letter
+  std::vector<std::filesystem::path> Sources;
 };
 
 // One file format (PDF, and later others). Each format has a view module,
@@ -47,6 +69,19 @@ public:
   virtual OpenResult Open(const std::filesystem::path &path,
                           const std::string &password) = 0;
   OpenResult Open(const std::filesystem::path &path) { return Open(path, {}); }
+
+  // New documents, which only edit modules make. The templates offered, in
+  // the order to show them; the blank document isn't one of them.
+  virtual std::vector<DocumentTemplate> GetTemplates() const { return {}; }
+  // A new document, not yet saved anywhere: its GetPath is empty until it's
+  // saved, and it starts with nothing to save. It is an IEditableDocument.
+  virtual OpenResult Create(const NewDocument &spec) {
+    (void)spec;
+    OpenResult result;
+    result.Error = OpenError::Unsupported;
+    result.Message = "This kind of document can't be made here";
+    return result;
+  }
 };
 
 } // namespace DocumentCore
@@ -66,7 +101,8 @@ public:
 // 11: IDocument::GetLinks and GetOutline
 // 12: passwords for IDocumentModule::Open
 // 13: more annotation types (text marks, shapes, ink)
-#define DOCUMENT_MODULE_API_VERSION 13
+// 14: new documents (templates, combining files), extracting pages
+#define DOCUMENT_MODULE_API_VERSION 14
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

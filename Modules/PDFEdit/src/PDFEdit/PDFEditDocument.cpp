@@ -3,6 +3,7 @@
 #include "PDFEdit/PDFForms.h"
 #include "PDFEdit/PDFPageItems.h"
 #include "PDFEdit/PDFPageText.h"
+#include "PDFEdit/PDFTemplates.h"
 #include "PDFEdit/PDFText.h"
 
 #include "DocumentCore/Fonts.h"
@@ -14,6 +15,7 @@
 #include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFWriter.hh>
 
 #include <algorithm>
@@ -21,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -44,6 +47,133 @@ static std::set<uint32_t> ValidPages(const std::vector<uint32_t> &pages,
     if (page < count)
       valid.insert(page);
   return valid;
+}
+
+// Appends pages of from (by index, in the order given) to the end of to,
+// moving their form fields and links over properly. from must outlive
+// writing to: pages are copied from it as the file is written.
+static void CopyPages(QPDF &to, QPDF &from,
+                      const std::vector<uint32_t> &pages) {
+  QPDFPageDocumentHelper helper(to);
+  std::vector<QPDFPageObjectHelper> copying =
+      QPDFPageDocumentHelper(from).getAllPages();
+  QPDFAcroFormDocumentHelper fromForms(from);
+  QPDFAcroFormDocumentHelper toForms(to);
+  for (uint32_t page : pages) {
+    if (page >= copying.size())
+      throw std::runtime_error("That page no longer exists.");
+    helper.addPage(copying[page], false);
+    // The copy, not the page passed in, is what is in this file now.
+    QPDFObjectHandle copy = to.getAllPages().back();
+    toForms.fixCopiedAnnotations(copy, copying[page].getObjectHandle(),
+                                 fromForms);
+  }
+}
+
+// Writes bytes to path through a hidden temporary file in the same folder,
+// renamed over it, so a crash or full disk never leaves half a file. A file
+// already there keeps its permissions.
+static bool WriteFile(const std::filesystem::path &path,
+                      const std::string &bytes, std::string &error) {
+  std::filesystem::path temp =
+      path.parent_path() / ("." + path.filename().string() + ".saving");
+  {
+    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    file.close();
+    if (!file) {
+      std::error_code ignored;
+      std::filesystem::remove(temp, ignored);
+      error = "Couldn't write " + path.string();
+      return false;
+    }
+  }
+
+  std::error_code ec;
+  auto status = std::filesystem::status(path, ec);
+  if (!ec && std::filesystem::exists(status))
+    std::filesystem::permissions(temp, status.permissions(), ec);
+
+  std::filesystem::rename(temp, path, ec);
+  if (ec) {
+    std::error_code ignored;
+    std::filesystem::remove(temp, ignored);
+    error = "Couldn't save " + path.string() + ": " + ec.message();
+    return false;
+  }
+  return true;
+}
+
+std::unique_ptr<PDFEditDocument>
+PDFEditDocument::Create(const DocumentCore::NewDocument &spec,
+                        DocumentCore::OpenError &error, std::string &message) {
+  Bytes bytes;
+  try {
+    // The files combined are read before the new document, so they outlive
+    // it: its pages are copied from them as it's written.
+    std::vector<std::unique_ptr<QPDF>> sources;
+    QPDF pdf;
+    pdf.setSuppressWarnings(true);
+    pdf.emptyPDF();
+    if (!spec.Sources.empty()) {
+      for (const std::filesystem::path &path : spec.Sources) {
+        auto from = std::make_unique<QPDF>();
+        from->setSuppressWarnings(true);
+        const std::string name = path.filename().string();
+        try {
+          from->processFile(path.c_str());
+        } catch (const QPDFExc &e) {
+          error = e.getErrorCode() == qpdf_e_password
+                      ? DocumentCore::OpenError::PasswordRequired
+                      : DocumentCore::OpenError::InvalidFormat;
+          message = e.getErrorCode() == qpdf_e_password
+                        ? name + " is protected by a password, so it can't "
+                                 "be combined."
+                        : "Couldn't read " + name + ": " + e.what();
+          return nullptr;
+        } catch (const std::exception &e) {
+          std::error_code ec;
+          error = std::filesystem::exists(path, ec)
+                      ? DocumentCore::OpenError::Unknown
+                      : DocumentCore::OpenError::FileNotFound;
+          message = error == DocumentCore::OpenError::FileNotFound
+                        ? name + " is no longer there."
+                        : "Couldn't read " + name + ": " + e.what();
+          return nullptr;
+        }
+        std::vector<uint32_t> all(from->getAllPages().size());
+        std::iota(all.begin(), all.end(), 0u);
+        if (all.empty()) {
+          error = DocumentCore::OpenError::InvalidFormat;
+          message = name + " has no pages.";
+          return nullptr;
+        }
+        CopyPages(pdf, *from, all);
+        sources.push_back(std::move(from));
+      }
+    } else {
+      Templates::Build(pdf, spec.Template, spec.Paper);
+    }
+    bytes = Write(pdf);
+  } catch (const std::exception &e) {
+    error = DocumentCore::OpenError::Unknown;
+    message = std::string("Couldn't make the document: ") + e.what();
+    return nullptr;
+  }
+
+  std::unique_ptr<PDFEditDocument> document(new PDFEditDocument());
+  if (!document->Load(bytes, message)) {
+    error = DocumentCore::OpenError::Unknown;
+    return nullptr;
+  }
+  // The combined files' highlights and notes come too.
+  document->LoadAnnotationsOnOpen(false);
+  // A template starts with nothing to save, as in office suites. Files
+  // combined are work that closing would lose, so they start unsaved.
+  if (spec.Sources.empty())
+    document->m_Saved = document->m_Bytes;
+  error = DocumentCore::OpenError::None;
+  return document;
 }
 
 std::unique_ptr<PDFEditDocument>
@@ -96,7 +226,7 @@ PDFEditDocument::Bytes PDFEditDocument::Write(QPDF &pdf) {
       reinterpret_cast<const char *>(buffer->getBuffer()), buffer->getSize());
 }
 
-void PDFEditDocument::LoadAnnotationsOnOpen() {
+void PDFEditDocument::LoadAnnotationsOnOpen(bool sidecar) {
   // Not an edit: the working copy starts without them, as if saved so.
   try {
     if (PDF::Annotations::Extract(*m_Pdf, m_Annotations, m_Sources) > 0) {
@@ -112,15 +242,18 @@ void PDFEditDocument::LoadAnnotationsOnOpen() {
     Load(m_Bytes, ignored);
   }
   FillQuotes();
+  if (!sidecar)
+    return;
 
-  std::vector<DocumentCore::Annotation> sidecar;
+  std::vector<DocumentCore::Annotation> fromSidecar;
   if (!DocumentCore::AnnotationFile::Load(
-          DocumentCore::AnnotationFile::For(m_Path), sidecar, m_SidecarError)) {
+          DocumentCore::AnnotationFile::For(m_Path), fromSidecar,
+          m_SidecarError)) {
     m_SidecarError += ". Its annotations aren't shown, and the file is kept.";
     return;
   }
-  m_SidecarPending = !sidecar.empty();
-  for (DocumentCore::Annotation &a : sidecar) {
+  m_SidecarPending = !fromSidecar.empty();
+  for (DocumentCore::Annotation &a : fromSidecar) {
     a.SourceKey = 0; // New to the PDF
     m_Annotations.push_back(std::move(a));
   }
@@ -592,55 +725,86 @@ bool PDFEditDocument::Redo(std::string &error) {
   return true;
 }
 
+PDFEditDocument::Bytes PDFEditDocument::WithAnnotations(
+    const std::vector<DocumentCore::Annotation> &annotations) {
+  // A copy made for writing: the working copy stays without them, as the
+  // viewer draws them.
+  QPDF pdf;
+  pdf.setSuppressWarnings(true);
+  std::string name = m_Path.empty() ? "untitled.pdf" : m_Path.filename().string();
+  pdf.processMemoryFile(name.c_str(), m_Bytes->data(), m_Bytes->size(),
+                        m_Password.empty() ? nullptr : m_Password.c_str());
+  PDF::Annotations::Write(pdf, annotations, m_Sources);
+  return Write(pdf);
+}
+
+bool PDFEditDocument::ExtractPages(
+    const std::vector<DocumentCore::PageGroup> &groups,
+    const std::vector<DocumentCore::Annotation> &annotations,
+    std::string &error) {
+  if (groups.empty()) {
+    error = "No pages to extract";
+    return false;
+  }
+  const uint32_t count = GetPageCount();
+  for (const DocumentCore::PageGroup &group : groups) {
+    if (group.Pages.empty() || group.Path.empty()) {
+      error = "No pages to extract";
+      return false;
+    }
+    for (uint32_t page : group.Pages)
+      if (page >= count) {
+        error = "That page no longer exists.";
+        return false;
+      }
+  }
+
+  try {
+    // Read once, with the annotations in, and copied from for each file.
+    Bytes withAnnotations = WithAnnotations(annotations);
+    QPDF source;
+    source.setSuppressWarnings(true);
+    source.processMemoryFile("source.pdf", withAnnotations->data(),
+                             withAnnotations->size(),
+                             m_Password.empty() ? nullptr : m_Password.c_str());
+    for (const DocumentCore::PageGroup &group : groups) {
+      QPDF pdf;
+      pdf.setSuppressWarnings(true);
+      pdf.emptyPDF();
+      CopyPages(pdf, source, group.Pages);
+      QPDFWriter writer(pdf);
+      writer.setOutputMemory();
+      // Pages from a protected document stay protected, with the same
+      // password.
+      if (!m_Password.empty())
+        writer.copyEncryptionParameters(source);
+      writer.write();
+      std::shared_ptr<Buffer> buffer = writer.getBufferSharedPointer();
+      std::string bytes(reinterpret_cast<const char *>(buffer->getBuffer()),
+                        buffer->getSize());
+      if (!WriteFile(group.Path, bytes, error))
+        return false;
+    }
+  } catch (const std::exception &e) {
+    error = std::string("Couldn't extract the pages: ") + e.what();
+    return false;
+  }
+  return true;
+}
+
 bool PDFEditDocument::Save(
     const std::filesystem::path &path,
     const std::vector<DocumentCore::Annotation> &annotations,
     std::string &error) {
-  // The working copy plus the annotations, in a copy made for writing: the
-  // working copy stays without them, as the viewer draws them.
   Bytes bytes;
   try {
-    QPDF pdf;
-    pdf.setSuppressWarnings(true);
-    pdf.processMemoryFile(path.filename().string().c_str(), m_Bytes->data(),
-                          m_Bytes->size(),
-                          m_Password.empty() ? nullptr : m_Password.c_str());
-    PDF::Annotations::Write(pdf, annotations, m_Sources);
-    bytes = Write(pdf);
+    bytes = WithAnnotations(annotations);
   } catch (const std::exception &e) {
     error = std::string("Couldn't write the annotations: ") + e.what();
     return false;
   }
-
-  // A hidden temporary file in the same folder, renamed over the target, so
-  // a crash or full disk never leaves half a PDF.
-  std::filesystem::path temp =
-      path.parent_path() / ("." + path.filename().string() + ".saving");
-  {
-    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
-    file.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
-    file.close();
-    if (!file) {
-      std::error_code ignored;
-      std::filesystem::remove(temp, ignored);
-      error = "Couldn't write " + path.string();
-      return false;
-    }
-  }
-
-  std::error_code ec;
-  // Keep the file's permissions when saving over it.
-  auto status = std::filesystem::status(path, ec);
-  if (!ec && std::filesystem::exists(status))
-    std::filesystem::permissions(temp, status.permissions(), ec);
-
-  std::filesystem::rename(temp, path, ec);
-  if (ec) {
-    std::error_code ignored;
-    std::filesystem::remove(temp, ignored);
-    error = "Couldn't save " + path.string() + ": " + ec.message();
+  if (!WriteFile(path, *bytes, error))
     return false;
-  }
 
   // The file now holds every annotation, so a sidecar beside it would draw
   // them twice in view mode. One that couldn't be read is kept, unless this

@@ -7,6 +7,7 @@
 #include "DocumentViewer/View/PageSidebar.h"
 #include "DocumentViewer/View/RenderWorker.h"
 #include "DocumentViewer/View/TextSelection.h"
+#include "DocumentViewer/UI/FileDialog.h"
 
 #include <imgui.h>
 
@@ -90,6 +91,9 @@ public:
 
   uint32_t GetPageCount() const { return m_Layout.GetCount(); }
   uint32_t GetCurrentPage() const { return m_CurrentPage; } // 0 based
+  DocumentCore::PageSize GetPageSize(uint32_t page) const {
+    return m_Layout.GetSize(page);
+  }
   void GoToPage(uint32_t page);
   void ScrollByPage(int direction); // +1 down a screen, -1 up a screen
   // A link's or contents entry's destination; Back returns from it.
@@ -124,6 +128,14 @@ public:
   bool AnnotationsShown() const { return IsEditing() || m_ShowAnnotations; }
   // Whether this kind of document has an edit module, for the Edit button.
   void SetEditAvailable(bool available) { m_EditAvailable = available; }
+  // False for a new document not saved yet, which can't be reopened for
+  // viewing until it's a file.
+  void SetViewAvailable(bool available) { m_ViewAvailable = available; }
+  // What the document is called (its file name without the extension),
+  // where new files made from it go first, and its format, for the files
+  // extracting and splitting make.
+  void SetDocumentInfo(std::string name, std::filesystem::path folder,
+                       FileDialog::Filter format);
   // The mode the user asked for with the Edit button, once.
   std::optional<bool> TakeEditRequest() {
     return std::exchange(m_EditRequest, std::nullopt);
@@ -133,6 +145,11 @@ public:
   bool TakeOpenRequest() {
     return std::exchange(m_OpenRequested, false);
   }
+  // The toolbar's New and Combine buttons, once each.
+  bool TakeNewRequest() { return std::exchange(m_NewRequested, false); }
+  bool TakeCombineRequest() { return std::exchange(m_CombineRequested, false); }
+  // A passing message for the owner to show (pages exported), once.
+  std::string TakeStatus() { return std::exchange(m_Status, {}); }
 
   // Tools come from the edit module's features.
   bool HasTool(EditTool tool) const;
@@ -156,6 +173,16 @@ public:
   void DeletePages();
   void InsertBlankPage(uint32_t before);
   void InsertPagesFromFile(uint32_t before); // Asks for the file
+
+  // Extracting, splitting and exporting (DocumentViewExport.cpp). Extract
+  // asks where to save the selected pages (or the current one) as a new
+  // file; Split and Export open their dialogs. Exporting works while
+  // viewing too, a few pages each frame; nothing else may change the
+  // document until it's done.
+  void ExtractPages();
+  void OpenSplit();
+  void OpenExport();
+  bool IsExporting() const { return m_Export.has_value(); }
 
   // Edits not yet saved: page edits and annotation changes.
   bool IsModified() const;
@@ -249,6 +276,13 @@ private:
   void InsertPages(uint32_t before, const std::filesystem::path &source);
   void HandleSidebarAction(const SidebarAction &action);
   void DrawInsertDialog();
+  // DocumentViewExport.cpp
+  void DrawExtractDialog();
+  void DrawSplitDialog();
+  void DrawExportDialog();
+  void DrawExportProgress();
+  void StepExport(); // Some more of the export, while there's time
+  void FinishExport(bool cancelled);
   void ForgetMissingSelection();
 
   void DrawToolbar();
@@ -439,6 +473,47 @@ private:
   std::optional<bool> m_EditRequest;
   bool m_OpenRequested = false;
   bool m_PrintRequested = false;
+  bool m_NewRequested = false;
+  bool m_CombineRequested = false;
+  bool m_ViewAvailable = true;
+  std::string m_Status;
+  std::string m_Name = "document";
+  std::filesystem::path m_Folder;
+  FileDialog::Filter m_Format{"PDF documents", "pdf"};
+
+  // Extracting and splitting
+  bool m_ExtractRequested = false;
+  bool m_SplitRequested = false;
+  struct SplitSettings {
+    enum Kind { EveryN, AtSelection, SinglePages } Type = EveryN;
+    int Every = 1;
+    char Base[256] = {};
+    std::filesystem::path Folder;
+  } m_Split;
+  // Exporting pages as pictures or text
+  bool m_ExportRequested = false;
+  struct ExportSettings {
+    enum Kind { PNG, JPEG, Text } Type = PNG;
+    enum Range { All, Current, Selected, Typed } Which = All;
+    char Pages[128] = {};
+    int Dpi = 150;
+    int Quality = 90;
+  } m_ExportSettings;
+  struct ExportJob {
+    ExportSettings::Kind Type = ExportSettings::PNG;
+    std::vector<uint32_t> Pages;
+    size_t Next = 0;
+    float Scale = 1.0f;
+    int Quality = 90;
+    // Pictures: one file, or one a page in Folder named Base-<page>.
+    std::filesystem::path File;
+    std::filesystem::path Folder;
+    std::string Base;
+    int Digits = 1;
+    std::string Text; // Text: built up, written at the end
+    bool ProgressShown = false;
+  };
+  std::optional<ExportJob> m_Export;
   float m_ToolbarWidths[2] = {}; // Each row's, as last drawn, to centre it
   float m_SectionsWidth = 0.0f;  // The section tabs', as last drawn
   ToolbarSection m_Section = ToolbarSection::Home;

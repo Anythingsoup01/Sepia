@@ -43,7 +43,17 @@ public:
   DocumentCore::IDocument &Get() { return *m_Document; }
   // True when opened by an edit module.
   bool IsEditable() const { return m_Document->AsEditable() != nullptr; }
+  // Empty for a new document that hasn't been saved yet.
   const std::filesystem::path &GetPath() const { return m_Path; }
+  bool IsUntitled() const { return m_Path.empty(); }
+  // What to call it: its file's name, or for a new one "Untitled 1".
+  std::string GetName() const {
+    return m_Path.empty() ? m_Untitled : m_Path.filename().string();
+  }
+  void SetUntitledName(std::string name) { m_Untitled = std::move(name); }
+  // The format's extension, with the dot: what saving it would add.
+  const std::string &GetExtension() const { return m_Extension; }
+  void SetExtension(std::string extension) { m_Extension = std::move(extension); }
   // After Save As: the document now belongs to the new file.
   void SetPath(std::filesystem::path path) { m_Path = std::move(path); }
 
@@ -51,6 +61,8 @@ private:
   std::shared_ptr<LoadedModule> m_Module; // Must stay first
   std::unique_ptr<DocumentCore::IDocument> m_Document;
   std::filesystem::path m_Path;
+  std::string m_Untitled = "Untitled";
+  std::string m_Extension;
 };
 
 enum class OpenMode {
@@ -86,6 +98,7 @@ public:
     std::weak_ptr<LoadedModule> Loaded; // Empty while unloaded
   };
   struct ModuleInfo {
+    std::string Name;                    // The format: "PDF"
     std::vector<std::string> Extensions; // Lowercase, with the dot
     Library View;
     Library Edit; // Empty Name: the format can't be edited
@@ -98,6 +111,21 @@ public:
   }
   // True if files like path have an edit module.
   bool CanEdit(const std::filesystem::path &path) const;
+  // The format of files like path, as an index into GetModules, or -1.
+  int FormatOf(const std::filesystem::path &path) const;
+  // The same, by an extension with its dot (".pdf").
+  int FormatOfExtension(const std::string &extension) const;
+
+  // New documents, which a format's edit module makes. Its templates load
+  // the module, which stays loaded while Module is held.
+  struct TemplateList {
+    std::shared_ptr<LoadedModule> Module; // Null if it couldn't be loaded
+    std::vector<DocumentCore::DocumentTemplate> Templates;
+    std::string Error;
+  };
+  TemplateList GetTemplates(size_t format);
+  // A new document of the format, open for editing, with no path yet.
+  OpenDocumentResult Create(size_t format, const DocumentCore::NewDocument &spec);
 
 private:
   const ModuleInfo *FindModule(const std::filesystem::path &path) const;

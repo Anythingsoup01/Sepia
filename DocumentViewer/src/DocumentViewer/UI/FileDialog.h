@@ -23,6 +23,13 @@ void Quit();
 std::optional<std::filesystem::path> Open(const std::vector<Filter> &filters,
                                           const std::filesystem::path &start,
                                           std::string &error);
+// Several files at once; empty if the dialog was cancelled.
+std::vector<std::filesystem::path> OpenMany(const std::vector<Filter> &filters,
+                                            const std::filesystem::path &start,
+                                            std::string &error);
+// A folder.
+std::optional<std::filesystem::path> PickFolder(const std::filesystem::path &start,
+                                                std::string &error);
 std::optional<std::filesystem::path> Save(const std::vector<Filter> &filters,
                                           const std::filesystem::path &start,
                                           std::string &error);

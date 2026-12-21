@@ -20,6 +20,14 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
   app->PushLayer(layer);
   app->SetMenubarCallback([layer]() {
     if (ImGui::BeginMenu("File")) {
+      // With a document open, another of its kind; otherwise the templates.
+      if (ImGui::MenuItem("New", "Ctrl+N"))
+        layer->RequestNew();
+      if (ImGui::MenuItem("New from Template...", "Ctrl+Shift+N"))
+        layer->ShowTemplates();
+      if (ImGui::MenuItem("Combine Files..."))
+        layer->RequestCombine();
+      ImGui::Separator();
       if (ImGui::MenuItem("Open...", "Ctrl+O"))
         layer->RequestOpenDialog();
       const auto &recent = layer->GetRecent().GetEntries();
@@ -34,11 +42,15 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         ImGui::EndMenu();
       }
       if (ImGui::MenuItem("Save", "Ctrl+S", false,
-                          layer->IsEditMode() && layer->IsModified()))
+                          layer->IsEditMode() &&
+                              (layer->IsModified() || layer->IsUntitled())))
         layer->Save();
       if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false,
                           layer->IsEditMode()))
         layer->RequestSaveAs();
+      if (ImGui::MenuItem("Export...", "Ctrl+Shift+E", false,
+                          layer->HasDocument() && !layer->GetView().IsExporting()))
+        layer->RequestExport();
       if (ImGui::MenuItem("Print...", "Ctrl+P", false, layer->HasDocument()))
         layer->RequestPrint();
       ImGui::Separator();
@@ -72,7 +84,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       ImGui::Separator();
       // Reopens the document with its edit module, or back with the viewer.
       if (ImGui::MenuItem("Edit Mode", "Ctrl+E", layer->IsEditMode(),
-                          layer->CanEditDocument()))
+                          layer->CanEditDocument() && !layer->IsUntitled()))
         layer->RequestEditMode(!layer->IsEditMode());
       using DocumentViewer::EditTool;
       if (ImGui::MenuItem("Select", "V", view.GetTool() == EditTool::Select,
@@ -108,6 +120,11 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
           view.InsertBlankPage(page + 1);
         if (ImGui::MenuItem("Insert Pages from File..."))
           view.InsertPagesFromFile(page + 1);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Extract Pages..."))
+          view.ExtractPages();
+        if (ImGui::MenuItem("Split Document..."))
+          view.OpenSplit();
         ImGui::EndMenu();
       }
       ImGui::EndMenu();

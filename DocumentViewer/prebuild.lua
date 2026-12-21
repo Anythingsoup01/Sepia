@@ -11,6 +11,7 @@ Project = {
 
 	includedirs = {
 		"src",
+		"vendor",
 		"${WORKSPACEDIR}/DocumentCore/src",
 		"${WORKSPACEDIR}/Ferret/Ferret/src",
 		"${WORKSPACEDIR}/Ferret/vendor/glfw/include",
@@ -24,6 +25,6 @@ Project = {
 		"Ferret",
 		"DocumentCore",
 		"nfd",
-		"z", -- zlib, from the system: thumbnails are written as PNG
+		"z", -- zlib, from the system: thumbnails and exported pages are PNGs
 	},
 }
