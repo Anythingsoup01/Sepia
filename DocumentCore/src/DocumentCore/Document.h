@@ -111,6 +111,24 @@ public:
     return true;
   }
 
+  // Annotations the document keeps itself, outside its file (an e-book's),
+  // which can be added and changed while viewing too. LoadAnnotations reads
+  // them; SaveAnnotations stores them as they are now, right away.
+  virtual bool KeepsAnnotations() const { return false; }
+  virtual bool SaveAnnotations(const std::vector<Annotation> &annotations,
+                               std::string &error) {
+    (void)annotations;
+    error = "This document can't keep annotations";
+    return false;
+  }
+  // Puts annotations where their text is now, for documents whose text
+  // flows (the pages may have been laid out again): one with no Anchor is
+  // anchored to what's under it, then every one's Page, Rects and X, Y
+  // follow its anchor. Documents with fixed pages leave them alone.
+  virtual void PlaceAnnotations(std::vector<Annotation> &annotations) {
+    (void)annotations;
+  }
+
   // This document's editing side, or null when it was opened for viewing.
   // Asked instead of using dynamic_cast, which isn't reliable across shared
   // libraries loaded with RTLD_LOCAL.

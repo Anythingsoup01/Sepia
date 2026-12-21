@@ -44,13 +44,26 @@ uint64_t AnnotationStore::Add(Annotation annotation) {
   return m_Items.back().Id;
 }
 
-void AnnotationStore::AddAll(std::vector<Annotation> annotations) {
+std::vector<uint64_t> AnnotationStore::AddAll(std::vector<Annotation> annotations) {
+  std::vector<uint64_t> ids;
   if (!m_Editable || annotations.empty())
-    return;
+    return ids;
   BeginChange(StepKind::Annotations);
   for (Annotation &annotation : annotations) {
     annotation.Id = m_NextId++;
+    ids.push_back(annotation.Id);
     m_Items.push_back(std::move(annotation));
+  }
+  return ids;
+}
+
+void AnnotationStore::Relocate(const std::vector<DocumentCore::Annotation> &placed) {
+  if (placed.size() != m_Items.size())
+    return;
+  for (size_t i = 0; i < placed.size(); ++i) {
+    const uint64_t id = m_Items[i].Id;
+    static_cast<DocumentCore::Annotation &>(m_Items[i]) = placed[i];
+    m_Items[i].Id = id;
   }
 }
 

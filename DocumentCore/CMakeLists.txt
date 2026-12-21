@@ -10,6 +10,7 @@ src/DocumentCore/AnnotationFile.h
 src/DocumentCore/AnnotationShapes.h
 src/DocumentCore/Document.h
 src/DocumentCore/Edit.h
+src/DocumentCore/FlowText.h
 src/DocumentCore/Fonts.h
 src/DocumentCore/Form.h
 src/DocumentCore/Geometry.h

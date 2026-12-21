@@ -69,6 +69,11 @@ struct Annotation {
   // doesn't hold (an author, dates). Only the module that set it knows what
   // it means; 0 is a new annotation. Everyone else copies it untouched.
   uint64_t SourceKey = 0;
+  // Where it is in text that flows from page to page (an e-book), so it
+  // follows its words when the pages are laid out again. Only the module
+  // knows what it means; everyone else copies it untouched. Empty for a new
+  // annotation, and for formats with fixed pages.
+  std::string Anchor;
 };
 
 } // namespace DocumentCore

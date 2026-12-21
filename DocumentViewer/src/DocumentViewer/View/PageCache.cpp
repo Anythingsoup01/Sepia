@@ -77,6 +77,14 @@ Ferret::Ref<Ferret::Texture2D> PageCache::Request(uint32_t page, float scale) {
   return entry.Texture;
 }
 
+void PageCache::Invalidate(uint32_t pageCount) {
+  for (uint32_t i = pageCount; i < m_Entries.size(); ++i)
+    m_Bytes -= m_Entries[i].Bytes;
+  m_Entries.resize(pageCount);
+  m_RequestedFrame.resize(pageCount, 0);
+  Invalidate();
+}
+
 void PageCache::Invalidate() {
   for (Entry &entry : m_Entries)
     entry.Stale = true;

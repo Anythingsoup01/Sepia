@@ -3,6 +3,7 @@
 // comment editor, and the comments list in the sidebar.
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/IconFont.h"
+#include "DocumentViewer/UI/Widgets.h"
 #include "DocumentViewer/View/TextSelection.h"
 
 #include "DocumentCore/AnnotationShapes.h"
@@ -14,6 +15,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <span>
 
 namespace DocumentViewer {
 
@@ -44,6 +46,33 @@ static constexpr float ListCardLines = 4.0f;
 // 0xRRGGBB to an ImGui colour.
 static ImU32 ToImColor(uint32_t rgb, uint8_t alpha = 255) {
   return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, alpha);
+}
+
+// A row of round colour buttons; true with color set when one is clicked.
+static bool Swatches(const char *id, std::span<const uint32_t> colors,
+                     uint32_t current, uint32_t &chosen) {
+  bool clicked = false;
+  const float size = ImGui::GetFrameHeight() * 0.8f;
+  ImGui::PushID(id);
+  for (size_t i = 0; i < colors.size(); ++i) {
+    if (i > 0)
+      ImGui::SameLine(0.0f, 4.0f);
+    ImGui::PushID(static_cast<int>(i));
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("##swatch", ImVec2(size, size))) {
+      chosen = colors[i];
+      clicked = true;
+    }
+    const ImVec2 centre(pos.x + size * 0.5f, pos.y + size * 0.5f);
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    draw->AddCircleFilled(centre, size * 0.42f, ToImColor(colors[i]));
+    if (colors[i] == current || ImGui::IsItemHovered())
+      draw->AddCircle(centre, size * 0.5f - 0.5f, ImGui::GetColorU32(ImGuiCol_Text),
+                      0, colors[i] == current ? 2.0f : 1.0f);
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  return clicked;
 }
 
 static ImU32 Darker(uint32_t rgb, float amount) {
@@ -309,6 +338,12 @@ void DocumentView::HandlePageInput(float scale) {
     HandleViewInput(under, scale);
     return;
   }
+  // Typing into text that flows: clicks place the caret (a note can still
+  // be opened with a double click).
+  if (IsWriting() && !(hit && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
+    HandleFlowInput(under);
+    return;
+  }
   // Text and pictures are under annotations, over form fields.
   if (HandleItemInput(under, hit != 0, scale))
     return;
@@ -522,12 +557,14 @@ void DocumentView::FinishDrag(float scale) {
     if (offset.x != 0.0f || offset.y != 0.0f) {
       Annotation moved = *target;
       Offset(moved, offset.x, offset.y);
-      m_Annotations.Update(moved);
+      // Somewhere else in the text now.
+      moved.Anchor.clear();
+      m_Annotations.Update(Anchored(std::move(moved)));
     }
     return;
   }
   if (std::optional<Annotation> added = DraggedAnnotation(drag, scale))
-    m_Annotations.Add(std::move(*added));
+    m_Annotations.Add(Anchored(std::move(*added)));
 }
 
 // ---------------------------------------------------------------------------
@@ -938,7 +975,8 @@ void DocumentView::ShowAnnotation(uint64_t id) {
   if (!a)
     return;
   // Going to one means wanting to see it.
-  m_ShowAnnotations = true;
+  if (!AnnotationsShown())
+    ToggleAnnotations();
   ScrollToRect(a->Page, AnnotationBounds(*a, GetScale()));
   m_Flash = id;
   m_FlashUntil = ImGui::GetTime() + 1.5;
@@ -1153,6 +1191,23 @@ void DocumentView::DrawEditor() {
       ImGui::PopTextWrapPos();
     }
 
+    // Its colour, for one that's already there.
+    if (m_EditorId && m_Annotations.CanEdit() &&
+        (IsTextMarkup(target->Type) || target->Type == AnnotationType::Note) &&
+        target->Type != AnnotationType::Redact) {
+      const bool ink = target->Type != AnnotationType::Highlight &&
+                       target->Type != AnnotationType::Note;
+      uint32_t color = target->Color;
+      if (Swatches("##editor-color", ink ? std::span<const uint32_t>(InkColors)
+                                         : std::span<const uint32_t>(AnnotationColors),
+                   target->Color, color)) {
+        Annotation changed = *target;
+        changed.Color = color;
+        m_Annotations.Update(changed);
+        target = m_Annotations.Find(m_EditorId);
+      }
+    }
+
     if (ImGui::IsWindowAppearing())
       ImGui::SetKeyboardFocusHere();
     ImGui::InputTextMultiline("##text", m_EditorBuffer, sizeof(m_EditorBuffer),
@@ -1190,7 +1245,9 @@ void DocumentView::CloseEditor() {
     // A new note is only kept once it has something in it.
     if (m_PendingNote && !m_EditorDelete && !text.empty()) {
       m_PendingNote->Text = std::move(text);
-      m_Selected = m_Annotations.Add(std::move(*m_PendingNote));
+      const uint64_t id = m_Annotations.Add(Anchored(std::move(*m_PendingNote)));
+      if (IsEditing())
+        m_Selected = id;
     }
     m_PendingNote.reset();
     return;
@@ -1208,6 +1265,146 @@ void DocumentView::CloseEditor() {
     changed.Text = std::move(text);
     m_Annotations.Update(changed);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Marking while viewing, for documents that keep their own annotations
+
+void DocumentView::AnchorAnnotations(std::vector<DocumentCore::Annotation> &annotations) {
+  if (!m_Keeps || !m_Document || annotations.empty())
+    return;
+  // The document lays text out to find it: rendering waits.
+  if (m_Worker) {
+    std::unique_lock pause = m_Worker->Pause();
+    m_Document->PlaceAnnotations(annotations);
+  } else {
+    m_Document->PlaceAnnotations(annotations);
+  }
+}
+
+Annotation DocumentView::Anchored(Annotation annotation) {
+  if (!m_Keeps)
+    return annotation;
+  std::vector<DocumentCore::Annotation> one{annotation};
+  AnchorAnnotations(one);
+  static_cast<DocumentCore::Annotation &>(annotation) = one.front();
+  return annotation;
+}
+
+void DocumentView::MarkSelection(AnnotationType type, uint32_t color, bool comment) {
+  m_MarkBar = false;
+  if (!m_TextSelection || !m_Annotations.CanEdit())
+    return;
+  TextPoint a = m_TextSelection->Anchor, b = m_TextSelection->Focus;
+  if (b < a)
+    std::swap(a, b);
+  // A mark is on one page: one for each page the words are on.
+  std::vector<DocumentCore::Annotation> marks;
+  for (uint32_t page = a.Page; page <= b.Page; ++page) {
+    int first = 0, last = 0;
+    if (!SelectionOn(page, first, last))
+      continue;
+    DocumentCore::Annotation mark;
+    mark.Type = type;
+    mark.Page = page;
+    mark.Color = color;
+    mark.Rects = TextSelection::LineRects(m_Text[page].Words, first, last);
+    mark.Quote = TextSelection::JoinText(m_Text[page].Words, first, last);
+    if (!mark.Rects.empty())
+      marks.push_back(std::move(mark));
+  }
+  AnchorAnnotations(marks);
+  std::vector<Annotation> added;
+  for (DocumentCore::Annotation &mark : marks) {
+    Annotation item;
+    static_cast<DocumentCore::Annotation &>(item) = std::move(mark);
+    added.push_back(std::move(item));
+  }
+  const std::vector<uint64_t> ids = m_Annotations.AddAll(std::move(added));
+  m_TextSelection.reset();
+  if (!AnnotationsShown())
+    ToggleAnnotations();
+  // With a note: what it says, typed now, on the first part.
+  if (comment && !ids.empty())
+    OpenEditor(ids.front(), ImVec2(m_MarkBarPos.x, m_MarkBarPos.y));
+}
+
+void DocumentView::DrawMarkBar() {
+  if (!m_MarkBar)
+    return;
+  if (!m_TextSelection || !CanMarkWhileViewing() || m_EditorOpen) {
+    m_MarkBar = false;
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    m_MarkBar = false;
+    m_TextSelection.reset();
+    return;
+  }
+  ImGui::SetNextWindowPos(m_MarkBarPos, ImGuiCond_Always);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 5.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f);
+  const ImGuiWindowFlags flags =
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+  if (ImGui::Begin("##mark-bar", nullptr, flags)) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
+    uint32_t color = m_Color;
+    if (Swatches("##highlight", AnnotationColors, m_Color, color)) {
+      SetColor(color);
+      m_Color = color;
+      MarkSelection(AnnotationType::Highlight, color, false);
+    }
+    ImGui::SetItemTooltip("Highlight in this colour");
+    const struct {
+      const char *Icon;
+      const char *Tip;
+      AnnotationType Type;
+    } lines[] = {{Icons::Underline, "Underline", AnnotationType::Underline},
+                 {Icons::Strikethrough, "Strike out", AnnotationType::StrikeOut},
+                 {Icons::SpellCheck2, "Squiggly line under it",
+                  AnnotationType::Squiggly}};
+    for (const auto &line : lines) {
+      ImGui::SameLine(0.0f, 6.0f);
+      if (m_MarkBar && Widgets::IconButton(line.Icon, line.Tip))
+        MarkSelection(line.Type, m_InkColor, false);
+    }
+    ImGui::SameLine(0.0f, 6.0f);
+    if (m_MarkBar &&
+        Widgets::IconButton(Icons::StickyNote, "Highlight it and write a note"))
+      MarkSelection(AnnotationType::Highlight, m_Color, true);
+    ImGui::SameLine(0.0f, 6.0f);
+    if (m_MarkBar && Widgets::IconButton(Icons::FileText, "Copy (Ctrl+C)")) {
+      CopySelection();
+      m_MarkBar = false;
+    }
+    ImGui::PopStyleVar();
+  }
+  ImGui::End();
+  ImGui::PopStyleVar(2);
+}
+
+void DocumentView::SaveKeptAnnotations() {
+  // While viewing, a document that keeps its own annotations saves them as
+  // soon as they change; while editing, they're saved with the document.
+  if (!m_Keeps || IsEditing() || !m_Document || !m_Annotations.CanEdit() ||
+      m_Annotations.GetRevision() == m_KeptSaved)
+    return;
+  m_KeptSaved = m_Annotations.GetRevision();
+  const std::vector<DocumentCore::Annotation> annotations =
+      m_Annotations.GetForSaving();
+  std::string error;
+  bool saved;
+  if (m_Worker) {
+    std::unique_lock pause = m_Worker->Pause();
+    saved = m_Document->SaveAnnotations(annotations, error);
+  } else {
+    saved = m_Document->SaveAnnotations(annotations, error);
+  }
+  m_Annotations.SetError(saved ? std::string() : error);
+  if (saved)
+    m_Annotations.MarkSaved();
 }
 
 } // namespace DocumentViewer

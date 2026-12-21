@@ -4,11 +4,12 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
   <name>Document Viewer</name>
-  <summary>View, mark up and edit PDF documents</summary>
+  <summary>Read PDFs, e-books and pictures; mark up and edit PDFs</summary>
   <description>
     <p>
-      A fast document viewer that can also edit. Open PDFs in tabs, find and
-      copy text, follow links and the table of contents, and present them.
+      A fast document viewer that can also edit. Open PDFs, EPUB e-books and
+      pictures in tabs, find and copy text, follow links and the table of
+      contents, and present them.
     </p>
     <p>Switch to editing to:</p>
     <ul>
@@ -26,6 +27,14 @@
   <launchable type="desktop-id">DocumentViewer.desktop</launchable>
   <provides>
     <mediatype>application/pdf</mediatype>
+    <mediatype>application/epub+zip</mediatype>
+    <mediatype>image/png</mediatype>
+    <mediatype>image/jpeg</mediatype>
+    <mediatype>image/tiff</mediatype>
+    <mediatype>image/webp</mediatype>
+    <mediatype>image/heif</mediatype>
+    <mediatype>image/avif</mediatype>
+    <mediatype>image/svg+xml</mediatype>
   </provides>
   <categories>
     <category>Office</category>

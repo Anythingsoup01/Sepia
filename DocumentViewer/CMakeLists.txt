@@ -20,6 +20,7 @@ src/DocumentViewer/View/CombineDialog.cpp
 src/DocumentViewer/View/DocumentView.cpp
 src/DocumentViewer/View/DocumentViewAnnotations.cpp
 src/DocumentViewer/View/DocumentViewExport.cpp
+src/DocumentViewer/View/DocumentViewFlow.cpp
 src/DocumentViewer/View/DocumentViewForms.cpp
 src/DocumentViewer/View/DocumentViewItems.cpp
 src/DocumentViewer/View/DocumentViewNavigation.cpp

@@ -106,7 +106,8 @@ private:
   void DrawUnsavedDialog();
   void DrawSaveAsDialog();
   // File dialog filters for the formats there are modules for.
-  std::vector<DocumentViewer::FileDialog::Filter> DocumentFilters(bool all) const;
+  std::vector<DocumentViewer::FileDialog::Filter>
+  DocumentFilters(bool all, bool editable = false) const;
   // The filter for one format ("PDF documents", "pdf").
   DocumentViewer::FileDialog::Filter FormatFilter(size_t format) const;
   // Tells the view the document's name, folder and format.

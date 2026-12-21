@@ -38,6 +38,12 @@ public:
     if (m_Cache)
       m_Cache->Invalidate();
   }
+  // After the number of pages changed, with the layout already rebuilt.
+  void InvalidatePages(uint32_t pageCount) {
+    if (m_Cache)
+      m_Cache->Invalidate(pageCount);
+    m_Selected.assign(pageCount, false);
+  }
   void SetDocument(const PageLayout *layout, RenderWorker *worker,
                    size_t cacheBudgetBytes);
 

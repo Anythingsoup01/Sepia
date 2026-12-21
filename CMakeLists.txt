@@ -22,6 +22,12 @@ add_subdirectory(Modules/PDF)
 
 add_subdirectory(Modules/PDFEdit)
 
+add_subdirectory(Modules/Image)
+
+add_subdirectory(Modules/EPUB)
+
+add_subdirectory(Modules/EPUBEdit)
+
 add_subdirectory(vendor/nativefiledialog-extended)
 
 add_subdirectory(DocumentViewer)

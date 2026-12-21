@@ -33,6 +33,8 @@ static constexpr float SidebarWidth = 200.0f;
 void DocumentView::SetDocument(DocumentCore::IDocument *document,
                                size_t cacheBudgetBytes,
                                size_t thumbnailBudgetBytes) {
+  // An e-book's marks are saved before it goes.
+  SaveKeptAnnotations();
   StopRendering();
   m_Suspended = false;
   m_Layout.Clear();
@@ -42,7 +44,15 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_PendingScroll = ImVec2(0.0f, 0.0f);
 
   m_Annotations.Clear();
+  m_Keeps = false;
+  m_ShowKept = true;
+  m_MarkBar = false;
   m_Editable = nullptr;
+  m_Flow = nullptr;
+  m_FlowCursor.reset();
+  m_FlowSelecting = false;
+  m_FlowCaretValid = false;
+  m_BookInfoOpen = m_BookInfoRequested = false;
   m_Recovered = false;
   m_EditFeatures = 0;
   m_EditRequest.reset();
@@ -84,7 +94,13 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   bool loaded = document->LoadAnnotations(annotations, error);
   if (!loaded && m_Editable)
     error += ". Editing them is off, so they aren't overwritten.";
-  m_Annotations.Reset(annotations, m_Editable && loaded, error);
+  m_Keeps = document->KeepsAnnotations();
+  m_Annotations.Reset(annotations, (m_Editable || m_Keeps) && loaded, error);
+  m_KeptSaved = m_Annotations.GetRevision();
+  m_Flow = m_Editable ? m_Editable->AsFlowText() : nullptr;
+  // Text that flows is mostly there to be typed in.
+  if (m_Flow)
+    m_Tool = EditTool::Write;
   if (IsEditing() && !HasTool(m_Tool))
     m_Tool = EditTool::Select;
   // An edit module may start with changes to save (annotations to move into
@@ -453,6 +469,7 @@ void DocumentView::Draw() {
     return;
   }
 
+  HandleFlowKeys();
   HandleShortcuts();
   HandleTextShortcuts();
   HandleNavigationKeys();
@@ -524,7 +541,10 @@ void DocumentView::Draw() {
   ImGui::EndChild();
 
   DrawStatusBar();
+  DrawMarkBar();
+  DrawBookInfo();
   DrawEditor();
+  SaveKeptAnnotations();
   DrawInsertDialog();
   DrawPictureDialog();
   DrawExtractDialog();
@@ -614,13 +634,13 @@ void DocumentView::DrawStatusBar() {
     left = true;
     if (Widgets::IconLabelButton(
             Icons::StickyNote, "Annotations",
-            m_ShowAnnotations
+            AnnotationsShown()
                 ? "Hide highlights and notes, and what they say "
                   "(Ctrl+Shift+A)"
                 : "Show highlights and notes, and what they say "
                   "(Ctrl+Shift+A)",
-            m_ShowAnnotations))
-      m_ShowAnnotations = !m_ShowAnnotations;
+            AnnotationsShown()))
+      ToggleAnnotations();
   }
   if (!left)
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
@@ -690,7 +710,7 @@ void DocumentView::DrawPages() {
 
   // Room beside the pages for what notes say, when there's any to show.
   m_HasMarginNotes = false;
-  if (!IsEditing() && m_ShowAnnotations)
+  if (!IsEditing() && AnnotationsShown())
     for (const Annotation &a : m_Annotations.GetAll())
       if (!a.Text.empty()) {
         m_HasMarginNotes = true;
@@ -831,6 +851,7 @@ void DocumentView::DrawPages() {
     DrawMarginNotes(drawList, scale);
   DrawFieldEditor(scale);
   DrawTextEditor(scale);
+  DrawFlow(drawList, scale);
 
   ImGui::EndChild();
 }
@@ -864,6 +885,8 @@ bool DocumentView::HasTool(EditTool tool) const {
     return (m_EditFeatures & DocumentCore::EditFeature_Redaction) != 0;
   case EditTool::Signature:
     return (m_EditFeatures & DocumentCore::EditFeature_PageItems) != 0;
+  case EditTool::Write:
+    return (m_EditFeatures & DocumentCore::EditFeature_FlowText) != 0 && m_Flow;
   }
   return false;
 }
@@ -876,14 +899,14 @@ void DocumentView::SetTool(EditTool tool) {
 }
 
 bool DocumentView::CanUndo() const {
-  if (!IsEditing() || !m_Annotations.CanUndo())
+  if ((!IsEditing() && !CanMarkWhileViewing()) || !m_Annotations.CanUndo())
     return false;
   return m_Annotations.UndoKind() == AnnotationStore::StepKind::Annotations ||
          m_DocumentCanUndo;
 }
 
 bool DocumentView::CanRedo() const {
-  if (!IsEditing() || !m_Annotations.CanRedo())
+  if ((!IsEditing() && !CanMarkWhileViewing()) || !m_Annotations.CanRedo())
     return false;
   return m_Annotations.RedoKind() == AnnotationStore::StepKind::Annotations ||
          m_DocumentCanRedo;
@@ -907,6 +930,10 @@ void DocumentView::Undo() {
   }
   m_Annotations.Undo();
   ForgetMissingSelection();
+  if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
+    RelocateKept();
+    FlowCaretChanged();
+  }
 }
 
 void DocumentView::Redo() {
@@ -926,6 +953,10 @@ void DocumentView::Redo() {
   }
   m_Annotations.Redo();
   ForgetMissingSelection();
+  if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
+    RelocateKept();
+    FlowCaretChanged();
+  }
 }
 
 void DocumentView::ForgetMissingSelection() {
@@ -1001,8 +1032,23 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     ok = edit(*m_Editable, error);
     ReadDocumentState();
     ReadNavigation();
-    m_Cache->Invalidate();
-    m_Sidebar.InvalidatePages();
+    const uint32_t count = m_Document->GetPageCount();
+    if (count != m_Layout.GetCount() && count > 0) {
+      // Text that flows was edited: the pages keep their size, but there
+      // are more or fewer of them.
+      std::vector<DocumentCore::PageSize> sizes;
+      sizes.reserve(count);
+      for (uint32_t i = 0; i < count; ++i)
+        sizes.push_back(m_Document->GetPageSize(i));
+      m_ViewLayout.Build(sizes, m_TwoPages);
+      m_Layout.Build(std::move(sizes));
+      m_CurrentPage = std::min(m_CurrentPage, count - 1);
+      m_Cache->Invalidate(count);
+      m_Sidebar.InvalidatePages(count);
+    } else {
+      m_Cache->Invalidate();
+      m_Sidebar.InvalidatePages();
+    }
     // Page text can change too: words are read again when next needed.
     std::vector<RenderWorker::TextResult> stale;
     m_Worker->TakeText(stale);
@@ -1242,7 +1288,7 @@ void DocumentView::HandleShortcuts() {
   // Ctrl shortcuts (edit mode, undo) are the layer's; these are single keys,
   // so they are left alone while typing or while a dialog is up.
   ImGuiIO &io = ImGui::GetIO();
-  if (!IsEditing() || io.WantTextInput || io.KeyCtrl || io.KeyAlt ||
+  if (!IsEditing() || io.WantTextInput || io.KeyCtrl || io.KeyAlt || IsWriting() ||
       m_EditorOpen || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
     return;
 

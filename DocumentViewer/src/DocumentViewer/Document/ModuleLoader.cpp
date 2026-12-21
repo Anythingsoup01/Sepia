@@ -4,6 +4,7 @@
 #include "Ferret/Core/Log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <dlfcn.h>
 
@@ -61,8 +62,18 @@ static std::string ToLower(std::string text) {
 ModuleLoader::ModuleLoader() {
   // Which module opens which files. Only this table is known up front: a
   // module's library is not touched until a matching file is opened.
+  m_Modules.push_back({"PDF", "PDF documents", {".pdf"}, {"PDFModule", {}},
+                       {"PDFEditModule", {}}});
+  m_Modules.push_back({"Pictures",
+                       "Pictures",
+                       {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tga",
+                        ".tif", ".tiff", ".webp", ".heic", ".heif", ".avif",
+                        ".svg"},
+                       {"ImageModule", {}},
+                       {}});
   m_Modules.push_back(
-      {"PDF", {".pdf"}, {"PDFModule", {}}, {"PDFEditModule", {}}});
+      {"EPUB", "E-books", {".epub"}, {"EPUBModule", {}},
+       {"EPUBEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. DOCUMENTVIEWER_MODULE_PATH, colon separated, to test other builds
@@ -157,6 +168,16 @@ std::shared_ptr<LoadedModule> ModuleLoader::Load(Library &library,
     return nullptr;
   }
 
+  // A view module and its edit module share a folder: the format's.
+  if (!m_DataFolder.empty()) {
+    for (const ModuleInfo &info : m_Modules)
+      if (&info.View == &library || &info.Edit == &library) {
+        std::string folder;
+        for (char c : info.Name)
+          folder += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        module->SetDataFolder(m_DataFolder / folder);
+      }
+  }
   FE_CLI_INFO("Loaded module {}", path.string());
   auto loaded = std::make_shared<LoadedModule>(handle, module, destroy, path);
   library.Loaded = loaded;

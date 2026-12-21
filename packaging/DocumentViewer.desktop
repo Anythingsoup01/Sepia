@@ -1,14 +1,14 @@
 [Desktop Entry]
 Type=Application
 Name=Document Viewer
-GenericName=PDF Viewer and Editor
-Comment=View, mark up and edit PDF documents
+GenericName=Document Viewer and PDF Editor
+Comment=Read PDFs, e-books and pictures; mark up and edit PDFs
 Exec=DocumentViewer %F
 Icon=DocumentViewer
 Terminal=false
 Categories=Office;Viewer;
-Keywords=PDF;document;viewer;editor;annotate;sign;redact;
-MimeType=application/pdf;application/x-pdf;
+Keywords=PDF;EPUB;e-book;ebook;picture;image;document;viewer;editor;annotate;sign;redact;
+MimeType=application/pdf;application/x-pdf;application/epub+zip;image/png;image/jpeg;image/gif;image/bmp;image/x-tga;image/tiff;image/webp;image/heic;image/heif;image/avif;image/svg+xml;
 StartupNotify=true
 StartupWMClass=DocumentViewer
 Actions=new-document;new-window;

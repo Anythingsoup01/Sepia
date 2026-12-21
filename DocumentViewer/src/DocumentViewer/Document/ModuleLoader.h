@@ -117,6 +117,7 @@ public:
   };
   struct ModuleInfo {
     std::string Name;                    // The format: "PDF"
+    std::string Label;                   // Its files: "PDF documents"
     std::vector<std::string> Extensions; // Lowercase, with the dot
     Library View;
     Library Edit; // Empty Name: the format can't be edited
@@ -142,6 +143,11 @@ public:
     std::string Error;
   };
   TemplateList GetTemplates(size_t format);
+  // Where modules keep what belongs outside documents (an e-book's
+  // annotations): each module gets a folder of its own in it.
+  void SetDataFolder(std::filesystem::path folder) {
+    m_DataFolder = std::move(folder);
+  }
   // A new document of the format, open for editing, with no path yet.
   OpenDocumentResult Create(size_t format, const DocumentCore::NewDocument &spec);
 
@@ -156,6 +162,7 @@ private:
 private:
   std::vector<ModuleInfo> m_Modules;
   std::vector<std::filesystem::path> m_SearchPaths;
+  std::filesystem::path m_DataFolder;
 };
 
 } // namespace DocumentViewer

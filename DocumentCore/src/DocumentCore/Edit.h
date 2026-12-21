@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DocumentCore/Document.h"
+#include "DocumentCore/FlowText.h"
 #include "DocumentCore/Form.h"
 #include "DocumentCore/PageItem.h"
 
@@ -24,6 +25,7 @@ enum EditFeature : uint32_t {
   EditFeature_Shapes = 1 << 7, // Rectangles, ellipses, lines and drawing
   EditFeature_Redaction = 1 << 8, // Marking content and removing it for good
   EditFeature_TextLayer = 1 << 9, // Adding recognised text (OCR) to pages
+  EditFeature_FlowText = 1 << 10, // Editing text that flows: AsFlowText
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
@@ -66,6 +68,9 @@ struct PageGroup {
 class IEditableDocument : public IDocument {
 public:
   IEditableDocument *AsEditable() override { return this; }
+  // Editing text that flows from page to page (EditFeature_FlowText), or
+  // null.
+  virtual IFlowText *AsFlowText() { return nullptr; }
 
   // EditFeature flags. Fixed for the document's lifetime.
   virtual uint32_t GetEditFeatures() const = 0;

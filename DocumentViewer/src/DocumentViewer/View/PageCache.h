@@ -51,6 +51,10 @@ public:
   // again, showing the old pixels until then, so nothing flashes. Call while
   // the worker is paused, so no render from before the change arrives after.
   void Invalidate();
+  // The same, when the number of pages changed too (text that flows was
+  // edited): pages that are still there show their old pixels until they
+  // render again.
+  void Invalidate(uint32_t pageCount);
 
   void SetBudget(size_t bytes) { m_Budget = bytes; }
   const PageCacheStats &GetStats() const { return m_Stats; }

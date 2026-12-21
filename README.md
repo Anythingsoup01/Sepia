@@ -6,21 +6,21 @@ Using [Ferret](https://github.com/Anythingsoup01/Ferret), my application framewo
 
 First install the packages listed in [Ferret's README](https://github.com/Anythingsoup01/Ferret#1-install-the-packages). Linux only.
 
-DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them), nlohmann-json (to save annotations), GTK 3 (for the file dialogs), and fontconfig and HarfBuzz (to find system fonts, lay out text in them and embed them):
+DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them), nlohmann-json (to save annotations), GTK 3 (for the file dialogs), fontconfig and HarfBuzz (to find system fonts, lay out text in them and embed them), libtiff, libwebp, libheif and librsvg (to show pictures), and libxml2 and Pango (to lay out e-books):
 
 Ubuntu 24.04 or newer, Debian 13 or newer:
 ```
-sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev
+sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev libtiff-dev libwebp-dev libheif-dev librsvg2-dev libxml2-dev libpango1.0-dev
 ```
 
 Fedora:
 ```
-sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-devel harfbuzz-devel
+sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-devel harfbuzz-devel libtiff-devel libwebp-devel libheif-devel librsvg2-devel libxml2-devel pango-devel
 ```
 
 Arch:
 ```
-sudo pacman -S --needed poppler qpdf nlohmann-json gtk3 fontconfig harfbuzz
+sudo pacman -S --needed poppler qpdf nlohmann-json gtk3 fontconfig harfbuzz libtiff libwebp libheif librsvg libxml2 pango
 ```
 
 ### 1. Clone
@@ -99,7 +99,7 @@ Open **Ubuntu** from the Start menu. Everything from here on is typed in that wi
 ```
 sudo apt update
 sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-bin libxkbcommon-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libvulkan-dev mesa-vulkan-drivers
-sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev
+sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev libtiff-dev libwebp-dev libheif-dev librsvg2-dev libxml2-dev libpango1.0-dev
 ```
 
 The first `apt install` line is Ferret's packages, the second is DocumentViewer's.

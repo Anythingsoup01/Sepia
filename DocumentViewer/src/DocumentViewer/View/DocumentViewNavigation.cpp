@@ -495,6 +495,10 @@ void DocumentView::DrawTextSelection(ImDrawList *drawList,
 }
 
 void DocumentView::CopySelection() {
+  if (HasFlowSelection()) {
+    ImGui::SetClipboardText(FlowSelectedText().c_str());
+    return;
+  }
   if (!m_TextSelection)
     return;
   TextPoint a = m_TextSelection->Anchor, b = m_TextSelection->Focus;
@@ -514,6 +518,13 @@ void DocumentView::CopySelection() {
 }
 
 void DocumentView::SelectAllText() {
+  if (IsWriting()) {
+    const DocumentCore::TextPosition end =
+        m_Flow->Move({0, 0}, DocumentCore::CaretMove::End, 0.0f);
+    m_FlowCursor = FlowCursor{{0, 0}, end};
+    FlowCaretChanged();
+    return;
+  }
   if (IsEditing() || m_CurrentPage >= m_Text.size())
     return;
   const PageText &text = m_Text[m_CurrentPage];
@@ -567,6 +578,9 @@ void DocumentView::HandleViewInput(const std::optional<PagePoint> &under,
   if (hovered && under && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
     m_PressPos = io.MousePos;
     m_PressLink = link;
+    // A click on a mark of one's own opens it (unless it's on a link).
+    m_PressMark = !link && CanMarkWhileViewing() ? m_HoveredAnnotation : 0;
+    m_MarkBar = false;
     m_Selecting = true;
     m_SelectionMoved = false;
     const int clicks = ImGui::GetMouseClickedCount(ImGuiMouseButton_Left);
@@ -623,18 +637,55 @@ void DocumentView::HandleViewInput(const std::optional<PagePoint> &under,
     m_Selecting = false;
     m_PressWord.reset();
     if (!m_SelectionMoved) {
-      // A click, not a drag: it follows a link, or clears the selection.
+      // A click, not a drag: it follows a link, opens a mark, or clears
+      // the selection.
       m_TextSelection.reset();
       if (m_PressLink && under && LinkAt(*under) == m_PressLink)
         FollowLink(*m_PressLink);
+      else if (m_PressMark && m_PressMark == m_HoveredAnnotation)
+        OpenEditor(m_PressMark, io.MousePos);
+    } else if (m_TextSelection && CanMarkWhileViewing()) {
+      // Text chosen: the marks it can have, just below the mouse.
+      m_MarkBar = true;
+      m_MarkBarPos = ImVec2(io.MousePos.x - ImGui::GetFontSize() * 2.0f,
+                            io.MousePos.y + ImGui::GetFontSize() * 1.2f);
     }
     m_PressLink = nullptr;
+    m_PressMark = 0;
   }
 
-  // Right click: copy.
-  if (hovered && under && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+  // Right click: copy, and marking for documents that keep their own.
+  if (hovered && under && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+    m_MenuPoint = under;
+    m_MarkBar = false;
     ImGui::OpenPopup("##text-menu");
+  }
   if (ImGui::BeginPopup("##text-menu")) {
+    if (CanMarkWhileViewing()) {
+      if (ImGui::MenuItem("Highlight", nullptr, false, HasTextSelection()))
+        MarkSelection(AnnotationType::Highlight, m_Color, false);
+      if (ImGui::MenuItem("Underline", nullptr, false, HasTextSelection()))
+        MarkSelection(AnnotationType::Underline, m_InkColor, false);
+      if (ImGui::MenuItem("Highlight with a Note...", nullptr, false,
+                          HasTextSelection()))
+        MarkSelection(AnnotationType::Highlight, m_Color, true);
+      if (ImGui::MenuItem("Add Note Here...") && m_MenuPoint) {
+        // An icon where the menu was opened, kept once it has text.
+        const DocumentCore::PageSize &size = m_Layout.GetSize(m_MenuPoint->Page);
+        const float icon = 22.0f;
+        Annotation note;
+        note.Type = AnnotationType::Note;
+        note.Page = m_MenuPoint->Page;
+        note.Color = m_Color;
+        note.X = std::clamp(m_MenuPoint->Point.x - icon * 0.5f, 0.0f,
+                            std::max(0.0f, size.Width - icon));
+        note.Y = std::clamp(m_MenuPoint->Point.y - icon * 0.5f, 0.0f,
+                            std::max(0.0f, size.Height - icon));
+        m_PendingNote = note;
+        OpenEditor(0, io.MousePos);
+      }
+      ImGui::Separator();
+    }
     if (ImGui::MenuItem("Copy", "Ctrl+C", false, HasTextSelection()))
       CopySelection();
     if (ImGui::MenuItem("Select All on Page", "Ctrl+A"))

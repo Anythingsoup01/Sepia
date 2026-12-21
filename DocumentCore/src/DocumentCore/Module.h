@@ -73,6 +73,12 @@ public:
   // New documents, which only edit modules make. The templates offered, in
   // the order to show them; the blank document isn't one of them.
   virtual std::vector<DocumentTemplate> GetTemplates() const { return {}; }
+  // A folder of the app's for what the module keeps outside documents (an
+  // e-book's annotations). Given once, right after the module is loaded;
+  // it may not exist yet.
+  virtual void SetDataFolder(const std::filesystem::path &folder) {
+    (void)folder;
+  }
   // A new document, not yet saved anywhere: its GetPath is empty until it's
   // saved, and it starts with nothing to save. It is an IEditableDocument.
   virtual OpenResult Create(const NewDocument &spec) {
@@ -103,7 +109,9 @@ public:
 // 13: more annotation types (text marks, shapes, ink)
 // 14: new documents (templates, combining files), extracting pages
 // 15: SaveCopy, AddImage's width, redaction, text layers (OCR)
-#define DOCUMENT_MODULE_API_VERSION 15
+// 16: annotations kept by documents and anchored in flowing text, data
+//     folders, IFlowText (editing text that flows: e-books)
+#define DOCUMENT_MODULE_API_VERSION 16
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

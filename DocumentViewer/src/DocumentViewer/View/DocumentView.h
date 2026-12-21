@@ -48,6 +48,8 @@ enum class EditTool {
   RedactText,
   RedactArea,
   Signature, // Click to sign there, with the signature chosen
+  // Text that flows (an e-book): click to put the caret there and type.
+  Write,
 };
 
 // The document area: the page sidebar on the left, and every page in a
@@ -118,9 +120,13 @@ public:
   void OpenFind();
   void FindNext(bool backwards = false);
   // Copying text, while viewing: the words chosen with the mouse.
-  bool HasTextSelection() const { return m_TextSelection.has_value(); }
+  bool HasTextSelection() const {
+    return m_TextSelection.has_value() || HasFlowSelection();
+  }
   void CopySelection();
-  void SelectAllText(); // On the current page
+  void SelectAllText(); // On the current page (or the whole of flowing text)
+  // Typing into text that flows: keys like Home and End are the caret's.
+  bool WantsTextKeys() const;
 
   bool &ShowSidebar() { return m_ShowSidebar; }
   // The sidebar open at the list of every comment and mark.
@@ -132,8 +138,21 @@ public:
   bool IsEditing() const { return m_Editable != nullptr; }
   // Whether highlights and notes are drawn, with what they say beside the
   // pages. Always while editing; a choice while viewing.
+  // (For documents that keep their own annotations, an e-book's, shown
+  // unless hidden for this one: they're the reader's own marks.)
   bool &ShowAnnotations() { return m_ShowAnnotations; }
-  bool AnnotationsShown() const { return IsEditing() || m_ShowAnnotations; }
+  bool AnnotationsShown() const {
+    return IsEditing() || (m_Keeps ? m_ShowKept : m_ShowAnnotations);
+  }
+  void ToggleAnnotations() {
+    bool &shown = m_Keeps ? m_ShowKept : m_ShowAnnotations;
+    shown = !shown;
+  }
+  // Marking up while viewing: for documents that keep their own
+  // annotations (e-books), which are saved as soon as they change.
+  bool CanMarkWhileViewing() const {
+    return m_Keeps && !IsEditing() && m_Annotations.CanEdit();
+  }
   // Whether this kind of document has an edit module, for the Edit button.
   void SetEditAvailable(bool available) { m_EditAvailable = available; }
   // False for a new document not saved yet, which can't be reopened for
@@ -383,6 +402,14 @@ private:
   void DrawCommentsList(float width);
   // Scrolls to an annotation and points it out (selects it, editing).
   void ShowAnnotation(uint64_t id);
+  // Marking while viewing (DocumentViewAnnotations.cpp).
+  void DrawMarkBar();
+  void MarkSelection(AnnotationType type, uint32_t color, bool comment);
+  void SaveKeptAnnotations();
+  // Anchors new annotations in text that flows, so they follow it; for
+  // other documents it does nothing.
+  void AnchorAnnotations(std::vector<DocumentCore::Annotation> &annotations);
+  Annotation Anchored(Annotation annotation);
   // While viewing: what notes and highlights say, on cards beside the page
   // nearest them, at their height; cards that would overlap join together.
   void DrawMarginNotes(ImDrawList *drawList, float scale);
@@ -512,6 +539,50 @@ private:
   // Edit mode: the document's editing side, and what it supports.
   DocumentCore::IEditableDocument *m_Editable = nullptr;
   uint32_t m_EditFeatures = 0; // DocumentCore::EditFeature flags
+
+  // ---- Text that flows (DocumentViewFlow.cpp): an e-book, edited as text
+  DocumentCore::IFlowText *m_Flow = nullptr;
+  struct FlowCursor {
+    DocumentCore::TextPosition Anchor, Caret; // Selected between them
+    float X = -1.0f; // The column Up and Down keep to (page points)
+  };
+  std::optional<FlowCursor> m_FlowCursor;
+  bool m_FlowSelecting = false; // Dragging out a selection
+  double m_FlowMoved = 0.0;     // When the caret last moved (it blinks after)
+  bool m_FlowFollow = false;    // Scroll to the caret when it's laid out
+  DocumentCore::FlowStyle m_FlowStyle; // At the caret, for the toolbar
+  uint32_t m_FlowCaretPage = 0;
+  DocumentCore::Rect m_FlowCaretRect;
+  bool m_FlowCaretValid = false;
+  std::vector<DocumentCore::PageRect> m_FlowRects; // The selection
+  std::string m_FlowNotice; // What a cleanup did, shown for a while
+  double m_FlowNoticeTime = 0.0;
+  bool m_BookInfoOpen = false, m_BookInfoRequested = false;
+  char m_BookTitle[512] = {}, m_BookAuthor[512] = {}, m_BookLanguage[64] = {};
+
+  bool IsWriting() const {
+    return IsEditing() && m_Flow && m_Tool == EditTool::Write;
+  }
+  bool HasFlowSelection() const {
+    return IsWriting() && m_FlowCursor && m_FlowCursor->Anchor != m_FlowCursor->Caret;
+  }
+  void HandleFlowInput(const std::optional<PagePoint> &under);
+  void HandleFlowKeys();
+  void DrawFlow(ImDrawList *drawList, float scale);
+  void DrawFlowToolbar();
+  void DrawBookInfo();
+  // An edit of the flowing text, through EditDocument; annotations are put
+  // back on the text after it. False (with the error shown) if it failed.
+  using FlowFunction =
+      std::function<bool(DocumentCore::IFlowText &, bool &newStep, std::string &)>;
+  bool FlowEdit(const FlowFunction &edit);
+  void FlowReplace(const std::string &text, bool typing);
+  void FlowMoveTo(DocumentCore::TextPosition at, bool extend, bool keepX = false);
+  void FlowCaretChanged();
+  std::string FlowSelectedText() const;
+  // Annotations kept by the document (an e-book's) placed on its text again,
+  // after its pages were laid out again.
+  void RelocateKept();
   bool m_EditAvailable = false;
   std::optional<bool> m_EditRequest;
   bool m_OpenRequested = false;
@@ -601,6 +672,8 @@ private:
   std::optional<TextPoint> m_PressWord; // Where a drag would start choosing
   ImVec2 m_PressPos;            // Where the button went down, on screen
   const DocumentCore::PageLink *m_PressLink = nullptr;
+  uint64_t m_PressMark = 0;         // A mark pressed on, while viewing
+  std::optional<PagePoint> m_MenuPoint; // Where the page menu was opened
   std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse
   EditTool m_Tool = EditTool::Highlight;
   uint32_t m_Color = DefaultAnnotationColor;
@@ -608,6 +681,14 @@ private:
   float m_LineWidth = 2.0f;
   uint64_t m_Selected = 0; // 0: none
   bool m_ShowAnnotations = false; // Hidden until asked for
+  // The document keeps its own annotations (an e-book), which can be added
+  // while viewing; shown unless hidden; saved as of this revision.
+  bool m_Keeps = false;
+  bool m_ShowKept = true;
+  uint64_t m_KeptSaved = 0;
+  // The bar of marks offered for the text just chosen while viewing.
+  bool m_MarkBar = false;
+  ImVec2 m_MarkBarPos;
   bool m_HasMarginNotes = false;   // Worked out each frame
   uint64_t m_HoveredAnnotation = 0; // On the page, while viewing
   std::optional<Drag> m_Drag;

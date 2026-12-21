@@ -156,6 +156,33 @@ void DocumentView::DrawToolbar() {
 // Home: choosing and marking up (select, edit text, highlight, note), then
 // how text looks.
 void DocumentView::DrawHomeSection() {
+  // An e-book: the caret for typing, choosing and marking up, then the
+  // paragraph's style and the book's own tools.
+  if (m_Flow) {
+    const struct {
+      const char *Icon;
+      EditTool Value;
+      const char *Tooltip;
+    } tools[] = {
+        {Icons::Type, EditTool::Write, "Write: click in the text to type there"},
+        {Icons::MousePointer2, EditTool::Select,
+         "Select: click a highlight or note to change or move it (V)"},
+        {Icons::Highlighter, EditTool::Highlight, "Highlight: drag across text (H)"},
+        {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
+    };
+    bool first = true;
+    for (const auto &tool : tools) {
+      if (!HasTool(tool.Value))
+        continue;
+      if (!std::exchange(first, false))
+        ImGui::SameLine();
+      if (Widgets::IconButton(tool.Icon, tool.Tooltip, m_Tool == tool.Value))
+        SetTool(tool.Value);
+    }
+    Widgets::Separator();
+    DrawFlowToolbar();
+    return;
+  }
   struct Tool {
     const char *Icon;
     EditTool Value;

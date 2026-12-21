@@ -2,14 +2,14 @@
 pkgname=documentviewer-git
 pkgver=r0.0000000
 pkgrel=1
-pkgdesc="View, mark up and edit PDF documents"
+pkgdesc="Read PDFs, e-books and pictures; mark up and edit PDFs"
 arch=(x86_64)
 url="https://github.com/Anythingsoup01/DocumentViewer"
 license=(Apache-2.0)
 depends=(
   cairo fontconfig gcc-libs gdk-pixbuf2 glib2 glibc gtk3 harfbuzz
-  hicolor-icon-theme libxkbcommon pango poppler qpdf vulkan-driver
-  vulkan-icd-loader wayland zlib
+  hicolor-icon-theme libheif libtiff libwebp libxkbcommon libxml2 librsvg
+  pango poppler qpdf vulkan-driver vulkan-icd-loader wayland zlib
 )
 makedepends=(
   cmake git libx11 libxcursor libxi libxinerama libxrandr nlohmann-json

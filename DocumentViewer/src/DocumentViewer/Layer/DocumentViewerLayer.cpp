@@ -101,6 +101,8 @@ void DocumentViewerLayer::OnAttach() {
   m_View->Section() = static_cast<DocumentViewer::ToolbarSection>(
       std::clamp(settings.Get("toolbar-section", 0), 0, 4));
   m_View->SetSignatureFolder(settings.GetDirectory() / "signatures");
+  // Highlights and notes kept outside documents (e-books'), by format.
+  m_Loader.SetDataFolder(settings.GetDirectory() / "annotations");
   m_AutosaveOn = settings.Get("autosave", true);
   // Copies left by a run that ended without saving: offered first.
   DocumentViewer::Recovery::SetFolder(settings.GetDirectory() / "recovery");
@@ -646,7 +648,7 @@ bool DocumentViewerLayer::Save() {
   if (IsUntitled()) {
     std::string error;
     std::optional<std::filesystem::path> path = DocumentViewer::FileDialog::Save(
-        DocumentFilters(false),
+        DocumentFilters(false, true),
         DefaultFolder() / (m_Document->GetName() + m_Document->GetExtension()),
         error);
     if (!error.empty())
@@ -820,7 +822,7 @@ void DocumentViewerLayer::DrawSaveAsDialog() {
                          (m_Document->GetName() + m_Document->GetExtension())
                    : m_Document->GetPath();
   std::optional<std::filesystem::path> path = DocumentViewer::FileDialog::Save(
-      DocumentFilters(false), start, error);
+      DocumentFilters(false, true), start, error);
   if (!error.empty())
     m_LastError = error;
   if (path)
@@ -828,21 +830,21 @@ void DocumentViewerLayer::DrawSaveAsDialog() {
 }
 
 std::vector<DocumentViewer::FileDialog::Filter>
-DocumentViewerLayer::DocumentFilters(bool all) const {
+DocumentViewerLayer::DocumentFilters(bool all, bool editable) const {
   // One per format ("PDF documents"), and with all, one for every format.
+  // editable: only the formats that can be edited, for saving and combining.
   std::vector<DocumentViewer::FileDialog::Filter> filters;
   std::string every;
   for (const auto &module : m_Loader.GetModules()) {
-    std::string extensions, name;
+    if (editable && module.Edit.Name.empty())
+      continue;
+    std::string extensions;
     for (const std::string &extension : module.Extensions) {
       std::string bare = extension.substr(1);
       extensions += (extensions.empty() ? "" : ",") + bare;
       every += (every.empty() ? "" : ",") + bare;
-      if (name.empty())
-        for (char c : bare)
-          name += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     }
-    filters.push_back({name + " documents", extensions});
+    filters.push_back({module.Label, extensions});
   }
   if (all && filters.size() > 1)
     filters.insert(filters.begin(), {"All supported documents", every});
@@ -855,7 +857,7 @@ DocumentViewerLayer::FormatFilter(size_t format) const {
   std::string extensions;
   for (const std::string &extension : module.Extensions)
     extensions += (extensions.empty() ? "" : ",") + extension.substr(1);
-  return {module.Name + " documents", extensions};
+  return {module.Label, extensions};
 }
 
 bool DocumentViewerLayer::CanEditDocument() const {
@@ -932,7 +934,7 @@ void DocumentViewerLayer::OnUIRender() {
   }
   DrawOpenDialog();
   if (std::optional<std::vector<std::filesystem::path>> files =
-          m_Combine.Draw(DocumentFilters(false), m_LastError)) {
+          m_Combine.Draw(DocumentFilters(false, true), m_LastError)) {
     // All of one kind, which that kind's edit module puts together.
     int format = m_Loader.FormatOf(files->front());
     bool same = std::all_of(files->begin(), files->end(), [&](const auto &f) {
@@ -1207,11 +1209,11 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     case KeyCode::A:
       if (!shift) {
         m_View->SelectAllText();
-        return !m_View->IsEditing();
+        return !m_View->IsEditing() || m_View->WantsTextKeys();
       }
       if (m_View->IsEditing())
         return false;
-      m_View->ShowAnnotations() = !m_View->ShowAnnotations();
+      m_View->ToggleAnnotations();
       return true;
     case KeyCode::C:
       if (!m_View->HasTextSelection())
@@ -1274,11 +1276,15 @@ bool DocumentViewerLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     m_View->ScrollByPage(-1);
     return true;
   case KeyCode::Home:
-    m_View->GoToPage(0);
-    return true;
   case KeyCode::End:
-    if (m_View->GetPageCount() > 0)
-      m_View->GoToPage(m_View->GetPageCount() - 1);
+    if (m_View->WantsTextKeys())
+      return false;
+    if (e.GetKeyCode() == KeyCode::End) {
+      if (m_View->GetPageCount() > 0)
+        m_View->GoToPage(m_View->GetPageCount() - 1);
+      return true;
+    }
+    m_View->GoToPage(0);
     return true;
   default:
     return false;

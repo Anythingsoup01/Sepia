@@ -41,7 +41,8 @@ public:
 
   // Each of these is one undo step. They do nothing unless CanEdit.
   uint64_t Add(Annotation annotation); // Returns the new id, or 0
-  void AddAll(std::vector<Annotation> annotations); // One step for them all
+  // One step for them all; returns their new ids.
+  std::vector<uint64_t> AddAll(std::vector<Annotation> annotations);
   void Update(const Annotation &annotation); // Matched by Id
   void Remove(uint64_t id);
 
@@ -64,6 +65,12 @@ public:
   // The same, taking annotations away in that step (the ones a redaction
   // removed from the pages with what was under them).
   void ContentEdited(const std::vector<uint64_t> &removed);
+
+  // Where annotations are on the pages now, after the document laid its
+  // pages out again (text that flows): placed is GetForSaving's list, in
+  // the same order, with new places. Not a change: no undo step, nothing
+  // to save.
+  void Relocate(const std::vector<DocumentCore::Annotation> &placed);
 
   // Goes up with every change, undo or redo.
   uint64_t GetRevision() const { return m_Revision; }
