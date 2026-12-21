@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <span>
 #include <cstdio>
 
 namespace DocumentViewer {
@@ -82,6 +83,10 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_FormWidgets.clear();
   m_Field.reset();
   m_ChoiceField.reset();
+  m_PageItems.clear();
+  m_SelectedItem = m_HoveredItem = -1;
+  m_ItemDrag.reset();
+  m_TextEdit.reset();
 
   if (!document)
     return;
@@ -252,6 +257,7 @@ void DocumentView::Draw() {
   DrawStatusBar();
   DrawEditor();
   DrawInsertDialog();
+  DrawPictureDialog();
 }
 
 // Puts the next items, width wide, at the right of the line, EdgePadding from
@@ -420,6 +426,10 @@ void DocumentView::DrawEditTools() {
        "click to edit its text (V)"},
       {"Highlight", EditTool::Highlight, "Drag across text to highlight it (H)"},
       {"Note", EditTool::Note, "Click on a page to add a note (N)"},
+      {"Text", EditTool::Text,
+       "Click or drag on a page to add a text box, click one to edit it (T)"},
+      {"Picture", EditTool::Image,
+       "Click on a page to add a picture there (I)"},
   };
   bool first = true;
   for (const ToolButton &tool : tools) {
@@ -432,11 +442,31 @@ void DocumentView::DrawEditTools() {
     ImGui::SetItemTooltip("%s", tool.Tooltip);
   }
 
+  // Text and pictures: style for text, and flattening the selected item.
+  const DocumentCore::PageItem *item = SelectedItem();
+  const bool textStyle =
+      m_TextEdit || m_Tool == EditTool::Text ||
+      (item && item->Type == DocumentCore::PageItemType::Text);
+  if (textStyle) {
+    if (!first)
+      ImGui::SameLine(0.0f, 16.0f);
+    DrawTextStyle();
+  }
+  if (item) {
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::Button("Flatten"))
+      FlattenSelectedItem();
+    ImGui::SetItemTooltip("Draw the selected item into the page for good: it "
+                          "looks the same everywhere, but can't be moved or "
+                          "edited again");
+  }
+
   // Colours: for new annotations, and the selected one.
   if (!first)
     ImGui::SameLine(0.0f, 16.0f);
   const float size = ImGui::GetFrameHeight();
-  for (uint32_t color : AnnotationColors) {
+  for (uint32_t color : textStyle ? std::span<const uint32_t>()
+                                  : std::span<const uint32_t>(AnnotationColors)) {
     ImGui::PushID(static_cast<int>(color));
     ImVec4 value = ImGui::ColorConvertU32ToFloat4(ToImColor(color));
     if (ImGui::ColorButton("##color", value,
@@ -589,9 +619,11 @@ void DocumentView::DrawPages() {
 
   HandlePageInput(scale);
   DrawForm(drawList, scale);
+  DrawPageItems(drawList, scale);
   for (const VisiblePage &visible : m_Visible)
     DrawAnnotations(drawList, visible, scale);
   DrawFieldEditor(scale);
+  DrawTextEditor(scale);
 
   ImGui::EndChild();
 }
@@ -607,6 +639,9 @@ bool DocumentView::HasTool(EditTool tool) const {
     return (m_EditFeatures & DocumentCore::EditFeature_Highlights) != 0;
   case EditTool::Note:
     return (m_EditFeatures & DocumentCore::EditFeature_Notes) != 0;
+  case EditTool::Text:
+  case EditTool::Image:
+    return (m_EditFeatures & DocumentCore::EditFeature_PageItems) != 0;
   }
   return false;
 }
@@ -636,6 +671,7 @@ void DocumentView::Undo() {
   if (!CanUndo())
     return;
   m_Drag.reset();
+  m_SelectedItem = -1; // Indices may change
   AnnotationStore::StepKind kind = m_Annotations.UndoKind();
   if (kind != AnnotationStore::StepKind::Annotations &&
       !EditDocument(
@@ -655,6 +691,7 @@ void DocumentView::Redo() {
   if (!CanRedo())
     return;
   m_Drag.reset();
+  m_SelectedItem = -1; // Indices may change
   AnnotationStore::StepKind kind = m_Annotations.RedoKind();
   if (kind != AnnotationStore::StepKind::Annotations &&
       !EditDocument(
@@ -680,7 +717,9 @@ bool DocumentView::IsModified() const {
 }
 
 bool DocumentView::Save(const std::filesystem::path &path) {
-  CommitField(); // What's being typed is part of what's saved
+  // What's being typed is part of what's saved.
+  CommitField();
+  CommitText();
   if (!m_Editable || !m_Worker)
     return false;
   // Saving doesn't change the pages, so rendering only pauses. The document
@@ -705,6 +744,8 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     return false;
   m_Drag.reset();
   CloseField();
+  m_ItemDrag.reset();
+  m_TextEdit.reset();
 
   std::string error;
   bool ok = false;
@@ -735,6 +776,11 @@ void DocumentView::ReadDocumentState() {
   m_FormWidgets.clear();
   if (CanFillForms())
     m_Editable->GetForm(m_FormFields, m_FormWidgets);
+  m_PageItems.clear();
+  if (CanAddItems())
+    m_Editable->GetPageItems(m_PageItems);
+  if (m_SelectedItem >= static_cast<int>(m_PageItems.size()))
+    m_SelectedItem = -1;
 }
 
 bool DocumentView::CanEditPages() const {
@@ -937,6 +983,13 @@ void DocumentView::HandleShortcuts() {
     SetTool(EditTool::Highlight);
   if (ImGui::IsKeyPressed(ImGuiKey_N, false))
     SetTool(EditTool::Note);
+  if (ImGui::IsKeyPressed(ImGuiKey_T, false))
+    SetTool(EditTool::Text);
+  if (ImGui::IsKeyPressed(ImGuiKey_I, false))
+    SetTool(EditTool::Image);
+  if (m_SelectedItem >= 0 && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
+                              ImGui::IsKeyPressed(ImGuiKey_Backspace, false)))
+    RemoveSelectedItem();
 
   if (m_Selected && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
                      ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) {
@@ -946,8 +999,10 @@ void DocumentView::HandleShortcuts() {
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     if (m_Drag)
       m_Drag.reset();
+    else if (m_ItemDrag)
+      m_ItemDrag.reset();
     else
-      m_Selected = 0;
+      m_Selected = 0, m_SelectedItem = -1;
   }
 }
 
@@ -1045,6 +1100,9 @@ void DocumentView::HandlePageInput(float scale) {
 
   m_HoveredWidget = -1;
   if (!IsEditing())
+    return;
+  // Text and pictures are under annotations, over form fields.
+  if (HandleItemInput(under, hit != 0, scale))
     return;
 
   const bool onNote =

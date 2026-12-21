@@ -1,0 +1,26 @@
+#pragma once
+
+#include "DocumentCore/PageItem.h"
+
+#include <string>
+#include <vector>
+
+class QPDF;
+
+// Added text and pictures as PDF annotations: text boxes as /FreeText (any,
+// except callouts), pictures as /Stamp annotations this module made, which
+// it marks with /DVImage. Every function that changes pdf throws
+// std::exception with a message for the user if it can't.
+namespace PDFEdit::PageItems {
+
+void List(QPDF &pdf, std::vector<DocumentCore::PageItem> &items);
+
+void AddText(QPDF &pdf, const DocumentCore::PageItem &item);
+// file is a PNG or JPEG's bytes.
+void AddImage(QPDF &pdf, uint32_t page, float x, float y,
+              const std::string &file);
+void Update(QPDF &pdf, uint32_t index, const DocumentCore::PageItem &item);
+void Remove(QPDF &pdf, uint32_t index);
+void Flatten(QPDF &pdf, uint32_t index);
+
+} // namespace PDFEdit::PageItems

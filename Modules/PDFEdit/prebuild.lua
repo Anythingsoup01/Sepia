@@ -18,6 +18,7 @@ Project = {
 
 	includedirs = {
 		"src",
+		"vendor",
 		"${WORKSPACEDIR}/Modules/PDF/src",
 		"${WORKSPACEDIR}/DocumentCore/src",
 	},

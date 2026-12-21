@@ -11,6 +11,7 @@ src/DocumentCore/Edit.h
 src/DocumentCore/Form.h
 src/DocumentCore/Geometry.h
 src/DocumentCore/Module.h
+src/DocumentCore/PageItem.h
 )
 
 target_include_directories(DocumentCore PRIVATE

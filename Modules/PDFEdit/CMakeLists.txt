@@ -5,18 +5,21 @@ target_sources(PDFEditModule PRIVATE
 src/PDFEdit/PDFAnnotations.cpp
 src/PDFEdit/PDFEditDocument.cpp
 src/PDFEdit/PDFForms.cpp
+src/PDFEdit/PDFPageItems.cpp
 src/PDFEdit/PDFEditModule.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.cpp
 src/PDFEdit/PDFAnnotations.h
 src/PDFEdit/PDFEditDocument.h
 src/PDFEdit/PDFForms.h
 src/PDFEdit/PDFGeometry.h
+src/PDFEdit/PDFPageItems.h
 src/PDFEdit/PDFEditModule.h
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src/PDF/PDFDocument.h
 )
 
 target_include_directories(PDFEditModule PRIVATE
 src
+vendor
 ${PROJECT_SOURCE_DIR}/Modules/PDF/src
 ${PROJECT_SOURCE_DIR}/DocumentCore/src
 )

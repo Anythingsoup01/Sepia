@@ -24,4 +24,13 @@ inline constexpr uint32_t AnnotationColors[] = {
 };
 inline constexpr uint32_t DefaultAnnotationColor = AnnotationColors[0];
 
+// Colours offered for added text, which needs to read on white.
+inline constexpr uint32_t TextColors[] = {
+    0x000000, // Black
+    0x495057, // Grey
+    0xE03131, // Red
+    0x1971C2, // Blue
+    0x2F9E44, // Green
+};
+
 } // namespace DocumentViewer

@@ -1,5 +1,6 @@
 #include "PDFEdit/PDFEditDocument.h"
 #include "PDFEdit/PDFForms.h"
+#include "PDFEdit/PDFPageItems.h"
 
 #include "DocumentCore/AnnotationFile.h"
 
@@ -250,7 +251,7 @@ bool PDFEditDocument::LoadAnnotations(
 uint32_t PDFEditDocument::GetEditFeatures() const {
   return DocumentCore::EditFeature_Highlights |
          DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages |
-         DocumentCore::EditFeature_Forms;
+         DocumentCore::EditFeature_Forms | DocumentCore::EditFeature_PageItems;
 }
 
 // ---------------------------------------------------------------------------
@@ -427,6 +428,52 @@ void PDFEditDocument::GetForm(std::vector<DocumentCore::FormField> &fields,
 bool PDFEditDocument::SetFieldValue(uint32_t field, const std::string &value,
                                     std::string &error) {
   return Edit([&](QPDF &pdf) { Forms::SetValue(pdf, field, value); }, nullptr,
+              error);
+}
+
+void PDFEditDocument::GetPageItems(std::vector<DocumentCore::PageItem> &items) {
+  try {
+    PageItems::List(*m_Pdf, items);
+  } catch (const std::exception &) {
+    items.clear();
+  }
+}
+
+bool PDFEditDocument::AddText(const DocumentCore::PageItem &item,
+                              std::string &error) {
+  return Edit([&](QPDF &pdf) { PageItems::AddText(pdf, item); }, nullptr,
+              error);
+}
+
+bool PDFEditDocument::AddImage(uint32_t page, float x, float y,
+                               const std::filesystem::path &file,
+                               std::string &error) {
+  // Read before the edit, so a missing file is a plain error.
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    error = "Couldn't open " + file.filename().string() + ".";
+    return false;
+  }
+  std::string bytes((std::istreambuf_iterator<char>(in)),
+                    std::istreambuf_iterator<char>());
+  return Edit([&](QPDF &pdf) { PageItems::AddImage(pdf, page, x, y, bytes); },
+              nullptr, error);
+}
+
+bool PDFEditDocument::UpdatePageItem(uint32_t index,
+                                     const DocumentCore::PageItem &item,
+                                     std::string &error) {
+  return Edit([&](QPDF &pdf) { PageItems::Update(pdf, index, item); },
+              nullptr, error);
+}
+
+bool PDFEditDocument::RemovePageItem(uint32_t index, std::string &error) {
+  return Edit([&](QPDF &pdf) { PageItems::Remove(pdf, index); }, nullptr,
+              error);
+}
+
+bool PDFEditDocument::FlattenPageItem(uint32_t index, std::string &error) {
+  return Edit([&](QPDF &pdf) { PageItems::Flatten(pdf, index); }, nullptr,
               error);
 }
 

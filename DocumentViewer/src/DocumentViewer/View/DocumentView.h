@@ -23,6 +23,8 @@ enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
   Highlight, // Drag across text to highlight it
   Note,      // Click to place a note
+  Text,      // Click or drag to add a text box; click one to edit it
+  Image,     // Click to add a picture there
 };
 
 // The document area: the page sidebar on the left, and every page in a
@@ -184,6 +186,43 @@ private:
   void CommitField();
   void CloseField(); // Without saving what was typed
 
+  // Text and pictures (DocumentViewItems.cpp)
+  struct ItemDrag {
+    enum Kind { Move, Resize, NewText } Type = Move;
+    uint32_t Page = 0;
+    ImVec2 Start, Current; // Page points
+    int Item = -1;         // Move and Resize
+    int Handle = -1;       // Resize: the corner, 0 top left, clockwise
+    DocumentCore::Rect StartBox;
+  };
+  struct TextEdit {
+    int Index = -1; // The item, or -1 for a new text box
+    DocumentCore::PageItem Item;
+    std::vector<char> Buffer;
+    bool Focus = true;
+  };
+  bool CanAddItems() const;
+  const DocumentCore::PageItem *SelectedItem() const;
+  int ItemAt(const PagePoint &at) const;
+  int ItemHandleAt(ImVec2 mouse, float scale) const;
+  // Runs an item edit as one undo step.
+  bool EditItems(const EditFunction &edit);
+  // Takes the mouse for items when they're under it, or the tool is theirs.
+  bool HandleItemInput(const std::optional<PagePoint> &under,
+                       bool overAnnotation, float scale);
+  void FinishItemDrag(const ItemDrag &drag, float scale);
+  DocumentCore::Rect ItemDragBox(const ItemDrag &drag) const;
+  void RemoveSelectedItem();
+  void FlattenSelectedItem();
+  void SetTextStyle(float size, uint32_t color);
+  void OpenTextEdit(int index, const DocumentCore::PageItem &item);
+  void CommitText();
+  void AddPicture();
+  void DrawPageItems(ImDrawList *drawList, float scale);
+  void DrawTextEditor(float scale);
+  void DrawPictureDialog();
+  void DrawTextStyle();
+
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
   uint64_t HitTest(const PagePoint &at, float scale) const;
@@ -266,6 +305,21 @@ private:
   // The choice field whose list is open, and where.
   std::optional<uint32_t> m_ChoiceField;
   int m_HoveredWidget = -1; // Under the mouse this frame, or -1
+
+  // Text and pictures, read after every edit
+  std::vector<DocumentCore::PageItem> m_PageItems;
+  int m_SelectedItem = -1;
+  int m_HoveredItem = -1;
+  std::optional<ItemDrag> m_ItemDrag;
+  std::optional<TextEdit> m_TextEdit;
+  ImVec2 m_TextEditMin, m_TextEditMax; // On screen, as last drawn
+  float m_TextSize = 12.0f;        // For new text boxes
+  uint32_t m_TextColor = 0x000000; // For new text boxes
+  // Adding a picture: where, and the dialog asking for the file
+  bool m_PictureRequested = false;
+  uint32_t m_PicturePage = 0;
+  ImVec2 m_PicturePoint;
+  char m_PicturePath[1024] = {};
   ImVec2 m_ChoicePos;
   bool m_ChoiceRequested = false;
 };

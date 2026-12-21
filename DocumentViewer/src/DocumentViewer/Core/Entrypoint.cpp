@@ -58,6 +58,12 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Note", "N", view.GetTool() == EditTool::Note,
                           view.HasTool(EditTool::Note)))
         view.SetTool(EditTool::Note);
+      if (ImGui::MenuItem("Text", "T", view.GetTool() == EditTool::Text,
+                          view.HasTool(EditTool::Text)))
+        view.SetTool(EditTool::Text);
+      if (ImGui::MenuItem("Picture", "I", view.GetTool() == EditTool::Image,
+                          view.HasTool(EditTool::Image)))
+        view.SetTool(EditTool::Image);
       ImGui::Separator();
       // On the pages selected in the sidebar, or the current page.
       if (ImGui::BeginMenu("Pages", view.CanEditPages())) {

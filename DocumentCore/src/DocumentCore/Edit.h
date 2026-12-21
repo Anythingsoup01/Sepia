@@ -2,6 +2,7 @@
 
 #include "DocumentCore/Document.h"
 #include "DocumentCore/Form.h"
+#include "DocumentCore/PageItem.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -17,6 +18,7 @@ enum EditFeature : uint32_t {
   EditFeature_Notes = 1 << 1,
   EditFeature_Pages = 1 << 2, // Delete, rotate, move and insert pages
   EditFeature_Forms = 1 << 3, // Fill in form fields
+  EditFeature_PageItems = 1 << 4, // Add text and pictures
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
@@ -70,7 +72,27 @@ public:
   virtual bool SetFieldValue(uint32_t field, const std::string &value,
                              std::string &error) = 0;
 
-  // Undoes and redoes page edits and field values.
+  // Text and pictures on pages, for an EditFeature_PageItems document, in
+  // page order. Like the form, read again after any edit. Each change below
+  // is one undo step that keeps every page and its size.
+  virtual void GetPageItems(std::vector<PageItem> &items) = 0;
+  // Adds a text box (item's Type must be Text).
+  virtual bool AddText(const PageItem &item, std::string &error) = 0;
+  // Adds a picture from a file (PNG or JPEG), centred on x, y (display
+  // coordinates on page), at its natural size or less, to fit the page.
+  virtual bool AddImage(uint32_t page, float x, float y,
+                        const std::filesystem::path &file,
+                        std::string &error) = 0;
+  // Moves or resizes an item; for text, also sets its text, size and
+  // colour. Its page and type stay the same.
+  virtual bool UpdatePageItem(uint32_t index, const PageItem &item,
+                              std::string &error) = 0;
+  virtual bool RemovePageItem(uint32_t index, std::string &error) = 0;
+  // Draws the item into its page's content, for good: it's no longer an
+  // item, and looks the same to every program.
+  virtual bool FlattenPageItem(uint32_t index, std::string &error) = 0;
+
+  // Undoes and redoes page edits, field values and page items.
   virtual bool CanUndo() const = 0;
   virtual bool CanRedo() const = 0;
   virtual bool Undo(std::string &error) = 0;

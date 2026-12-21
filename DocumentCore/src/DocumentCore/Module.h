@@ -55,7 +55,8 @@ public:
 // 4: page edits, undo and saving in IEditableDocument
 // 5: Annotation::SourceKey, annotations saved by IEditableDocument::Save
 // 6: forms (GetForm, SetFieldValue)
-#define DOCUMENT_MODULE_API_VERSION 6
+// 7: page items (added text and pictures)
+#define DOCUMENT_MODULE_API_VERSION 7
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

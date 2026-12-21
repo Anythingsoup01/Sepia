@@ -64,6 +64,15 @@ public:
   bool SetFieldValue(uint32_t field, const std::string &value,
                      std::string &error) override;
 
+  void GetPageItems(std::vector<DocumentCore::PageItem> &items) override;
+  bool AddText(const DocumentCore::PageItem &item, std::string &error) override;
+  bool AddImage(uint32_t page, float x, float y,
+                const std::filesystem::path &file, std::string &error) override;
+  bool UpdatePageItem(uint32_t index, const DocumentCore::PageItem &item,
+                      std::string &error) override;
+  bool RemovePageItem(uint32_t index, std::string &error) override;
+  bool FlattenPageItem(uint32_t index, std::string &error) override;
+
   bool CanUndo() const override { return !m_Undo.empty(); }
   bool CanRedo() const override { return !m_Redo.empty(); }
   bool Undo(std::string &error) override;
