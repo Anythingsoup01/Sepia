@@ -1,0 +1,30 @@
+name: Feature request
+description: An idea for something Sepia could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you're trying to do
+      description: The task, not only the feature. There may be another way to get there.
+      placeholder: I sign the same forms every week and have to place my signature on each one again.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you picture it working. How another app does it is useful to know too.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - PDF editing
+        - Marking up and comments
+        - E-books
+        - Pictures
+        - Reading and finding
+        - A new file format
+        - Installing and packaging
+        - Something else

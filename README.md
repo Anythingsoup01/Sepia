@@ -233,7 +233,7 @@ prebuild cmake
 
 This also rewrites the `CMakeLists.txt` files inside the `Ferret` submodule. The app builds either way, but don't commit those changes to Ferret.
 
-Bug reports and ideas are welcome in the [issue tracker](https://github.com/Anythingsoup01/Sepia/issues).
+Bug reports, ideas and code are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug well and how the code fits together.
 
 ## License
 

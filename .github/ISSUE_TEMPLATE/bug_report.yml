@@ -1,0 +1,67 @@
+name: Bug report
+description: Something doesn't work, crashes, or looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. Please don't attach documents that hold anything private: a file that shows the same problem, or a description of it, works just as well.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+      placeholder: |
+        1. Opened a scanned PDF
+        2. Chose Recognize Text
+        3. The app closed without a message
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `sepia --version` prints, or the commit you built.
+      placeholder: Sepia 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - AUR (sepia)
+        - AUR (sepia-git)
+        - Flatpak
+        - scripts/install.sh
+        - Built it myself
+        - Something else (say below)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and graphics card
+      placeholder: Arch Linux, KDE Plasma 6 on Wayland, AMD Radeon RX 6700
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Kind of file
+      options:
+        - PDF
+        - EPUB e-book
+        - Picture
+        - Not about a particular file
+  - type: textarea
+    id: log
+    attributes:
+      label: What it printed
+      description: Start `sepia` from a terminal (for the Flatpak, `flatpak run io.github.anythingsoup01.Sepia`) and paste what it prints around the problem.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, the file (if it's not private), or what makes it happen more or less often.

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How to build or contribute
+    url: https://github.com/Anythingsoup01/Sepia/blob/main/CONTRIBUTING.md
+    about: Building from source, how the code fits together, and what makes a good pull request.
