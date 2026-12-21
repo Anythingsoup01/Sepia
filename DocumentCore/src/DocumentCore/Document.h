@@ -53,6 +53,12 @@ struct PageBitmap {
 
   // Resizes the buffer and fills it with opaque white.
   void Allocate(uint32_t width, uint32_t height);
+  // Empty, but keeping the buffer's memory for the next page rendered into
+  // it: a renderer starts with this, not by replacing the bitmap.
+  void Reset() {
+    Width = Height = 0;
+    Pixels.clear();
+  }
   bool IsValid() const { return Width > 0 && Height > 0 && !Pixels.empty(); }
 };
 

@@ -103,6 +103,25 @@ void RenderWorker::RequestText(uint32_t page) {
   m_WorkAvailable.notify_one();
 }
 
+// Spare bitmaps kept for the next pages, and how long they're kept with
+// nothing to render (then given back, so an idle window holds none).
+static constexpr size_t MaxSpare = 2;
+static constexpr auto SpareFor = std::chrono::seconds(2);
+
+void RenderWorker::Recycle(DocumentCore::PageBitmap &&bitmap) {
+  if (bitmap.Pixels.capacity() == 0)
+    return;
+  {
+    std::lock_guard lock(m_Mutex);
+    if (m_Spare.size() >= MaxSpare)
+      return; // Freed here, as it goes
+    bitmap.Reset();
+    m_Spare.push_back(std::move(bitmap));
+  }
+  // An idle worker starts the clock on it.
+  m_WorkAvailable.notify_one();
+}
+
 void RenderWorker::TakeText(std::vector<TextResult> &out) {
   std::lock_guard lock(m_Mutex);
   for (TextResult &result : m_TextDone)
@@ -120,10 +139,25 @@ void RenderWorker::WorkerLoop() {
   for (;;) {
     std::optional<uint32_t> textPage;
     Job job;
+    DocumentCore::PageBitmap spare;
     uint32_t client = 0;
     {
       std::unique_lock lock(m_Mutex);
-      m_WorkAvailable.wait(lock, [&] { return m_Stop || hasWork(); });
+      while (!m_Stop && !hasWork()) {
+        if (m_Spare.empty()) {
+          m_WorkAvailable.wait(
+              lock, [&] { return m_Stop || hasWork() || !m_Spare.empty(); });
+          continue;
+        }
+        if (m_WorkAvailable.wait_for(lock, SpareFor, [&] { return m_Stop || hasWork(); }))
+          break;
+        // Nothing to render for a while: the spares go.
+        std::vector<DocumentCore::PageBitmap> spare;
+        spare.swap(m_Spare);
+        lock.unlock();
+        spare.clear();
+        lock.lock();
+      }
 
       if (m_Stop)
         return;
@@ -140,6 +174,10 @@ void RenderWorker::WorkerLoop() {
         job = c.Queue.front();
         c.Queue.pop_front();
         c.InFlight = job;
+        if (!m_Spare.empty()) {
+          spare = std::move(m_Spare.back());
+          m_Spare.pop_back();
+        }
       }
     }
 
@@ -160,6 +198,7 @@ void RenderWorker::WorkerLoop() {
 
     Result result;
     result.Request = job;
+    result.Bitmap = std::move(spare); // Drawn into, if there was one
     auto start = std::chrono::steady_clock::now();
     result.Night = m_Night;
     {

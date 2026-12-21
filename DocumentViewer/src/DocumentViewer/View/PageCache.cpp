@@ -58,7 +58,10 @@ void PageCache::BeginFrame() {
     entry.LastUsedFrame = m_Frame;
     ++m_Stats.UploadsLastFrame;
   }
-  m_Finished.clear(); // Frees the bitmaps now, not next frame
+  // Their buffers for pages rendered next, the rest freed now.
+  for (RenderWorker::Result &result : m_Finished)
+    m_Worker.Recycle(std::move(result.Bitmap));
+  m_Finished.clear();
 }
 
 Ferret::Ref<Ferret::Texture2D> PageCache::Request(uint32_t page, float scale) {

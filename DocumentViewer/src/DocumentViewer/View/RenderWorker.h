@@ -57,6 +57,10 @@ public:
   // and not yet taken are left out. Returns how many were queued.
   uint32_t SetQueue(uint32_t client, const std::vector<Job> &jobs);
 
+  // A bitmap done with (uploaded), for a page rendered later to reuse: a
+  // fresh page-sized buffer costs more than drawing into one used before.
+  void Recycle(DocumentCore::PageBitmap &&bitmap);
+
   // Moves up to max finished renders of the client into out.
   void TakeResults(uint32_t client, size_t max, std::vector<Result> &out);
 
@@ -98,6 +102,7 @@ private:
   std::condition_variable m_WorkAvailable;
   std::vector<Client> m_Clients; // Guarded by m_Mutex
   std::deque<uint32_t> m_TextQueue;   // Guarded by m_Mutex
+  std::vector<DocumentCore::PageBitmap> m_Spare; // Guarded by m_Mutex
   std::vector<TextResult> m_TextDone; // Guarded by m_Mutex
   bool m_Stop = false;
   std::atomic<bool> m_Night = false;

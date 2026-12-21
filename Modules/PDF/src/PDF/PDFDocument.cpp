@@ -196,7 +196,7 @@ DocumentCore::PageSize PDFDocument::GetPageSize(uint32_t index) const {
 
 bool PDFDocument::RenderPage(uint32_t index, float scale,
                              DocumentCore::PageBitmap &out) {
-  out = {};
+  out.Reset();
   if (index >= m_PageSizes.size() || scale <= 0.0f)
     return false;
 

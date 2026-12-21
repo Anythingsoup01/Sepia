@@ -396,7 +396,7 @@ bool ImageDocument::RenderSvg(uint32_t width, uint32_t height,
 
 bool ImageDocument::RenderPage(uint32_t index, float scale,
                                DocumentCore::PageBitmap &out) {
-  out = {};
+  out.Reset();
   if (index >= m_Pages.size() || scale <= 0.0f)
     return false;
   const DocumentCore::PageSize size = GetPageSize(index);

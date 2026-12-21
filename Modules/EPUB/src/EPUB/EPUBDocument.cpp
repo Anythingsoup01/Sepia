@@ -841,14 +841,21 @@ void *EPUBDocument::SvgPicture(const std::string &path) {
 
 bool EPUBDocument::RenderPage(uint32_t index, float scale,
                               DocumentCore::PageBitmap &out) {
-  out = {};
+  out.Reset();
   if (index >= GetPageCount() || scale <= 0.0f)
     return false;
   const int w = std::max(1, static_cast<int>(std::lround(m_PageWidth * scale)));
   const int h = std::max(1, static_cast<int>(std::lround(m_PageHeight * scale)));
-  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+  // Drawn straight into the bitmap (RGB24 rows are 4 bytes a pixel, with
+  // no padding), then put in its byte order there.
+  if (cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, w) != w * 4)
+    return false;
+  out.Pixels.resize(size_t(w) * h * 4);
+  cairo_surface_t *surface = cairo_image_surface_create_for_data(
+      out.Pixels.data(), CAIRO_FORMAT_RGB24, w, h, w * 4);
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
     cairo_surface_destroy(surface);
+    out.Reset();
     return false;
   }
   cairo_t *cr = cairo_create(surface);
@@ -894,23 +901,20 @@ bool EPUBDocument::RenderPage(uint32_t index, float scale,
   cairo_destroy(cr);
   cairo_surface_flush(surface);
 
+  cairo_surface_destroy(surface);
   out.Width = static_cast<uint32_t>(w);
   out.Height = static_cast<uint32_t>(h);
-  out.Pixels.resize(size_t(w) * h * 4);
-  const uint8_t *data = cairo_image_surface_get_data(surface);
-  const int stride = cairo_image_surface_get_stride(surface);
-  for (int y = 0; y < h; ++y) {
-    const auto *row = reinterpret_cast<const uint32_t *>(data + size_t(y) * stride);
-    uint8_t *dst = &out.Pixels[size_t(y) * w * 4];
-    for (int x = 0; x < w; ++x) {
-      const uint32_t p = row[x];
-      dst[x * 4 + 0] = static_cast<uint8_t>(p >> 16);
-      dst[x * 4 + 1] = static_cast<uint8_t>(p >> 8);
-      dst[x * 4 + 2] = static_cast<uint8_t>(p);
-      dst[x * 4 + 3] = 255;
-    }
+  // Cairo's native 0x00RRGGBB words to R, G, B, A bytes, in place.
+  uint8_t *data = out.Pixels.data();
+  const size_t count = size_t(w) * h;
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t p;
+    std::memcpy(&p, data + i * 4, 4);
+    data[i * 4 + 0] = static_cast<uint8_t>(p >> 16);
+    data[i * 4 + 1] = static_cast<uint8_t>(p >> 8);
+    data[i * 4 + 2] = static_cast<uint8_t>(p);
+    data[i * 4 + 3] = 255;
   }
-  cairo_surface_destroy(surface);
   return true;
 }
 
