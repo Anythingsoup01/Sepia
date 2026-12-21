@@ -1,4 +1,6 @@
 #include "DocumentViewerLayer.h"
+#include "DocumentViewer/UI/FileDialog.h"
+#include "DocumentViewer/UI/IconFont.h"
 #include "Ferret.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNodeFlags_NoTabBar
@@ -25,12 +27,32 @@ void DocumentViewerLayer::OnAttach() {
   // can do as the window settles on a monitor. The scalable one stays sharp
   // at any scale, fractional included.
   ImGuiIO &io = ImGui::GetIO();
-  if (io.Fonts->Fonts.empty())
-    io.Fonts->AddFontDefaultVector();
+  if (io.Fonts->Fonts.empty()) {
+    // An explicit size, which merging the icons needs.
+    ImFontConfig text;
+    text.SizePixels = 13.0f;
+    io.Fonts->AddFontDefaultVector(&text);
+    // The toolbar's icons, merged in: drawn with the same font, at any
+    // size. The data is the program's own, so the atlas mustn't free it.
+    ImFontConfig icons;
+    icons.MergeMode = true;
+    icons.FontDataOwnedByAtlas = false;
+    icons.GlyphMinAdvanceX = 13.0f;
+    static const ImWchar range[] = {DocumentViewer::Icons::First,
+                                    DocumentViewer::Icons::Last, 0};
+    icons.GlyphRanges = range;
+    io.Fonts->AddFontFromMemoryTTF(
+        const_cast<unsigned char *>(DocumentViewer::Icons::FontData),
+        sizeof(DocumentViewer::Icons::FontData),
+        13.0f /* As the text, which merging needs */,
+        &icons);
+  }
+
+  std::string dialogError;
+  if (!DocumentViewer::FileDialog::Init(dialogError))
+    FE_CLI_ERROR("File dialogs unavailable: {}", dialogError);
 
   Settings &settings = Application::Get().GetSettings();
-  std::string last = settings.Get("last-open-path", "");
-  std::strncpy(m_PathBuffer, last.c_str(), sizeof(m_PathBuffer) - 1);
   m_ShowPerformance = settings.Get("show-performance", false);
   m_CacheBudgetMB = settings.Get("page-cache-mb", 256);
   m_View.SetZoom(settings.Get("zoom", 1.0f));
@@ -49,6 +71,7 @@ void DocumentViewerLayer::OnDetach() {
   settings.Set("show-sidebar", m_View.ShowSidebar());
   settings.Set("vsync", Application::Get().GetWindow()->IsVSync());
   CloseDocument();
+  DocumentViewer::FileDialog::Quit();
 }
 
 void DocumentViewerLayer::OnUpdate(float deltaTime) {
@@ -166,11 +189,8 @@ bool DocumentViewerLayer::Save() {
 }
 
 void DocumentViewerLayer::RequestSaveAs() {
-  if (!IsEditMode())
-    return;
-  std::snprintf(m_SaveAsBuffer, sizeof(m_SaveAsBuffer), "%s",
-                m_Document->GetPath().c_str());
-  m_SaveAsRequested = true;
+  if (IsEditMode())
+    m_SaveAsRequested = true;
 }
 
 bool DocumentViewerLayer::SaveAs(const std::filesystem::path &path) {
@@ -232,39 +252,41 @@ void DocumentViewerLayer::DrawUnsavedDialog() {
 }
 
 void DocumentViewerLayer::DrawSaveAsDialog() {
-  static const char *popup = "Save As";
-  if (m_SaveAsRequested) {
-    ImGui::OpenPopup(popup);
-    m_SaveAsRequested = false;
-  }
-  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
-  if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_NoSavedSettings))
+  if (!m_SaveAsRequested)
     return;
+  m_SaveAsRequested = false;
+  if (!IsEditMode())
+    return;
+  // The desktop's dialog asks before replacing a file.
+  std::string error;
+  std::optional<std::filesystem::path> path = DocumentViewer::FileDialog::Save(
+      DocumentFilters(false), m_Document->GetPath(), error);
+  if (!error.empty())
+    m_LastError = error;
+  if (path)
+    SaveAs(*path);
+}
 
-  ImGui::TextUnformatted("Save a copy to, and keep editing it:");
-  if (ImGui::IsWindowAppearing())
-    ImGui::SetKeyboardFocusHere();
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  bool submit = ImGui::InputText("##path", m_SaveAsBuffer,
-                                 sizeof(m_SaveAsBuffer),
-                                 ImGuiInputTextFlags_EnterReturnsTrue);
-  std::filesystem::path path = m_SaveAsBuffer;
-  std::error_code ec;
-  if (m_Document && path != m_Document->GetPath() &&
-      std::filesystem::exists(path, ec))
-    ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f},
-                       "A file with this name exists and will be replaced.");
-
-  bool save = ImGui::Button("Save") || submit;
-  ImGui::SameLine();
-  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
-    ImGui::CloseCurrentPopup();
-  // On failure the dialog closes too, and the toolbar says why.
-  if (save) {
-    SaveAs(path);
-    ImGui::CloseCurrentPopup();
+std::vector<DocumentViewer::FileDialog::Filter>
+DocumentViewerLayer::DocumentFilters(bool all) const {
+  // One per format ("PDF documents"), and with all, one for every format.
+  std::vector<DocumentViewer::FileDialog::Filter> filters;
+  std::string every;
+  for (const auto &module : m_Loader.GetModules()) {
+    std::string extensions, name;
+    for (const std::string &extension : module.Extensions) {
+      std::string bare = extension.substr(1);
+      extensions += (extensions.empty() ? "" : ",") + bare;
+      every += (every.empty() ? "" : ",") + bare;
+      if (name.empty())
+        for (char c : bare)
+          name += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    filters.push_back({name + " documents", extensions});
   }
-  ImGui::EndPopup();
+  if (all && filters.size() > 1)
+    filters.insert(filters.begin(), {"All supported documents", every});
+  return filters;
 }
 
 bool DocumentViewerLayer::CanEditDocument() const {
@@ -321,39 +343,26 @@ void DocumentViewerLayer::OnUIRender() {
   // After drawing, not during: reopening replaces what the view drew from.
   if (std::optional<bool> edit = m_View.TakeEditRequest())
     RequestEditMode(*edit);
+  if (m_View.TakeOpenRequest())
+    RequestOpenDialog();
 
   if (m_ShowPerformance)
     DrawPerformance();
 }
 
 void DocumentViewerLayer::DrawOpenDialog() {
-  // OpenPopup and BeginPopupModal must run under the same ID stack, which
-  // the menu bar doesn't share, so the menu only sets a flag.
-  if (m_OpenDialogRequested) {
-    ImGui::OpenPopup("Open Document");
-    m_OpenDialogRequested = false;
-  }
-
-  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
-  if (ImGui::BeginPopupModal("Open Document", nullptr,
-                             ImGuiWindowFlags_NoSavedSettings)) {
-    ImGui::TextUnformatted("Path to a PDF file:");
-    if (ImGui::IsWindowAppearing())
-      ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    bool submit = ImGui::InputText("##path", m_PathBuffer, sizeof(m_PathBuffer),
-                                   ImGuiInputTextFlags_EnterReturnsTrue);
-
-    if (ImGui::Button("Open") || submit) {
-      RequestOpen(m_PathBuffer);
-      ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
-      ImGui::CloseCurrentPopup();
-
-    ImGui::EndPopup();
-  }
+  if (!m_OpenDialogRequested)
+    return;
+  m_OpenDialogRequested = false;
+  std::string last =
+      Application::Get().GetSettings().Get("last-open-path", "");
+  std::string error;
+  std::optional<std::filesystem::path> path =
+      DocumentViewer::FileDialog::Open(DocumentFilters(true), last, error);
+  if (!error.empty())
+    m_LastError = error;
+  if (path)
+    RequestOpen(*path);
 }
 
 void DocumentViewerLayer::DrawPerformance() {

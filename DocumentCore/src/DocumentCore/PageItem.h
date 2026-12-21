@@ -12,9 +12,9 @@ enum class PageItemType : uint8_t {
   Image, // A picture
 };
 
-// Text or a picture added on top of a page, which stays movable and
-// editable (in a PDF, a FreeText or Stamp annotation), until flattened into
-// the page's own content. The document draws it: the viewer only places it.
+// Text or a picture on top of a page, which stays movable and editable for
+// good (in a PDF, a FreeText or Stamp annotation). The document draws it:
+// the viewer only places it.
 struct PageItem {
   PageItemType Type = PageItemType::Text;
   uint32_t Page = 0;

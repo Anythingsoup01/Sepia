@@ -1,4 +1,6 @@
 #include "DocumentViewer/View/DocumentView.h"
+#include "DocumentViewer/UI/FileDialog.h"
+#include "DocumentViewer/UI/Widgets.h"
 #include "DocumentViewer/View/TextSelection.h"
 
 #include <imgui_internal.h>
@@ -24,9 +26,6 @@ static constexpr float ZoomStep = 1.1f;
 static constexpr float MaxPagePixels = 16.0f * 1024.0f * 1024.0f;
 // The page sidebar's starting width; the user can drag it wider.
 static constexpr float SidebarWidth = 200.0f;
-static constexpr ImVec2 ToolbarPadding(8.0f, 4.0f);
-// Between the rightmost controls and the window edge.
-static constexpr float EdgePadding = 8.0f;
 // A note's icon, in view units: the same size on screen at any zoom.
 static constexpr float NoteIconSize = 22.0f;
 // How far, in view units, the mouse must move before a press is a drag.
@@ -49,15 +48,6 @@ static ImU32 Darker(uint32_t rgb, float amount) {
 }
 
 // A button drawn pressed while on.
-static bool ToggleButton(const char *label, bool on) {
-  if (on)
-    ImGui::PushStyleColor(ImGuiCol_Button,
-                          ImGui::GetColorU32(ImGuiCol_ButtonActive));
-  bool pressed = ImGui::Button(label);
-  if (on)
-    ImGui::PopStyleColor();
-  return pressed;
-}
 
 void DocumentView::SetDocument(DocumentCore::IDocument *document,
                                size_t cacheBudgetBytes,
@@ -228,6 +218,8 @@ void DocumentView::ScrollByPage(int direction) {
 
 void DocumentView::Draw() {
   if (!HasDocument()) {
+    // The toolbar still offers Open.
+    DrawToolbar();
     ImGui::TextDisabled("No document open. Use File > Open (Ctrl+O).");
     return;
   }
@@ -236,7 +228,7 @@ void DocumentView::Draw() {
   DrawToolbar();
 
   // Sidebar and pages fill what the status bar leaves.
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ToolbarPadding);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   const float statusHeight =
       ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
   ImGui::PopStyleVar();
@@ -260,13 +252,6 @@ void DocumentView::Draw() {
   DrawPictureDialog();
 }
 
-// Puts the next items, width wide, at the right of the line, EdgePadding from
-// the edge, or just after the last item if there's no room.
-static void SameLineRightAligned(float width) {
-  ImGui::SameLine(0.0f, 0.0f);
-  float gap = ImGui::GetContentRegionAvail().x - width - EdgePadding;
-  ImGui::SameLine(0.0f, std::max(gap, 24.0f));
-}
 
 // A thin track with a round knob, logarithmic so each part of it changes
 // the size by the same proportion. Returns true while it changes zoom.
@@ -306,7 +291,7 @@ static bool ZoomSlider(const char *id, float &zoom, float min, float max,
 }
 
 void DocumentView::DrawStatusBar() {
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ToolbarPadding);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   const ImGuiStyle &style = ImGui::GetStyle();
   auto buttonWidth = [&](const char *label) {
     return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2.0f;
@@ -328,7 +313,7 @@ void DocumentView::DrawStatusBar() {
 
   // Nothing on the left yet; zoom and page number sit at the right.
   ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
-  SameLineRightAligned(width);
+  Widgets::SameLineRightAligned(width);
 
   if (ImGui::Button("Fit Width"))
     FitWidth();
@@ -363,138 +348,6 @@ void DocumentView::DrawStatusBar() {
   ImGui::TextUnformatted(pageCount);
 
   ImGui::PopStyleVar();
-}
-
-void DocumentView::DrawToolbar() {
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ToolbarPadding);
-
-  // Holds the line's height when nothing else is on the left.
-  ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
-
-  // An edit, save or load problem, at the left: shown until the next one
-  // works.
-  const std::string &error =
-      !m_EditError.empty() ? m_EditError : m_Annotations.GetError();
-  if (!error.empty()) {
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "Error");
-    ImGui::SetItemTooltip("%s", error.c_str());
-  }
-
-  // The edit tools in the middle of the window, by last frame's width
-  // (unknown until they've been drawn once), or after the error if the
-  // window is too narrow.
-  if (IsEditing()) {
-    ImGui::SameLine(0.0f, 0.0f);
-    float left = ImGui::GetCursorStartPos().x;
-    float x = ImGui::GetCursorPosX();
-    float right = x + ImGui::GetContentRegionAvail().x;
-    float centered = left + (right - left - m_EditToolsWidth) * 0.5f;
-    ImGui::SameLine(0.0f, std::max(centered - x, 16.0f));
-    ImGui::BeginGroup();
-    DrawEditTools();
-    ImGui::EndGroup();
-    m_EditToolsWidth = ImGui::GetItemRectSize().x;
-  }
-
-  // Switching mode reopens the document with the other module.
-  SameLineRightAligned(ImGui::CalcTextSize("Edit").x +
-                       ImGui::GetStyle().FramePadding.x * 2.0f);
-  ImGui::BeginDisabled(!IsEditing() && !m_EditAvailable);
-  if (ToggleButton("Edit", IsEditing()))
-    m_EditRequest = !IsEditing();
-  ImGui::EndDisabled();
-  ImGui::SetItemTooltip(
-      "%s", IsEditing() ? "Back to viewing: reopens the document read only "
-                          "(Ctrl+E)"
-            : m_EditAvailable ? "Reopen the document for editing (Ctrl+E)"
-                              : "This kind of document can't be edited");
-
-  ImGui::PopStyleVar();
-}
-
-void DocumentView::DrawEditTools() {
-  struct ToolButton {
-    const char *Label;
-    EditTool Tool;
-    const char *Tooltip;
-  };
-  static constexpr ToolButton tools[] = {
-      {"Select", EditTool::Select,
-       "Click an annotation to select it, drag a note to move it, double "
-       "click to edit its text (V)"},
-      {"Highlight", EditTool::Highlight, "Drag across text to highlight it (H)"},
-      {"Note", EditTool::Note, "Click on a page to add a note (N)"},
-      {"Text", EditTool::Text,
-       "Click or drag on a page to add a text box, click one to edit it (T)"},
-      {"Picture", EditTool::Image,
-       "Click on a page to add a picture there (I)"},
-  };
-  bool first = true;
-  for (const ToolButton &tool : tools) {
-    if (!HasTool(tool.Tool))
-      continue;
-    if (!std::exchange(first, false))
-      ImGui::SameLine();
-    if (ToggleButton(tool.Label, m_Tool == tool.Tool))
-      SetTool(tool.Tool);
-    ImGui::SetItemTooltip("%s", tool.Tooltip);
-  }
-
-  // Text and pictures: style for text, and flattening the selected item.
-  const DocumentCore::PageItem *item = SelectedItem();
-  const bool textStyle =
-      m_TextEdit || m_Tool == EditTool::Text ||
-      (item && item->Type == DocumentCore::PageItemType::Text);
-  if (textStyle) {
-    if (!first)
-      ImGui::SameLine(0.0f, 16.0f);
-    DrawTextStyle();
-  }
-  if (item) {
-    ImGui::SameLine(0.0f, 16.0f);
-    if (ImGui::Button("Flatten"))
-      FlattenSelectedItem();
-    ImGui::SetItemTooltip("Draw the selected item into the page for good: it "
-                          "looks the same everywhere, but can't be moved or "
-                          "edited again");
-  }
-
-  // Colours: for new annotations, and the selected one.
-  if (!first)
-    ImGui::SameLine(0.0f, 16.0f);
-  const float size = ImGui::GetFrameHeight();
-  for (uint32_t color : textStyle ? std::span<const uint32_t>()
-                                  : std::span<const uint32_t>(AnnotationColors)) {
-    ImGui::PushID(static_cast<int>(color));
-    ImVec4 value = ImGui::ColorConvertU32ToFloat4(ToImColor(color));
-    if (ImGui::ColorButton("##color", value,
-                           ImGuiColorEditFlags_NoTooltip |
-                               ImGuiColorEditFlags_NoDragDrop,
-                           ImVec2(size, size)))
-      SetColor(color);
-    if (color == m_Color)
-      ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(),
-                                          ImGui::GetItemRectMax(),
-                                          IM_COL32(255, 255, 255, 255), 0.0f,
-                                          0, 2.0f);
-    ImGui::PopID();
-    ImGui::SameLine(0.0f, 4.0f);
-  }
-
-  ImGui::SameLine(0.0f, 16.0f);
-  ImGui::BeginDisabled(!CanUndo());
-  if (ImGui::Button("Undo"))
-    Undo();
-  ImGui::EndDisabled();
-  ImGui::SetItemTooltip("Ctrl+Z");
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!CanRedo());
-  if (ImGui::Button("Redo"))
-    Redo();
-  ImGui::EndDisabled();
-  ImGui::SetItemTooltip("Ctrl+Y");
 }
 
 void DocumentView::DrawPages() {
@@ -870,12 +723,8 @@ void DocumentView::InsertBlankPage(uint32_t before) {
 void DocumentView::InsertPagesFromFile(uint32_t before) {
   if (!CanEditPages() || !HasDocument())
     return;
+  // Asked for in Draw, where rendering can restart.
   m_InsertBefore = std::min(before, GetPageCount());
-  if (m_InsertPath[0] == '\0' && m_Editable) {
-    // Start in the document's folder.
-    std::string folder = m_Editable->GetPath().parent_path().string() + "/";
-    std::snprintf(m_InsertPath, sizeof(m_InsertPath), "%s", folder.c_str());
-  }
   m_InsertRequested = true;
 }
 
@@ -897,34 +746,19 @@ void DocumentView::InsertPages(uint32_t before,
 }
 
 void DocumentView::DrawInsertDialog() {
-  static const char *popup = "Insert Pages from File";
-  if (m_InsertRequested) {
-    ImGui::OpenPopup(popup);
-    m_InsertRequested = false;
-  }
-  ImGui::SetNextWindowSize({600.0f, 0.0f}, ImGuiCond_Appearing);
-  if (!ImGui::BeginPopupModal(popup, nullptr, ImGuiWindowFlags_NoSavedSettings))
+  if (!m_InsertRequested)
     return;
-
-  ImGui::Text("Every page of this PDF goes before page %u:",
-              m_InsertBefore + 1);
-  if (m_InsertBefore >= GetPageCount())
-    ImGui::TextDisabled("(at the end)");
-  if (ImGui::IsWindowAppearing())
-    ImGui::SetKeyboardFocusHere();
-  ImGui::SetNextItemWidth(-FLT_MIN);
-  bool submit = ImGui::InputText("##path", m_InsertPath, sizeof(m_InsertPath),
-                                 ImGuiInputTextFlags_EnterReturnsTrue);
-  bool insert = ImGui::Button("Insert") || submit;
-  ImGui::SameLine();
-  bool cancel = ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape);
-  if (insert || cancel)
-    ImGui::CloseCurrentPopup();
-  ImGui::EndPopup();
-
-  // After EndPopup: inserting restarts rendering.
-  if (insert)
-    InsertPages(m_InsertBefore, m_InsertPath);
+  m_InsertRequested = false;
+  std::string error;
+  std::optional<std::filesystem::path> file = FileDialog::Open(
+      {{"PDF documents", "pdf"}},
+      m_InsertFolder.empty() ? m_Editable->GetPath() : m_InsertFolder, error);
+  if (!error.empty())
+    m_EditError = error;
+  if (!file)
+    return;
+  m_InsertFolder = file->parent_path();
+  InsertPages(m_InsertBefore, *file);
 }
 
 void DocumentView::HandleSidebarAction(const SidebarAction &action) {

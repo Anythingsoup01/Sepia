@@ -1,8 +1,9 @@
-// Text boxes and pictures added to pages, in edit mode. The document draws
-// them (they're part of what renders), so the view only shows where they
-// are, and moves, resizes, edits, flattens and removes them, each as one
-// edit of the document and one undo step.
+// Text boxes and pictures on pages, in edit mode. The document draws them
+// (they're part of what renders), so the view only shows where they are,
+// and moves, resizes, edits and removes them, each as one edit of the
+// document and one undo step.
 #include "DocumentViewer/View/DocumentView.h"
+#include "DocumentViewer/UI/FileDialog.h"
 
 #include <imgui.h>
 
@@ -16,7 +17,6 @@ using DocumentCore::PageItem;
 using DocumentCore::PageItemType;
 
 static const char *ItemMenu = "##item-menu";
-static const char *PicturePopup = "Add Picture";
 static const ImU32 ItemOutline = IM_COL32(40, 120, 255, 255);
 static constexpr float HandleSize = 7.0f;    // Screen pixels
 static constexpr float MinItemSize = 8.0f;   // Points
@@ -269,16 +269,6 @@ void DocumentView::RemoveSelectedItem() {
   });
 }
 
-void DocumentView::FlattenSelectedItem() {
-  if (!SelectedItem())
-    return;
-  const uint32_t index = static_cast<uint32_t>(m_SelectedItem);
-  m_SelectedItem = -1;
-  EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
-    return document.FlattenPageItem(index, error);
-  });
-}
-
 void DocumentView::SetTextStyle(float size, uint32_t color) {
   m_TextSize = size;
   m_TextColor = color;
@@ -348,10 +338,9 @@ void DocumentView::CommitText() {
   }
 }
 
-void DocumentView::AddPicture() {
+void DocumentView::AddPicture(const std::filesystem::path &file) {
   const uint32_t page = m_PicturePage;
   const ImVec2 point = m_PicturePoint;
-  const std::filesystem::path file = m_PicturePath;
   m_SelectedItem = -1;
   EditItems([&](DocumentCore::IEditableDocument &document, std::string &error) {
     return document.AddImage(page, point.x, point.y, file, error);
@@ -474,12 +463,6 @@ void DocumentView::DrawTextEditor(float scale) {
     } else {
       if (item->Type == PageItemType::Text && ImGui::MenuItem("Edit Text"))
         OpenTextEdit(m_SelectedItem, *item);
-      if (ImGui::MenuItem("Flatten into Page"))
-        FlattenSelectedItem();
-      ImGui::SetItemTooltip("Draws it into the page for good: it looks the "
-                            "same everywhere, but can't be moved or edited "
-                            "again");
-      ImGui::Separator();
       if (ImGui::MenuItem("Delete", "Del"))
         RemoveSelectedItem();
     }
@@ -488,81 +471,19 @@ void DocumentView::DrawTextEditor(float scale) {
 }
 
 void DocumentView::DrawPictureDialog() {
-  if (m_PictureRequested) {
-    m_PictureRequested = false;
-    ImGui::OpenPopup(PicturePopup);
-  }
-  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
-                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-  if (!ImGui::BeginPopupModal(PicturePopup, nullptr,
-                              ImGuiWindowFlags_AlwaysAutoResize))
+  if (!m_PictureRequested)
     return;
-  ImGui::TextUnformatted("A PNG or JPEG file to put on the page:");
-  ImGui::SetNextItemWidth(420.0f);
-  if (ImGui::IsWindowAppearing())
-    ImGui::SetKeyboardFocusHere();
-  bool add = ImGui::InputText("##picture-path", m_PicturePath,
-                              sizeof(m_PicturePath),
-                              ImGuiInputTextFlags_EnterReturnsTrue);
-  add = ImGui::Button("Add") || add;
-  ImGui::SameLine();
-  bool cancel = ImGui::Button("Cancel") ||
-                ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-  if (add && m_PicturePath[0] != '\0') {
-    ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-    AddPicture();
+  m_PictureRequested = false;
+  std::string error;
+  std::optional<std::filesystem::path> file = FileDialog::Open(
+      {{"Pictures", "png,jpg,jpeg"}},
+      m_PictureFolder.empty() ? m_Editable->GetPath() : m_PictureFolder, error);
+  if (!error.empty())
+    m_EditError = error;
+  if (!file)
     return;
-  }
-  if (cancel)
-    ImGui::CloseCurrentPopup();
-  ImGui::EndPopup();
-}
-
-void DocumentView::DrawTextStyle() {
-  // Size and colour, for new text and the selected or edited text box.
-  const PageItem *selected = SelectedItem();
-  bool forSelected = selected && selected->Type == PageItemType::Text;
-  float size = m_TextEdit           ? m_TextEdit->Item.FontSize
-               : forSelected        ? selected->FontSize
-                                    : m_TextSize;
-  uint32_t color = m_TextEdit    ? m_TextEdit->Item.Color
-                   : forSelected ? selected->Color
-                                 : m_TextColor;
-
-  ImGui::SetNextItemWidth(70.0f);
-  float edited = size;
-  ImGui::DragFloat("##text-size", &edited, 0.25f, 4.0f, 144.0f, "%.0f pt",
-                   ImGuiSliderFlags_AlwaysClamp);
-  ImGui::SetItemTooltip("Text size (drag, or Ctrl + click to type)");
-  // Applied to a text box once the drag ends, as one undo step; while
-  // dragging only the size for new text changes.
-  if (edited != size) {
-    if (m_TextEdit)
-      SetTextStyle(edited, color);
-    else
-      m_TextSize = edited;
-  }
-  if (ImGui::IsItemDeactivatedAfterEdit() && !m_TextEdit)
-    SetTextStyle(m_TextSize, color);
-
-  const float swatch = ImGui::GetFrameHeight();
-  for (uint32_t c : TextColors) {
-    ImGui::SameLine(0.0f, 4.0f);
-    ImGui::PushID(static_cast<int>(c));
-    ImVec4 value = ImGui::ColorConvertU32ToFloat4(ToImColor(c));
-    if (ImGui::ColorButton("##text-color", value,
-                           ImGuiColorEditFlags_NoTooltip |
-                               ImGuiColorEditFlags_NoDragDrop,
-                           ImVec2(swatch, swatch)))
-      SetTextStyle(forSelected || m_TextEdit ? size : m_TextSize, c);
-    if (c == color)
-      ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(),
-                                          ImGui::GetItemRectMax(),
-                                          IM_COL32(255, 255, 255, 255), 0.0f,
-                                          0, 2.0f);
-    ImGui::PopID();
-  }
+  m_PictureFolder = file->parent_path();
+  AddPicture(*file);
 }
 
 } // namespace DocumentViewer

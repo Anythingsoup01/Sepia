@@ -21,6 +21,5 @@ void AddImage(QPDF &pdf, uint32_t page, float x, float y,
               const std::string &file);
 void Update(QPDF &pdf, uint32_t index, const DocumentCore::PageItem &item);
 void Remove(QPDF &pdf, uint32_t index);
-void Flatten(QPDF &pdf, uint32_t index);
 
 } // namespace PDFEdit::PageItems

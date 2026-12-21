@@ -17,10 +17,12 @@ Project = {
 		"${WORKSPACEDIR}/Ferret/vendor/spdlog/include",
 		"${WORKSPACEDIR}/Ferret/vendor/glm",
 		"${WORKSPACEDIR}/Ferret/vendor/imgui",
+		"${WORKSPACEDIR}/vendor/nativefiledialog-extended/src/include",
 	},
 
 	links = {
 		"Ferret",
 		"DocumentCore",
+		"nfd",
 	},
 }

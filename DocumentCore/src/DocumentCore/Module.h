@@ -56,7 +56,8 @@ public:
 // 5: Annotation::SourceKey, annotations saved by IEditableDocument::Save
 // 6: forms (GetForm, SetFieldValue)
 // 7: page items (added text and pictures)
-#define DOCUMENT_MODULE_API_VERSION 7
+// 8: no flattening of page items
+#define DOCUMENT_MODULE_API_VERSION 8
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

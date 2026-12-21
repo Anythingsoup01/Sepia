@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DocumentViewer/Document/ModuleLoader.h"
+#include "DocumentViewer/UI/FileDialog.h"
 #include "DocumentViewer/View/DocumentView.h"
 
 #include "Ferret/Core/Event/ApplicationEvent.h"
@@ -66,6 +67,8 @@ private:
   bool SaveAs(const std::filesystem::path &path);
   void DrawUnsavedDialog();
   void DrawSaveAsDialog();
+  // File dialog filters for the formats there are modules for.
+  std::vector<DocumentViewer::FileDialog::Filter> DocumentFilters(bool all) const;
 
   void DrawOpenDialog();
   void DrawPerformance();
@@ -82,13 +85,11 @@ private:
 
   std::filesystem::path m_StartupPath;
   bool m_OpenDialogRequested = false;
-  char m_PathBuffer[1024] = {};
 
   PendingAction m_Pending = PendingAction::None;
   std::filesystem::path m_PendingPath;
   bool m_UnsavedDialogRequested = false;
   bool m_SaveAsRequested = false;
-  char m_SaveAsBuffer[1024] = {};
 
   // Performance window
   bool m_ShowPerformance = false;

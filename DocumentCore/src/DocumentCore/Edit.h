@@ -88,9 +88,6 @@ public:
   virtual bool UpdatePageItem(uint32_t index, const PageItem &item,
                               std::string &error) = 0;
   virtual bool RemovePageItem(uint32_t index, std::string &error) = 0;
-  // Draws the item into its page's content, for good: it's no longer an
-  // item, and looks the same to every program.
-  virtual bool FlattenPageItem(uint32_t index, std::string &error) = 0;
 
   // Undoes and redoes page edits, field values and page items.
   virtual bool CanUndo() const = 0;

@@ -2,11 +2,12 @@
 #include "PDFEdit/PDFGeometry.h"
 
 #include <qpdf/QPDF.hh>
-#include <qpdf/QPDFAnnotationObjectHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QUtil.hh>
 
 #define STB_IMAGE_IMPLEMENTATION
+// Private to this module: the app has its own copy, in Ferret.
+#define STB_IMAGE_STATIC
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
@@ -576,44 +577,6 @@ void Remove(QPDF &pdf, uint32_t index) {
   std::vector<QPDFPageObjectHelper> pages;
   Entry entry = Find(pdf, index, pages);
   Unlink(pages[entry.Page], entry.Annotation);
-}
-
-void Flatten(QPDF &pdf, uint32_t index) {
-  std::vector<QPDFPageObjectHelper> pages;
-  Entry entry = Find(pdf, index, pages);
-  QPDFPageObjectHelper &page = pages[entry.Page];
-  QPDFAnnotationObjectHelper annotation(entry.Annotation);
-  QPDFObjectHandle appearance = annotation.getAppearanceStream("/N");
-  if (!appearance.isStream())
-    throw std::runtime_error("This item has nothing drawn to flatten.");
-
-  // The appearance becomes a form on the page, drawn after what's there.
-  QPDFObjectHandle object = page.getObjectHandle();
-  QPDFObjectHandle resources = page.getAttribute("/Resources", true);
-  if (!resources.isDictionary()) {
-    resources = QPDFObjectHandle::newDictionary();
-    object.replaceKey("/Resources", resources);
-  }
-  QPDFObjectHandle xobjects = resources.getKey("/XObject");
-  if (!xobjects.isDictionary()) {
-    xobjects = QPDFObjectHandle::newDictionary();
-    resources.replaceKey("/XObject", xobjects);
-  }
-  int suffix = 0;
-  std::string name = resources.getUniqueResourceName("/DVFlat", suffix);
-  xobjects.replaceKey(name, appearance);
-
-  // qpdf works out where it goes from the annotation's box and matrix.
-  std::string content = annotation.getPageContentForAppearance(
-      name, GetGeometry(page).Rotate, 0, 0);
-  if (content.empty())
-    throw std::runtime_error("This item has nothing drawn to flatten.");
-  // The page's own drawing is wrapped, so a state it leaves set (a colour,
-  // a transformation) doesn't move or tint what's added.
-  page.addPageContents(QPDFObjectHandle::newStream(&pdf, "q\n"), true);
-  page.addPageContents(QPDFObjectHandle::newStream(&pdf, "\nQ\n" + content),
-                       false);
-  Unlink(page, entry.Annotation);
 }
 
 } // namespace PDFEdit::PageItems

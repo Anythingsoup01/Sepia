@@ -71,7 +71,6 @@ public:
   bool UpdatePageItem(uint32_t index, const DocumentCore::PageItem &item,
                       std::string &error) override;
   bool RemovePageItem(uint32_t index, std::string &error) override;
-  bool FlattenPageItem(uint32_t index, std::string &error) override;
 
   bool CanUndo() const override { return !m_Undo.empty(); }
   bool CanRedo() const override { return !m_Redo.empty(); }

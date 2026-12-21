@@ -472,11 +472,6 @@ bool PDFEditDocument::RemovePageItem(uint32_t index, std::string &error) {
               error);
 }
 
-bool PDFEditDocument::FlattenPageItem(uint32_t index, std::string &error) {
-  return Edit([&](QPDF &pdf) { PageItems::Flatten(pdf, index); }, nullptr,
-              error);
-}
-
 bool PDFEditDocument::Undo(std::string &error) {
   if (m_Undo.empty()) {
     error = "Nothing to undo";

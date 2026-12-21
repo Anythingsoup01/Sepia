@@ -1,3 +1,6 @@
 [submodule "Ferret"]
 	path = Ferret
 	url = https://github.com/Anythingsoup01/Ferret
+[submodule "vendor/nativefiledialog-extended"]
+	path = vendor/nativefiledialog-extended
+	url = https://github.com/btzy/nativefiledialog-extended

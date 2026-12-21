@@ -66,6 +66,10 @@ public:
   std::optional<bool> TakeEditRequest() {
     return std::exchange(m_EditRequest, std::nullopt);
   }
+  // True once after the toolbar's Open button was pressed.
+  bool TakeOpenRequest() {
+    return std::exchange(m_OpenRequested, false);
+  }
 
   // Tools come from the edit module's features.
   bool HasTool(EditTool tool) const;
@@ -213,15 +217,16 @@ private:
   void FinishItemDrag(const ItemDrag &drag, float scale);
   DocumentCore::Rect ItemDragBox(const ItemDrag &drag) const;
   void RemoveSelectedItem();
-  void FlattenSelectedItem();
   void SetTextStyle(float size, uint32_t color);
   void OpenTextEdit(int index, const DocumentCore::PageItem &item);
   void CommitText();
-  void AddPicture();
   void DrawPageItems(ImDrawList *drawList, float scale);
   void DrawTextEditor(float scale);
   void DrawPictureDialog();
-  void DrawTextStyle();
+  void AddPicture(const std::filesystem::path &file);
+
+  // Toolbar (DocumentViewToolbar.cpp)
+  void DrawFormattingBar();
 
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
@@ -263,7 +268,8 @@ private:
   uint32_t m_EditFeatures = 0; // DocumentCore::EditFeature flags
   bool m_EditAvailable = false;
   std::optional<bool> m_EditRequest;
-  float m_EditToolsWidth = 0.0f; // As last drawn, to centre them
+  bool m_OpenRequested = false;
+  float m_ToolbarWidths[2] = {}; // Each row's, as last drawn, to centre it
   // Read from the document while nothing else uses it, after each edit.
   bool m_DocumentModified = false;
   bool m_DocumentCanUndo = false;
@@ -273,7 +279,7 @@ private:
   // Inserting pages from a file: the dialog asking which
   bool m_InsertRequested = false;
   uint32_t m_InsertBefore = 0;
-  char m_InsertPath[1024] = {};
+  std::filesystem::path m_InsertFolder; // Where the last one came from
 
   std::vector<PageText> m_Text;        // One per page
   std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse
@@ -319,7 +325,7 @@ private:
   bool m_PictureRequested = false;
   uint32_t m_PicturePage = 0;
   ImVec2 m_PicturePoint;
-  char m_PicturePath[1024] = {};
+  std::filesystem::path m_PictureFolder; // Where the last one came from
   ImVec2 m_ChoicePos;
   bool m_ChoiceRequested = false;
 };

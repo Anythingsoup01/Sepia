@@ -9,4 +9,5 @@ External = { path = "Ferret", ignore_prebuild_files = true }
 External = "DocumentCore"
 External = "Modules/PDF"
 External = "Modules/PDFEdit"
+External = { path = "vendor/nativefiledialog-extended", ignore_prebuild_files = true }
 External = "DocumentViewer"

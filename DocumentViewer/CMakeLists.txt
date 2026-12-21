@@ -9,10 +9,13 @@ src/DocumentViewer/Layer/DocumentViewerLayer.cpp
 src/DocumentViewer/View/DocumentView.cpp
 src/DocumentViewer/View/DocumentViewForms.cpp
 src/DocumentViewer/View/DocumentViewItems.cpp
+src/DocumentViewer/View/DocumentViewToolbar.cpp
 src/DocumentViewer/View/PageCache.cpp
 src/DocumentViewer/View/PageSidebar.cpp
 src/DocumentViewer/View/RenderWorker.cpp
 src/DocumentViewer/View/TextSelection.cpp
+src/DocumentViewer/UI/FileDialog.cpp
+src/DocumentViewer/UI/Widgets.cpp
 src/DocumentViewer/Annotation/Annotation.h
 src/DocumentViewer/Annotation/AnnotationStore.h
 src/DocumentViewer/Document/ModuleLoader.h
@@ -23,6 +26,9 @@ src/DocumentViewer/View/PageLayout.h
 src/DocumentViewer/View/PageSidebar.h
 src/DocumentViewer/View/RenderWorker.h
 src/DocumentViewer/View/TextSelection.h
+src/DocumentViewer/UI/FileDialog.h
+src/DocumentViewer/UI/IconFont.h
+src/DocumentViewer/UI/Widgets.h
 )
 
 target_include_directories(DocumentViewer PRIVATE
@@ -33,11 +39,13 @@ ${PROJECT_SOURCE_DIR}/Ferret/vendor/glfw/include
 ${PROJECT_SOURCE_DIR}/Ferret/vendor/spdlog/include
 ${PROJECT_SOURCE_DIR}/Ferret/vendor/glm
 ${PROJECT_SOURCE_DIR}/Ferret/vendor/imgui
+${PROJECT_SOURCE_DIR}/vendor/nativefiledialog-extended/src/include
 )
 
 target_link_libraries(DocumentViewer
 Ferret
 DocumentCore
+nfd
 )
 
 

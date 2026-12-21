@@ -6,16 +6,16 @@ Using [Ferret](https://github.com/Anythingsoup01/Ferret), my application framewo
 
 First install the packages listed in [Ferret's README](https://github.com/Anythingsoup01/Ferret#1-install-the-packages). Linux only.
 
-DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them) and nlohmann-json (to save annotations):
+DocumentViewer also needs Poppler (to read PDFs), qpdf (to edit them), nlohmann-json (to save annotations) and GTK 3 (for the file dialogs):
 
 Fedora:
 ```
-sudo dnf install poppler-cpp-devel qpdf-devel json-devel
+sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel
 ```
 
 Arch:
 ```
-sudo pacman -S --needed poppler qpdf nlohmann-json
+sudo pacman -S --needed poppler qpdf nlohmann-json gtk3
 ```
 
 ### 1. Clone
