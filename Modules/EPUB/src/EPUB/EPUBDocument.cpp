@@ -1250,7 +1250,7 @@ bool EPUBDocument::SaveAnnotations(
   std::filesystem::create_directories(m_DataFolder, ec);
   ::chmod(m_DataFolder.c_str(), 0700);
   json j;
-  j["format"] = "DocumentViewer e-book annotations";
+  j["format"] = "Sepia e-book annotations";
   j["version"] = 1;
   j["book"] = {{"title", m_Book.Title()}, {"identifier", m_Book.Identifier()}};
   json list = json::array();

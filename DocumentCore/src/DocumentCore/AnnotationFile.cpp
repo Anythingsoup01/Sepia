@@ -69,7 +69,7 @@ bool Load(const std::filesystem::path &file, std::vector<Annotation> &out,
       throw std::runtime_error("can't open it");
     const json root = json::parse(stream);
     if (root.value("version", 0) > FileVersion)
-      throw std::runtime_error("made by a newer version of DocumentViewer");
+      throw std::runtime_error("made by a newer version of Sepia");
 
     for (const json &node : root.value("annotations", json::array())) {
       Annotation a;

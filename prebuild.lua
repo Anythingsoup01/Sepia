@@ -1,5 +1,5 @@
 Workspace = {
-    name = "DocumentViewer",
+    name = "Sepia",
 
     -- The first one is used when no build type is given.
     configurations = { "Debug", "Release" },
@@ -13,4 +13,4 @@ External = "Modules/Image"
 External = "Modules/EPUB"
 External = "Modules/EPUBEdit"
 External = { path = "vendor/nativefiledialog-extended", ignore_prebuild_files = true }
-External = "DocumentViewer"
+External = "Sepia"

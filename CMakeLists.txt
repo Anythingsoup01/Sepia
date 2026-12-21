@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-project(DocumentViewer LANGUAGES CXX)
+project(Sepia LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 set(PREBUILD_CONFIGURATIONS Debug Release)
@@ -30,5 +30,5 @@ add_subdirectory(Modules/EPUBEdit)
 
 add_subdirectory(vendor/nativefiledialog-extended)
 
-add_subdirectory(DocumentViewer)
+add_subdirectory(Sepia)
 

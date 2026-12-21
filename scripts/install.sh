@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds DocumentViewer for release and installs it, with its desktop entry
+# Builds Sepia for release and installs it, with its desktop entry
 # and icon, so it's in the applications menu and can open PDFs from the
 # file manager.
 #
@@ -47,7 +47,8 @@ done
 
 prefix="${prefix%/}"
 target="$destdir$prefix"
-app_dir="$target/lib/DocumentViewer"
+app_dir="$target/lib/sepia"
+id="io.github.anythingsoup01.Sepia"
 share="$target/share"
 
 refresh_caches() {
@@ -61,14 +62,24 @@ refresh_caches() {
   fi
 }
 
-if [ "$uninstall" = 1 ]; then
-  rm -rf "$app_dir"
+# What the app installed when it was called DocumentViewer.
+remove_old_name() {
+  rm -rf "$target/lib/DocumentViewer"
   rm -f "$target/bin/DocumentViewer" \
         "$share/applications/DocumentViewer.desktop" \
         "$share/icons/hicolor/scalable/apps/DocumentViewer.svg" \
         "$share/metainfo/DocumentViewer.metainfo.xml"
+}
+
+if [ "$uninstall" = 1 ]; then
+  rm -rf "$app_dir"
+  rm -f "$target/bin/sepia" \
+        "$share/applications/$id.desktop" \
+        "$share/icons/hicolor/scalable/apps/$id.svg" \
+        "$share/metainfo/$id.metainfo.xml"
+  remove_old_name
   refresh_caches
-  echo "Removed DocumentViewer from $prefix"
+  echo "Removed Sepia from $prefix"
   exit 0
 fi
 
@@ -78,7 +89,7 @@ if [ "$skip_build" = 0 ]; then
   cmake --build "$build_dir" -j"$(nproc)"
 fi
 
-exe="$build_dir/DocumentViewer/DocumentViewer"
+exe="$build_dir/Sepia/Sepia"
 modules=("$build_dir"/Modules/*/lib*Module.so)
 if [ ! -x "$exe" ] || [ ! -e "${modules[0]}" ]; then
   echo "Nothing built in $build_dir" >&2
@@ -87,29 +98,30 @@ fi
 
 # The program and its modules together; the modules are found beside it.
 install -d "$app_dir/modules" "$target/bin"
-install -m755 "$exe" "$app_dir/DocumentViewer"
+install -m755 "$exe" "$app_dir/sepia"
 rm -f "$app_dir"/modules/lib*Module.so
 install -m755 "${modules[@]}" "$app_dir/modules/"
-ln -sfn "../lib/DocumentViewer/DocumentViewer" "$target/bin/DocumentViewer"
+ln -sfn "../lib/sepia/sepia" "$target/bin/sepia"
+[ -z "$destdir" ] && remove_old_name
 
-install -Dm644 "$root/packaging/DocumentViewer.svg" \
-  "$share/icons/hicolor/scalable/apps/DocumentViewer.svg"
-install -Dm644 "$root/packaging/DocumentViewer.metainfo.xml" \
-  "$share/metainfo/DocumentViewer.metainfo.xml"
+install -Dm644 "$root/packaging/$id.svg" \
+  "$share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 "$root/packaging/$id.metainfo.xml" \
+  "$share/metainfo/$id.metainfo.xml"
 # The applications menu may not search ~/.local/bin, so a private install
 # names the program by its full path.
-desktop="$share/applications/DocumentViewer.desktop"
-install -Dm644 "$root/packaging/DocumentViewer.desktop" "$desktop"
+desktop="$share/applications/$id.desktop"
+install -Dm644 "$root/packaging/$id.desktop" "$desktop"
 if [ "$prefix" != "/usr" ]; then
-  sed -i "s|^Exec=DocumentViewer|Exec=$prefix/bin/DocumentViewer|" "$desktop"
+  sed -i "s|^Exec=sepia|Exec=$prefix/bin/sepia|" "$desktop"
 fi
 refresh_caches
 
 if [ "$default_pdf" = 1 ] && [ -z "$destdir" ]; then
-  xdg-mime default DocumentViewer.desktop application/pdf
-  echo "PDFs now open with DocumentViewer"
+  xdg-mime default "$id.desktop" application/pdf
+  echo "PDFs now open with Sepia"
 fi
-echo "Installed DocumentViewer in $prefix"
+echo "Installed Sepia in $prefix"
 case ":$PATH:" in
   *":$prefix/bin:"*) ;;
   *) [ -z "$destdir" ] && echo "($prefix/bin isn't on PATH: start it from the applications menu, or add it)" ;;

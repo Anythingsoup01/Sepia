@@ -1,6 +1,6 @@
-# DocumentViewer
+# Sepia
 
-**A fast PDF editor and e-book reader for Linux.** Change the text already on a PDF's pages, fill in and sign forms, redact, mark up and comment. It also reads EPUB e-books, which you can annotate as you read and fix when they're badly made, and opens pictures. It's free and open source.
+**A fast PDF editor and e-book reader for Linux.** *(Formerly DocumentViewer.)* Change the text already on a PDF's pages, fill in and sign forms, redact, mark up and comment. It also reads EPUB e-books, which you can annotate as you read and fix when they're badly made, and opens pictures. It's free and open source.
 
 ![The start page, with recent PDFs and e-books](docs/screenshots/start-page.png)
 
@@ -27,7 +27,7 @@
 
 ![Two pages of an illustrated e-book, with a sentence being highlighted](docs/screenshots/ebook-reading.png)
 
-- EPUB books are laid out by DocumentViewer's own engine: styled text, pictures, drop caps, links and the table of contents.
+- EPUB books are laid out by Sepia's own engine: styled text, pictures, drop caps, links and the table of contents.
 - **Highlight, underline and add notes while you read**, without leaving reading mode. Select text and a small bar appears. Notes are kept by the app, so the book file isn't changed.
 - Notes appear beside the page, and every note in a book is in the Comments list.
 
@@ -53,7 +53,7 @@
 
 ## Install
 
-DocumentViewer runs on Linux. On Windows it runs inside WSL2: see [Running on Windows](#running-on-windows-wsl2).
+Sepia runs on Linux. On Windows it runs inside WSL2: see [Running on Windows](#running-on-windows-wsl2).
 
 ### Arch Linux
 
@@ -77,7 +77,7 @@ Text recognition needs Tesseract and its English data, for example `sudo pacman 
 
 ### Using it
 
-Opening a file while the app is running adds it as a tab in the window that's already open. `DocumentViewer --new-window` starts a separate copy, and `DocumentViewer --new` starts a new document from a template.
+Opening a file while the app is running adds it as a tab in the window that's already open. `sepia --new-window` starts a separate copy, and `sepia --new` starts a new document from a template.
 
 Press **Ctrl+E**, or the **Edit** button at the top right, to switch a document between reading and editing.
 
@@ -104,23 +104,23 @@ sudo dnf install poppler-cpp-devel qpdf-devel json-devel gtk3-devel fontconfig-d
 sudo pacman -S poppler qpdf nlohmann-json gtk3 fontconfig harfbuzz libtiff libwebp libheif librsvg libxml2 pango
 ```
 
-The packages for Fedora and Arch are DocumentViewer's own. [Ferret](https://github.com/Anythingsoup01/Ferret), the framework it's built on, lists the windowing and Vulkan packages it needs in its README.
+The packages for Fedora and Arch are Sepia's own. [Ferret](https://github.com/Anythingsoup01/Ferret), the framework it's built on, lists the windowing and Vulkan packages it needs in its README.
 
 Then:
 
 ```
-git clone --recursive https://github.com/Anythingsoup01/DocumentViewer
-cd DocumentViewer
+git clone --recursive https://github.com/Anythingsoup01/Sepia
+cd Sepia
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/DocumentViewer/DocumentViewer
+./build/Sepia/Sepia
 ```
 
 If you cloned without `--recursive`, run `git submodule update --init --recursive` first. Leave out `-DCMAKE_BUILD_TYPE=Release` for a debug build.
 
 ## Running on Windows (WSL2)
 
-DocumentViewer only runs on Linux. On Windows, run it inside WSL2, which runs a real Linux system next to Windows. Its windows open on your Windows desktop like any other app.
+Sepia only runs on Linux. On Windows, run it inside WSL2, which runs a real Linux system next to Windows. Its windows open on your Windows desktop like any other app.
 
 You need Windows 11, or Windows 10 version 21H2 (build 19044) or newer. Older versions of Windows 10 can't show Linux windows.
 
@@ -140,11 +140,11 @@ If WSL was already installed, update it instead, so it can show Linux windows:
 wsl --update
 ```
 
-Use Ubuntu 24.04 or newer. Older versions have versions of HarfBuzz and qpdf that are too old to build DocumentViewer.
+Use Ubuntu 24.04 or newer. Older versions have versions of HarfBuzz and qpdf that are too old to build Sepia.
 
 ### 2. Update your graphics driver
 
-DocumentViewer draws with Vulkan. WSL2 can use your graphics card through the normal Windows driver, so install the latest driver from NVIDIA, AMD or Intel on **Windows**. Don't install a graphics driver inside Ubuntu.
+Sepia draws with Vulkan. WSL2 can use your graphics card through the normal Windows driver, so install the latest driver from NVIDIA, AMD or Intel on **Windows**. Don't install a graphics driver inside Ubuntu.
 
 ### 3. Install the packages
 
@@ -156,7 +156,7 @@ sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-
 sudo apt install libpoppler-cpp-dev libqpdf-dev nlohmann-json3-dev libgtk-3-dev libfontconfig-dev libharfbuzz-dev zlib1g-dev libtiff-dev libwebp-dev libheif-dev librsvg2-dev libxml2-dev libpango1.0-dev
 ```
 
-The first `apt install` line is Ferret's packages, the second is DocumentViewer's.
+The first `apt install` line is Ferret's packages, the second is Sepia's.
 
 ### 4. Build and run
 
@@ -164,11 +164,11 @@ Clone into your Linux home folder, not a Windows drive under `/mnt/c`. Building 
 
 ```
 cd ~
-git clone --recursive https://github.com/Anythingsoup01/DocumentViewer
-cd DocumentViewer
+git clone --recursive https://github.com/Anythingsoup01/Sepia
+cd Sepia
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/DocumentViewer/DocumentViewer
+./build/Sepia/Sepia
 ```
 
 The window opens on your Windows desktop.
@@ -178,10 +178,10 @@ The window opens on your Windows desktop.
 Your Windows drives are under `/mnt`. `C:\Users\You\Documents` is `/mnt/c/Users/You/Documents`. In the Open dialog, type `/` to enter a path, or open one straight from the command line:
 
 ```
-./build/DocumentViewer/DocumentViewer "/mnt/c/Users/You/Documents/report.pdf"
+./build/Sepia/Sepia "/mnt/c/Users/You/Documents/report.pdf"
 ```
 
-Settings and the recent documents list are kept inside Linux, in `~/.config/DocumentViewer`.
+Settings and the recent documents list are kept inside Linux, in `~/.config/Sepia`.
 
 ### Using your Windows fonts
 
@@ -195,7 +195,7 @@ Ubuntu only comes with a few fonts. To pick from your Windows fonts in text boxe
 </fontconfig>
 ```
 
-Then run `fc-cache -f` and start DocumentViewer again.
+Then run `fc-cache -f` and start Sepia again.
 
 ### If something goes wrong
 
@@ -205,7 +205,7 @@ Then run `fc-cache -f` and start DocumentViewer again.
 
 ## For developers
 
-- `DocumentViewer/` is the app: the window, tabs, toolbars and views.
+- `Sepia/` is the app: the window, tabs, toolbars and views.
 - `DocumentCore/` is the interface the file formats implement.
 - `Modules/` holds one library per format, each loaded only when needed: `PDF` and `Image` for reading, `EPUB` for e-books, and `PDFEdit` and `EPUBEdit` for editing.
 - `Ferret/` is the framework (Vulkan, Dear ImGui, GLFW), as a submodule.
@@ -218,12 +218,12 @@ prebuild cmake
 
 This also rewrites the `CMakeLists.txt` files inside the `Ferret` submodule. The app builds either way, but don't commit those changes to Ferret.
 
-Bug reports and ideas are welcome in the [issue tracker](https://github.com/Anythingsoup01/DocumentViewer/issues).
+Bug reports and ideas are welcome in the [issue tracker](https://github.com/Anythingsoup01/Sepia/issues).
 
 ## License
 
-DocumentViewer's own code is under the Apache License 2.0: see [LICENSE.TXT](LICENSE.TXT).
+Sepia's own code is under the Apache License 2.0: see [LICENSE.TXT](LICENSE.TXT).
 
-It uses other open source libraries, which keep their own licenses. Among them are Poppler (GPL), qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW. Check their terms if you distribute builds of DocumentViewer.
+It uses other open source libraries, which keep their own licenses. Among them are Poppler (GPL), qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW. Check their terms if you distribute builds of Sepia.
 
 The books in the screenshots are public-domain Project Gutenberg editions.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerates DocumentViewer/src/DocumentViewer/UI/IconFont.h: the Lucide
+"""Regenerates Sepia/src/Sepia/UI/IconFont.h: the Lucide
 icons the toolbar uses, subset from the Lucide font and embedded as bytes,
 with a name for each.
 
@@ -73,7 +73,7 @@ lines = [
     "",
     "#include <cstddef>",
     "",
-    "namespace DocumentViewer::Icons {",
+    "namespace Sepia::Icons {",
     "",
     f"// The first and last code points, for loading only this range.",
     f"inline constexpr unsigned short First = 0x{min(codes.values()):04x};",
@@ -85,11 +85,11 @@ for name in ICONS:
 lines += ["", f"inline constexpr unsigned char FontData[{len(data)}] = {{"]
 for i in range(0, len(data), 16):
     lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[i:i + 16]) + ",")
-lines += ["};", "", "} // namespace DocumentViewer::Icons", ""]
+lines += ["};", "", "} // namespace Sepia::Icons", ""]
 
-target = "DocumentViewer/src/DocumentViewer/UI/IconFont.h"
+target = "Sepia/src/Sepia/UI/IconFont.h"
 with open(target, "w") as f:
     f.write("\n".join(lines))
-with open("DocumentViewer/src/DocumentViewer/UI/LucideLicense.txt", "wb") as f:
+with open("Sepia/src/Sepia/UI/LucideLicense.txt", "wb") as f:
     f.write(fetch("LICENSE"))
 print(f"{target}: {len(ICONS)} icons, {len(data)} bytes of font")

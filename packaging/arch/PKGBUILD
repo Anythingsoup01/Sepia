@@ -1,10 +1,10 @@
-# Builds DocumentViewer from its git repository: makepkg -si
-pkgname=documentviewer-git
+# Builds Sepia from its git repository: makepkg -si
+pkgname=sepia-git
 pkgver=r0.0000000
 pkgrel=1
 pkgdesc="Read PDFs, e-books and pictures; mark up and edit PDFs"
 arch=(x86_64)
-url="https://github.com/Anythingsoup01/DocumentViewer"
+url="https://github.com/Anythingsoup01/Sepia"
 license=(Apache-2.0)
 depends=(
   cairo fontconfig gcc-libs gdk-pixbuf2 glib2 glibc gtk3 harfbuzz
@@ -19,8 +19,10 @@ optdepends=(
   'tesseract: recognising text in scanned pages'
   'tesseract-data-eng: English for text recognition (other languages have their own packages)'
 )
-provides=(documentviewer)
-conflicts=(documentviewer)
+provides=(sepia)
+conflicts=(sepia)
+# It was called DocumentViewer.
+replaces=(documentviewer-git)
 # The repository and its submodules, and theirs, cloned once
 # here so building needs no network.
 source=(
@@ -38,7 +40,7 @@ source=(
 sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 
 pkgver() {
-  cd DocumentViewer
+  cd Sepia
   printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
 }
 
@@ -54,7 +56,7 @@ _submodules() {
 }
 
 prepare() {
-  cd DocumentViewer
+  cd Sepia
   _submodules Ferret vendor/nativefiledialog-extended
   (cd vendor/nativefiledialog-extended && _submodules 3ps/wayland-protocols)
   cd Ferret
@@ -63,13 +65,13 @@ prepare() {
 }
 
 build() {
-  cd DocumentViewer
+  cd Sepia
   cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DFERRET_SHARED=OFF
   cmake --build build-release
 }
 
 package() {
-  cd DocumentViewer
+  cd Sepia
   scripts/install.sh --prefix /usr --destdir "$pkgdir" --skip-build
   install -Dm644 LICENSE.TXT "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

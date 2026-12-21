@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Sepia
+GenericName=Document Viewer and PDF Editor
+Comment=Read PDFs, e-books and pictures; mark up and edit PDFs
+Exec=sepia %F
+Icon=io.github.anythingsoup01.Sepia
+Terminal=false
+Categories=Office;Viewer;
+Keywords=PDF;EPUB;e-book;ebook;picture;image;document;viewer;editor;annotate;sign;redact;
+MimeType=application/pdf;application/x-pdf;application/epub+zip;image/png;image/jpeg;image/gif;image/bmp;image/x-tga;image/tiff;image/webp;image/heic;image/heif;image/avif;image/svg+xml;
+StartupNotify=true
+StartupWMClass=io.github.anythingsoup01.Sepia
+Actions=new-document;new-window;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=sepia --new
+
+[Desktop Action new-window]
+Name=New Window
+Exec=sepia --new-window
