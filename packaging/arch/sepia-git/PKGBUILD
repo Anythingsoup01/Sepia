@@ -1,21 +1,22 @@
 # Builds Sepia from its git repository: makepkg -si
 pkgname=sepia-git
-pkgver=r0.0000000
+pkgver=r28.4facf8b
 pkgrel=1
 pkgdesc="Read PDFs, e-books and pictures; mark up and edit PDFs"
 arch=(x86_64)
 url="https://github.com/Anythingsoup01/Sepia"
 license=(GPL-3.0-or-later)
+# The X11 libraries and libxkbcommon are loaded when the app starts, by
+# GLFW, so they aren't linked.
 depends=(
-  cairo fontconfig gcc-libs gdk-pixbuf2 glib2 glibc gtk3 harfbuzz
-  hicolor-icon-theme libheif libtiff libwebp libxkbcommon libxml2 librsvg
-  pango poppler qpdf vulkan-driver vulkan-icd-loader wayland zlib
+  cairo fontconfig gdk-pixbuf2 glib2 glibc gtk3 harfbuzz hicolor-icon-theme
+  libgcc libheif librsvg libstdc++ libtiff libwebp libx11 libxcursor libxext
+  libxi libxinerama libxkbcommon libxml2 libxrandr pango poppler qpdf
+  vulkan-driver vulkan-icd-loader wayland zlib
 )
-makedepends=(
-  cmake git libx11 libxcursor libxi libxinerama libxrandr nlohmann-json
-  vulkan-headers wayland-protocols
-)
+makedepends=(cmake git nlohmann-json vulkan-headers wayland-protocols)
 optdepends=(
+  'libdecor: window title bars on Wayland desktops without their own (GNOME)'
   'tesseract: recognising text in scanned pages'
   'tesseract-data-eng: English for text recognition (other languages have their own packages)'
 )
@@ -73,5 +74,4 @@ build() {
 package() {
   cd Sepia
   scripts/install.sh --prefix /usr --destdir "$pkgdir" --skip-build
-  install -Dm644 LICENSE.TXT "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

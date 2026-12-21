@@ -57,7 +57,13 @@ Sepia runs on Linux. On Windows it runs inside WSL2: see [Running on Windows](#r
 
 ### Arch Linux
 
-`packaging/arch/PKGBUILD` builds a package. Copy it to an empty folder and run `makepkg -si` there.
+Install it from the AUR, with an AUR helper such as `yay` or `paru`:
+
+```
+yay -S sepia
+```
+
+`sepia` is the latest release. `sepia-git` builds the newest code instead. Their PKGBUILDs are also in `packaging/arch/`: to build one by hand, copy it to an empty folder and run `makepkg -si` there.
 
 ### Other distributions
 

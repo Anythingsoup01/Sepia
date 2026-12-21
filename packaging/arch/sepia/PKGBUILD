@@ -1,0 +1,74 @@
+# Builds a Sepia release: makepkg -si
+pkgname=sepia
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Read PDFs, e-books and pictures; mark up and edit PDFs"
+arch=(x86_64)
+url="https://github.com/Anythingsoup01/Sepia"
+license=(GPL-3.0-or-later)
+# The X11 libraries and libxkbcommon are loaded when the app starts, by
+# GLFW, so they aren't linked.
+depends=(
+  cairo fontconfig gdk-pixbuf2 glib2 glibc gtk3 harfbuzz hicolor-icon-theme
+  libgcc libheif librsvg libstdc++ libtiff libwebp libx11 libxcursor libxext
+  libxi libxinerama libxkbcommon libxml2 libxrandr pango poppler qpdf
+  vulkan-driver vulkan-icd-loader wayland zlib
+)
+makedepends=(cmake git nlohmann-json vulkan-headers wayland-protocols)
+optdepends=(
+  'libdecor: window title bars on Wayland desktops without their own (GNOME)'
+  'tesseract: recognising text in scanned pages'
+  'tesseract-data-eng: English for text recognition (other languages have their own packages)'
+)
+# The release, and the submodules it uses, and theirs; each submodule is
+# checked out at the commit the release records, so building needs no
+# network.
+source=(
+  "git+$url.git#tag=v$pkgver"
+  "git+https://github.com/Anythingsoup01/Ferret.git"
+  "git+https://github.com/btzy/nativefiledialog-extended.git"
+  "git+https://github.com/glfw/glfw.git"
+  "git+https://github.com/ocornut/imgui.git#branch=docking"
+  "git+https://github.com/gabime/spdlog.git"
+  "git+https://github.com/jbeder/yaml-cpp.git"
+  "git+https://github.com/g-truc/glm.git"
+  "git+https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git"
+  "git+https://gitlab.freedesktop.org/wayland/wayland-protocols.git"
+)
+# The release's own code is checked; the submodules are found by the
+# commits it records.
+sha256sums=(
+  de5754ccd4f856d487a376fa0592fe455db72e6564cb776e806be5fc90ceda80
+  SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
+)
+
+# Points a repository's submodules at the clones above, and checks them out
+# at the commits it records.
+_submodules() {
+  git submodule init
+  local name
+  for name in "$@"; do
+    git config "submodule.$name.url" "$srcdir/${name##*/}"
+  done
+  git -c protocol.file.allow=always submodule update
+}
+
+prepare() {
+  cd Sepia
+  _submodules Ferret vendor/nativefiledialog-extended
+  (cd vendor/nativefiledialog-extended && _submodules 3ps/wayland-protocols)
+  cd Ferret
+  _submodules vendor/glfw vendor/imgui vendor/spdlog vendor/yaml-cpp \
+    vendor/glm vendor/VulkanMemoryAllocator
+}
+
+build() {
+  cd Sepia
+  cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DFERRET_SHARED=OFF
+  cmake --build build-release
+}
+
+package() {
+  cd Sepia
+  scripts/install.sh --prefix /usr --destdir "$pkgdir" --skip-build
+}
