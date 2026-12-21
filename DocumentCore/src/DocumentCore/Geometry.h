@@ -9,6 +9,11 @@ struct PageSize {
   float Height = 0.0f;
 };
 
+// A point on a page, in points, from its top left corner as shown.
+struct Point {
+  float X = 0.0f, Y = 0.0f;
+};
+
 // A rectangle on a page, in points, with the origin at the page's top left
 // corner as it is shown (after its rotation), y growing downwards.
 struct Rect {

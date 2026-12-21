@@ -103,6 +103,11 @@ void AnnotationStore::PagesRotated(const std::vector<TurnedPage> &pages,
         r = {std::min(x0, x1), std::min(y0, y1), std::max(x0, x1),
              std::max(y0, y1)};
       }
+      for (std::vector<DocumentCore::Point> &stroke : a.Strokes)
+        for (DocumentCore::Point &p : stroke) {
+          auto [x, y] = turn(p.X, p.Y);
+          p = {x, y};
+        }
       if (a.Type == AnnotationType::Note) {
         // The icon's corner turns to another corner; keeping the top left
         // corner where the old one went is close enough.

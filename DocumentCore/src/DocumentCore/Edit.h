@@ -20,6 +20,8 @@ enum EditFeature : uint32_t {
   EditFeature_Forms = 1 << 3, // Fill in form fields
   EditFeature_PageItems = 1 << 4, // Add text and pictures
   EditFeature_PageText = 1 << 5,  // Turn a page's own text into text boxes
+  EditFeature_Markup = 1 << 6, // Underline, strike out and squiggly lines
+  EditFeature_Shapes = 1 << 7, // Rectangles, ellipses, lines and drawing
 };
 
 // Where each page went after a page edit: map[old index] is its new index,

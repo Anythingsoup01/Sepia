@@ -11,7 +11,30 @@ namespace DocumentCore {
 enum class AnnotationType {
   Highlight, // Covers words (or, on a page without text, an area)
   Note,      // An icon at a point, with text
+  // Marks on words, like Highlight: a line under, through, or a wavy line
+  // under them.
+  Underline,
+  StrikeOut,
+  Squiggly,
+  // Shapes drawn on the page, outlined in their colour.
+  Rectangle, // Rects[0] is its box
+  Ellipse,   // The ellipse inside Rects[0]
+  Line,      // Strokes[0]: from, to; Arrow puts an arrowhead at "to"
+  Ink,       // Freehand: each stroke of the pen a list of points
 };
+
+// Marks that cover words, held as one rectangle per line.
+inline bool IsTextMarkup(AnnotationType type) {
+  return type == AnnotationType::Highlight ||
+         type == AnnotationType::Underline ||
+         type == AnnotationType::StrikeOut || type == AnnotationType::Squiggly;
+}
+// Shapes and drawing, which have a line width.
+inline bool IsShape(AnnotationType type) {
+  return type == AnnotationType::Rectangle ||
+         type == AnnotationType::Ellipse || type == AnnotationType::Line ||
+         type == AnnotationType::Ink;
+}
 
 // One highlight or note, independent of any file format. Positions are in
 // page points, as Rect.
@@ -20,15 +43,21 @@ struct Annotation {
   uint32_t Page = 0;  // 0 based
   uint32_t Color = 0; // 0xRRGGBB
 
-  // Highlight: one rectangle per line it covers.
+  // Highlight and the other text marks: one rectangle per line covered.
+  // Rectangle and Ellipse: their box, alone.
   std::vector<Rect> Rects;
-  // Highlight: the words it covers, for showing and searching later.
+  // Text marks: the words covered, for showing and searching later.
   std::string Quote;
+
+  // Line and Ink: the points of each stroke.
+  std::vector<std::vector<Point>> Strokes;
+  float Width = 0.0f;  // Shapes: the line's width in points
+  bool Arrow = false;  // Line: an arrowhead at its end
 
   // Note: the icon's top left corner.
   float X = 0.0f, Y = 0.0f;
 
-  // A note's text, or a comment on a highlight. May be empty for highlights.
+  // A note's text, or a comment on anything else, where it may be empty.
   std::string Text;
 
   // Where the module read it from, so saving can keep what this struct

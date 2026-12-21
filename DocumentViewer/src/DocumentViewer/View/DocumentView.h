@@ -21,7 +21,9 @@ namespace DocumentViewer {
 
 // What a click or drag on a page does in edit mode.
 // The toolbar's sections, each with its own row of tools in edit mode.
-enum class ToolbarSection { Home, Insert, Pages };
+// (Comment comes after Pages in the enum only because the chosen one is
+// saved as a number; it's shown before Pages.)
+enum class ToolbarSection { Home, Insert, Pages, Comment };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -29,6 +31,16 @@ enum class EditTool {
   Note,      // Click to place a note
   Text,      // Click or drag to add a text box; click one to edit it
   Image,     // Click to add a picture there
+  // Marks on words, dragged across them like Highlight.
+  Underline,
+  StrikeOut,
+  Squiggly,
+  // Shapes, dragged out from corner to corner or end to end.
+  Rectangle,
+  Ellipse,
+  Line,
+  Arrow,
+  Pen, // Draw freehand
 };
 
 // The document area: the page sidebar on the left, and every page in a
@@ -99,6 +111,8 @@ public:
   void SelectAllText(); // On the current page
 
   bool &ShowSidebar() { return m_ShowSidebar; }
+  // The sidebar open at the list of every comment and mark.
+  void ShowComments();
   ToolbarSection &Section() { return m_Section; }
 
   // Edit mode is a document opened by an edit module. The view can't reopen
@@ -199,11 +213,17 @@ private:
   };
   // A mouse drag on a page, started this frame or earlier.
   struct Drag {
-    enum Kind { Highlight, MoveNote } Type = Highlight;
+    enum Kind {
+      Mark,  // Across words, with a text mark tool
+      Move,  // A note or shape, picked up
+      Shape, // A rectangle, ellipse, line or arrow, being drawn
+      Pen,   // A freehand stroke
+    } Type = Mark;
     uint32_t Page = 0;
     ImVec2 Start, Current; // Page points
-    uint64_t Note = 0;     // MoveNote: the note and where it started
-    ImVec2 NoteStart;
+    bool Constrain = false; // Shift: squares, circles, lines at 45 degrees
+    uint64_t Target = 0;   // Move: what's moved
+    std::vector<DocumentCore::Point> Points; // Pen: the stroke so far
   };
   struct HighlightShape {
     std::vector<DocumentCore::Rect> Rects;
@@ -267,8 +287,26 @@ private:
   void HandlePageInput(float scale);
   void FinishDrag(float scale);
   HighlightShape GetHighlightShape(const Drag &drag, float scale) const;
+  // What a drag would add (a text mark, shape or stroke), if anything yet.
+  std::optional<Annotation> DraggedAnnotation(const Drag &drag,
+                                              float scale) const;
+  // An annotation as drawn this frame: moved, while it's being dragged.
+  const Annotation &Shown(const Annotation &a, Annotation &scratch) const;
+  ImVec2 DragOffset(const Annotation &a) const;
+  // The box around an annotation, in points (a note's icon at this scale).
+  DocumentCore::Rect AnnotationBounds(const Annotation &a, float scale) const;
   void DrawAnnotations(ImDrawList *drawList, const VisiblePage &page,
                        float scale);
+  void DrawAnnotation(ImDrawList *drawList, const Annotation &a,
+                      const VisiblePage &page, float scale, bool selected);
+  // Around what's pointed at in the comments list or beside the pages.
+  void DrawAnnotationOutline(ImDrawList *drawList, const Annotation &a,
+                             const VisiblePage &page, float scale,
+                             ImU32 color);
+  // The comments list, in the sidebar.
+  void DrawCommentsList(float width);
+  // Scrolls to an annotation and points it out (selects it, editing).
+  void ShowAnnotation(uint64_t id);
   // While viewing: what notes and highlights say, on cards beside the page
   // nearest them, at their height; cards that would overlap join together.
   void DrawMarginNotes(ImDrawList *drawList, float scale);
@@ -280,7 +318,9 @@ private:
   void OpenEditor(uint64_t id, ImVec2 screenPos); // 0: m_PendingNote
   void DrawEditor();
   void CloseEditor();
-  void SetColor(uint32_t color);
+  void SetColor(uint32_t color);      // Highlights and notes
+  void SetInkColor(uint32_t color);   // Text lines, shapes and drawing
+  void SetLineWidth(float width);     // Shapes and drawing
 
   // Forms (DocumentViewForms.cpp)
   bool CanFillForms() const;
@@ -340,6 +380,7 @@ private:
   // Toolbar (DocumentViewToolbar.cpp)
   void DrawHomeSection();
   void DrawInsertSection();
+  void DrawCommentSection();
   void DrawPagesSection();
   void DrawFormattingBar(); // Font, size, styles, colours, alignment
   // A font combo; true when one was picked.
@@ -348,7 +389,6 @@ private:
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
   uint64_t HitTest(const PagePoint &at, float scale) const;
-  ImVec2 NotePosition(const Annotation &note) const; // Moved while dragged
 
   float GetScale() const; // View units per point at the current zoom
   float GetPageTop(uint32_t page) const;
@@ -417,7 +457,12 @@ private:
   std::vector<SearchText> m_SearchText; // One per page, built as text comes
   std::vector<DocumentCore::PageLink> m_Links;
   std::vector<DocumentCore::OutlineItem> m_Outline;
-  bool m_ShowContents = false; // The sidebar's Contents tab, not Pages
+  enum class SidebarTab { Pages, Contents, Comments };
+  SidebarTab m_SidebarTab = SidebarTab::Pages;
+  char m_CommentFilter[128] = {};
+  uint64_t m_ListHovered = 0;  // In the comments list, this frame
+  uint64_t m_Flash = 0;        // Just gone to from the list, outlined
+  double m_FlashUntil = 0.0;   // Until this ImGui time
   // Places to go back to: a page, and how far down it in points.
   std::vector<std::pair<uint32_t, float>> m_Back;
   struct FindState {
@@ -441,6 +486,8 @@ private:
   std::vector<VisiblePage> m_Visible;  // This frame's, for the mouse
   EditTool m_Tool = EditTool::Highlight;
   uint32_t m_Color = DefaultAnnotationColor;
+  uint32_t m_InkColor = DefaultInkColor;
+  float m_LineWidth = 2.0f;
   uint64_t m_Selected = 0; // 0: none
   bool m_ShowAnnotations = false; // Hidden until asked for
   bool m_HasMarginNotes = false;   // Worked out each frame

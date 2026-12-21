@@ -1,7 +1,7 @@
 // The toolbar, laid out like an office suite's tabbed one. The top row has
-// the file actions at the far left, the sections (Home, Insert, Pages) in
-// the middle and the edit mode switch at the far right; in edit mode the row
-// under it holds the chosen section's tools.
+// the file actions at the far left, the sections (Home, Insert, Comment,
+// Pages) in the middle and the edit mode switch at the far right; in edit
+// mode the row under it holds the chosen section's tools.
 #include "DocumentViewer/View/DocumentView.h"
 #include "DocumentViewer/UI/IconFont.h"
 #include "DocumentViewer/UI/Widgets.h"
@@ -57,6 +57,9 @@ void DocumentView::DrawToolbar() {
     const Section sections[] = {
         {ToolbarSection::Home, "Home", true},
         {ToolbarSection::Insert, "Insert", CanAddItems()},
+        {ToolbarSection::Comment, "Comment",
+         HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
+             HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
         {ToolbarSection::Pages, "Pages", CanEditPages()},
     };
     // One that isn't offered (another kind of document) falls back to Home.
@@ -121,6 +124,9 @@ void DocumentView::DrawToolbar() {
     case ToolbarSection::Pages:
       DrawPagesSection();
       break;
+    case ToolbarSection::Comment:
+      DrawCommentSection();
+      break;
     default:
       DrawHomeSection();
       break;
@@ -176,6 +182,106 @@ void DocumentView::DrawInsertSection() {
                                m_Tool == EditTool::Image,
                                HasTool(EditTool::Image)))
     SetTool(EditTool::Image);
+}
+
+// Comment: marking up, as a reviewer would. Marks on words, notes, shapes
+// and drawing, their colours and line width, and the list of them all.
+void DocumentView::DrawCommentSection() {
+  struct Tool {
+    const char *Icon;
+    EditTool Value;
+    const char *Tooltip;
+  };
+  static constexpr Tool marks[] = {
+      {Icons::Highlighter, EditTool::Highlight, "Highlight: drag across text (H)"},
+      {Icons::Underline, EditTool::Underline, "Underline: drag across text (U)"},
+      {Icons::Strikethrough, EditTool::StrikeOut,
+       "Strike out: drag across text to cross it out"},
+      {Icons::SpellCheck2, EditTool::Squiggly,
+       "Squiggly line: drag across text to put a wavy line under it"},
+      {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
+  };
+  static constexpr Tool shapes[] = {
+      {Icons::Square, EditTool::Rectangle,
+       "Rectangle: drag from corner to corner; hold Shift for a square (R)"},
+      {Icons::Circle, EditTool::Ellipse,
+       "Ellipse: drag from corner to corner; hold Shift for a circle (E)"},
+      {Icons::Slash, EditTool::Line,
+       "Line: drag from end to end; hold Shift for steps of 45 degrees (L)"},
+      {Icons::MoveUpRight, EditTool::Arrow,
+       "Arrow: drag from its tail to where it points; hold Shift for steps "
+       "of 45 degrees (A)"},
+      {Icons::Pencil, EditTool::Pen, "Pen: draw freehand (P)"},
+  };
+  if (Widgets::IconButton(Icons::MousePointer2,
+                          "Select: click to select, drag notes and shapes to "
+                          "move them, double click to comment (V)",
+                          m_Tool == EditTool::Select))
+    SetTool(EditTool::Select);
+  Widgets::Separator();
+  auto row = [&](const Tool *tools, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      if (i > 0)
+        ImGui::SameLine();
+      if (Widgets::IconButton(tools[i].Icon, tools[i].Tooltip,
+                              m_Tool == tools[i].Value,
+                              HasTool(tools[i].Value)))
+        SetTool(tools[i].Value);
+    }
+  };
+  row(marks, std::size(marks));
+  Widgets::Separator();
+  row(shapes, std::size(shapes));
+
+  Widgets::Separator();
+  ImGui::BeginDisabled(!m_Annotations.CanEdit());
+  uint32_t highlight = m_Color;
+  if (Widgets::ColorButton("##comment-highlight-color", Icons::Highlighter,
+                           "Highlighting colour, for highlights and notes",
+                           highlight, AnnotationColors))
+    SetColor(highlight);
+  ImGui::SameLine(0.0f, 4.0f);
+  uint32_t ink = m_InkColor;
+  if (Widgets::ColorButton("##ink-color", Icons::Pencil,
+                           "Line colour, for underlines, strike outs, "
+                           "squiggly lines, shapes and drawing",
+                           ink, InkColors))
+    SetInkColor(ink);
+  ImGui::SameLine(0.0f, 4.0f);
+  // The line width, for shapes and drawing.
+  char preview[16];
+  std::snprintf(preview, sizeof(preview), "%g pt", m_LineWidth);
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.5f);
+  if (ImGui::BeginCombo("##line-width", preview)) {
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    for (float width : LineWidths) {
+      char label[16];
+      std::snprintf(label, sizeof(label), "%g pt", width);
+      const ImVec2 start = ImGui::GetCursorScreenPos();
+      if (ImGui::Selectable(label, width == m_LineWidth))
+        SetLineWidth(width);
+      // A sample of the line beside its number.
+      const float y = start.y + ImGui::GetTextLineHeight() * 0.5f;
+      const float x0 = start.x + ImGui::GetFontSize() * 2.6f;
+      ImGui::GetWindowDrawList()->AddLine(
+          ImVec2(x0, y), ImVec2(ImGui::GetItemRectMax().x - 4.0f, y), color,
+          std::max(1.0f, width * 96.0f / 72.0f));
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("Line width, for shapes and drawing");
+  ImGui::EndDisabled();
+
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::MessagesSquare, "Comments",
+                               "Show every comment and mark in the sidebar",
+                               m_ShowSidebar &&
+                                   m_SidebarTab == SidebarTab::Comments)) {
+    if (m_ShowSidebar && m_SidebarTab == SidebarTab::Comments)
+      m_SidebarTab = SidebarTab::Pages;
+    else
+      ShowComments();
+  }
 }
 
 // Pages: on the pages selected in the sidebar, or the current page.

@@ -9,8 +9,10 @@
 class QPDF;
 
 // Reading and writing the annotations the viewer edits as real PDF
-// annotations: highlights as /Highlight, notes as /Text. Every other kind
-// (links, form fields, ink...) is left alone.
+// annotations: highlights, underlines, strike outs and squiggly lines as the
+// text markup kinds, notes as /Text, rectangles and ellipses as /Square and
+// /Circle, lines as /Line and drawing as /Ink. Every other kind (links, form
+// fields, stamps...) is left alone.
 //
 // The viewer works in points from the top left of the page as shown; PDF
 // annotations are in the page's own space, from the bottom left of its media

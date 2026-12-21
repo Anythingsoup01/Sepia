@@ -65,7 +65,8 @@ public:
 // 10: ConvertPageText, turning a page's text into a text box
 // 11: IDocument::GetLinks and GetOutline
 // 12: passwords for IDocumentModule::Open
-#define DOCUMENT_MODULE_API_VERSION 12
+// 13: more annotation types (text marks, shapes, ink)
+#define DOCUMENT_MODULE_API_VERSION 13
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

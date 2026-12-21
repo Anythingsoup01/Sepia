@@ -7,6 +7,8 @@
 namespace DocumentViewer {
 
 using DocumentCore::AnnotationType;
+using DocumentCore::IsShape;
+using DocumentCore::IsTextMarkup;
 
 // An annotation as the viewer holds it: the format neutral one, plus an id
 // to select and change it by. Ids live only while the document is open.
@@ -23,6 +25,19 @@ inline constexpr uint32_t AnnotationColors[] = {
     0xFFA94D, // Orange
 };
 inline constexpr uint32_t DefaultAnnotationColor = AnnotationColors[0];
+
+// Colours offered for lines (underlines, shapes, drawing), which need to
+// show on white.
+inline constexpr uint32_t InkColors[] = {
+    0xE03131, // Red
+    0x1971C2, // Blue
+    0x2F9E44, // Green
+    0xF08C00, // Orange
+    0x000000, // Black
+};
+inline constexpr uint32_t DefaultInkColor = InkColors[0];
+// Line widths offered for shapes and drawing, in points.
+inline constexpr float LineWidths[] = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 8.0f};
 
 // Colours offered for added text, which needs to read on white.
 inline constexpr uint32_t TextColors[] = {

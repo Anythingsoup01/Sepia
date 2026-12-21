@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <utility>
 
 namespace DocumentCore::AnnotationFile {
 
@@ -36,6 +37,19 @@ static double Round(float value) {
   return std::round(static_cast<double>(value) * 100.0) / 100.0;
 }
 
+// Each type's name in the file. Older builds skip names they don't know.
+static constexpr std::pair<AnnotationType, const char *> TypeNames[] = {
+    {AnnotationType::Highlight, "highlight"},
+    {AnnotationType::Note, "note"},
+    {AnnotationType::Underline, "underline"},
+    {AnnotationType::StrikeOut, "strikeout"},
+    {AnnotationType::Squiggly, "squiggly"},
+    {AnnotationType::Rectangle, "rectangle"},
+    {AnnotationType::Ellipse, "ellipse"},
+    {AnnotationType::Line, "line"},
+    {AnnotationType::Ink, "ink"},
+};
+
 std::filesystem::path For(const std::filesystem::path &document) {
   std::filesystem::path file = document;
   file += ".annotations.json";
@@ -59,26 +73,45 @@ bool Load(const std::filesystem::path &file, std::vector<Annotation> &out,
 
     for (const json &node : root.value("annotations", json::array())) {
       Annotation a;
-      std::string type = node.value("type", "");
-      if (type == "highlight")
-        a.Type = AnnotationType::Highlight;
-      else if (type == "note")
-        a.Type = AnnotationType::Note;
-      else
+      const std::string type = node.value("type", "");
+      bool known = false;
+      for (auto [value, name] : TypeNames)
+        if (type == name) {
+          a.Type = value;
+          known = true;
+        }
+      if (!known)
         continue; // A kind this build doesn't know
 
       a.Page = node.value("page", 0u);
       a.Color = ColorFromString(node.value("color", ""));
       a.Text = node.value("text", "");
 
-      if (a.Type == AnnotationType::Highlight) {
+      a.Width = node.value("width", 0.0f);
+      a.Arrow = node.value("arrow", false);
+      for (const json &r : node.value("rects", json::array())) {
+        if (r.is_array() && r.size() == 4)
+          a.Rects.push_back({r[0].get<float>(), r[1].get<float>(),
+                             r[2].get<float>(), r[3].get<float>()});
+      }
+      // Strokes: [[x, y, x, y, ...], ...]
+      for (const json &s : node.value("strokes", json::array())) {
+        std::vector<Point> stroke;
+        if (s.is_array())
+          for (size_t i = 0; i + 1 < s.size(); i += 2)
+            stroke.push_back({s[i].get<float>(), s[i + 1].get<float>()});
+        if (stroke.size() >= 2)
+          a.Strokes.push_back(std::move(stroke));
+      }
+
+      if (IsTextMarkup(a.Type) || a.Type == AnnotationType::Rectangle ||
+          a.Type == AnnotationType::Ellipse) {
         a.Quote = node.value("quote", "");
-        for (const json &r : node.value("rects", json::array())) {
-          if (r.is_array() && r.size() == 4)
-            a.Rects.push_back({r[0].get<float>(), r[1].get<float>(),
-                               r[2].get<float>(), r[3].get<float>()});
-        }
         if (a.Rects.empty())
+          continue;
+      } else if (a.Type == AnnotationType::Line ||
+                 a.Type == AnnotationType::Ink) {
+        if (a.Strokes.empty())
           continue;
       } else {
         const json position = node.value("position", json::array());
@@ -112,19 +145,38 @@ bool Save(const std::filesystem::path &file,
   json list = json::array();
   for (const Annotation &a : annotations) {
     json node;
-    bool highlight = a.Type == AnnotationType::Highlight;
-    node["type"] = highlight ? "highlight" : "note";
+    for (auto [value, name] : TypeNames)
+      if (a.Type == value)
+        node["type"] = name;
     node["page"] = a.Page;
     node["color"] = ColorToString(a.Color);
-    if (highlight) {
-      json rects = json::array();
-      for (const Rect &r : a.Rects)
-        rects.push_back({Round(r.X0), Round(r.Y0), Round(r.X1), Round(r.Y1)});
-      node["rects"] = std::move(rects);
+    if (a.Type == AnnotationType::Note) {
+      node["position"] = {Round(a.X), Round(a.Y)};
+    } else {
+      if (!a.Rects.empty()) {
+        json rects = json::array();
+        for (const Rect &r : a.Rects)
+          rects.push_back({Round(r.X0), Round(r.Y0), Round(r.X1), Round(r.Y1)});
+        node["rects"] = std::move(rects);
+      }
+      if (!a.Strokes.empty()) {
+        json strokes = json::array();
+        for (const std::vector<Point> &stroke : a.Strokes) {
+          json points = json::array();
+          for (const Point &p : stroke) {
+            points.push_back(Round(p.X));
+            points.push_back(Round(p.Y));
+          }
+          strokes.push_back(std::move(points));
+        }
+        node["strokes"] = std::move(strokes);
+      }
       if (!a.Quote.empty())
         node["quote"] = a.Quote;
-    } else {
-      node["position"] = {Round(a.X), Round(a.Y)};
+      if (IsShape(a.Type))
+        node["width"] = Round(a.Width);
+      if (a.Arrow)
+        node["arrow"] = true;
     }
     if (!a.Text.empty())
       node["text"] = a.Text;

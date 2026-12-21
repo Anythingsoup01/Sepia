@@ -129,7 +129,7 @@ void PDFEditDocument::LoadAnnotationsOnOpen() {
 void PDFEditDocument::FillQuotes() {
   std::map<uint32_t, std::vector<DocumentCore::TextWord>> text;
   for (DocumentCore::Annotation &a : m_Annotations) {
-    if (a.Type != DocumentCore::AnnotationType::Highlight || !a.Quote.empty())
+    if (!DocumentCore::IsTextMarkup(a.Type) || !a.Quote.empty())
       continue;
     auto it = text.find(a.Page);
     if (it == text.end()) {
@@ -280,7 +280,8 @@ uint32_t PDFEditDocument::GetEditFeatures() const {
   return DocumentCore::EditFeature_Highlights |
          DocumentCore::EditFeature_Notes | DocumentCore::EditFeature_Pages |
          DocumentCore::EditFeature_Forms | DocumentCore::EditFeature_PageItems |
-         DocumentCore::EditFeature_PageText;
+         DocumentCore::EditFeature_PageText | DocumentCore::EditFeature_Markup |
+         DocumentCore::EditFeature_Shapes;
 }
 
 // ---------------------------------------------------------------------------

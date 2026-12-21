@@ -9,6 +9,7 @@ src/DocumentViewer/Document/RecentDocuments.cpp
 src/DocumentViewer/Layer/DocumentViewerLayer.cpp
 src/DocumentViewer/View/DocumentView.cpp
 src/DocumentViewer/View/DocumentViewForms.cpp
+src/DocumentViewer/View/DocumentViewAnnotations.cpp
 src/DocumentViewer/View/DocumentViewItems.cpp
 src/DocumentViewer/View/DocumentViewNavigation.cpp
 src/DocumentViewer/View/DocumentViewToolbar.cpp

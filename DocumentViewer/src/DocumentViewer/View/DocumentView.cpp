@@ -28,33 +28,6 @@ static constexpr float ZoomStep = 1.1f;
 static constexpr float MaxPagePixels = 16.0f * 1024.0f * 1024.0f;
 // The page sidebar's starting width; the user can drag it wider.
 static constexpr float SidebarWidth = 200.0f;
-// A note's icon, in view units: the same size on screen at any zoom.
-static constexpr float NoteIconSize = 22.0f;
-// How far, in view units, the mouse must move before a press is a drag.
-static constexpr float DragThreshold = 3.0f;
-// How opaque highlights are drawn over the page.
-static constexpr uint8_t HighlightAlpha = 110;
-static const ImU32 SelectionColor = IM_COL32(40, 120, 255, 255);
-static const char *EditorPopup = "##annotation-editor";
-// The cards beside the pages with what notes say, in font sizes: their
-// width, and the gap between them and the page.
-static constexpr float MarginCardEms = 14.0f;
-static constexpr float MarginGapEms = 1.5f;
-// The most lines of a note a card shows; the rest is in its tooltip.
-static constexpr float MarginCardLines = 8.0f;
-
-// 0xRRGGBB to an ImGui colour.
-static ImU32 ToImColor(uint32_t rgb, uint8_t alpha = 255) {
-  return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, alpha);
-}
-
-static ImU32 Darker(uint32_t rgb, float amount) {
-  auto channel = [&](int shift) {
-    return static_cast<uint32_t>(((rgb >> shift) & 0xFF) * (1.0f - amount));
-  };
-  return ToImColor((channel(16) << 16) | (channel(8) << 8) | channel(0));
-}
-
 // A button drawn pressed while on.
 
 void DocumentView::SetDocument(DocumentCore::IDocument *document,
@@ -486,22 +459,51 @@ void DocumentView::Draw() {
                     ImGuiChildFlags_None,
                     ImGuiWindowFlags_NoScrollbar |
                         ImGuiWindowFlags_NoScrollWithMouse);
+  m_ListHovered = 0; // Set again while the comments list draws
   if (m_ShowSidebar) {
-    // Tabs for the page thumbnails and, if the document has one, the table
-    // of contents.
+    // Tabs for the page thumbnails and, when there's something in them, the
+    // table of contents and the comments list (always while they can be
+    // added).
     ImGui::BeginGroup();
-    if (m_Outline.empty())
-      m_ShowContents = false;
-    else {
-      if (Widgets::Tab("Pages", !m_ShowContents))
-        m_ShowContents = false;
-      ImGui::SameLine(0.0f, 2.0f);
-      if (Widgets::Tab("Contents", m_ShowContents))
-        m_ShowContents = true;
+    const bool contents = !m_Outline.empty();
+    const bool comments =
+        !m_Annotations.GetAll().empty() || m_Annotations.CanEdit();
+    if ((m_SidebarTab == SidebarTab::Contents && !contents) ||
+        (m_SidebarTab == SidebarTab::Comments && !comments))
+      m_SidebarTab = SidebarTab::Pages;
+    if (contents || comments) {
+      struct TabInfo {
+        SidebarTab Value;
+        const char *Label;
+        bool Shown;
+      };
+      const TabInfo tabs[] = {{SidebarTab::Pages, "Pages", true},
+                              {SidebarTab::Contents, "Contents", contents},
+                              {SidebarTab::Comments, "Comments", comments}};
+      // Narrower padding when all three must fit in the sidebar.
+      float labels = 0.0f;
+      int count = 0;
+      for (const TabInfo &tab : tabs)
+        if (tab.Shown)
+          labels += ImGui::CalcTextSize(tab.Label).x, ++count;
+      const float padding = std::clamp(
+          (SidebarWidth - labels - 2.0f * (count - 1)) / (count * 2.0f), 4.0f,
+          ImGui::GetFontSize() * 0.9f);
+      bool first = true;
+      for (const TabInfo &tab : tabs) {
+        if (!tab.Shown)
+          continue;
+        if (!std::exchange(first, false))
+          ImGui::SameLine(0.0f, 2.0f);
+        if (Widgets::Tab(tab.Label, m_SidebarTab == tab.Value, padding))
+          m_SidebarTab = tab.Value;
+      }
     }
     SidebarAction action;
-    if (m_ShowContents)
+    if (m_SidebarTab == SidebarTab::Contents)
       DrawContents(SidebarWidth);
+    else if (m_SidebarTab == SidebarTab::Comments)
+      DrawCommentsList(SidebarWidth);
     else
       action = m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages());
     ImGui::EndGroup();
@@ -830,6 +832,16 @@ bool DocumentView::HasTool(EditTool tool) const {
   case EditTool::Text:
   case EditTool::Image:
     return (m_EditFeatures & DocumentCore::EditFeature_PageItems) != 0;
+  case EditTool::Underline:
+  case EditTool::StrikeOut:
+  case EditTool::Squiggly:
+    return (m_EditFeatures & DocumentCore::EditFeature_Markup) != 0;
+  case EditTool::Rectangle:
+  case EditTool::Ellipse:
+  case EditTool::Line:
+  case EditTool::Arrow:
+  case EditTool::Pen:
+    return (m_EditFeatures & DocumentCore::EditFeature_Shapes) != 0;
   }
   return false;
 }
@@ -1131,14 +1143,44 @@ void DocumentView::HandleSidebarAction(const SidebarAction &action) {
   }
 }
 
+// Highlights and notes take the highlighting colour; everything drawn in
+// lines takes the line colour. Either changes the selected one of its kind.
 void DocumentView::SetColor(uint32_t color) {
   m_Color = color;
   if (!m_Annotations.CanEdit() || !m_Selected)
     return;
   if (const Annotation *selected = m_Annotations.Find(m_Selected);
-      selected && selected->Color != color) {
+      selected && selected->Color != color &&
+      (selected->Type == AnnotationType::Highlight ||
+       selected->Type == AnnotationType::Note)) {
     Annotation changed = *selected;
     changed.Color = color;
+    m_Annotations.Update(changed);
+  }
+}
+
+void DocumentView::SetInkColor(uint32_t color) {
+  m_InkColor = color;
+  if (!m_Annotations.CanEdit() || !m_Selected)
+    return;
+  if (const Annotation *selected = m_Annotations.Find(m_Selected);
+      selected && selected->Color != color &&
+      selected->Type != AnnotationType::Highlight &&
+      selected->Type != AnnotationType::Note) {
+    Annotation changed = *selected;
+    changed.Color = color;
+    m_Annotations.Update(changed);
+  }
+}
+
+void DocumentView::SetLineWidth(float width) {
+  m_LineWidth = width;
+  if (!m_Annotations.CanEdit() || !m_Selected)
+    return;
+  if (const Annotation *selected = m_Annotations.Find(m_Selected);
+      selected && IsShape(selected->Type) && selected->Width != width) {
+    Annotation changed = *selected;
+    changed.Width = width;
     m_Annotations.Update(changed);
   }
 }
@@ -1162,6 +1204,18 @@ void DocumentView::HandleShortcuts() {
     SetTool(EditTool::Text);
   if (ImGui::IsKeyPressed(ImGuiKey_I, false))
     SetTool(EditTool::Image);
+  if (ImGui::IsKeyPressed(ImGuiKey_U, false))
+    SetTool(EditTool::Underline);
+  if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+    SetTool(EditTool::Rectangle);
+  if (ImGui::IsKeyPressed(ImGuiKey_E, false))
+    SetTool(EditTool::Ellipse);
+  if (ImGui::IsKeyPressed(ImGuiKey_L, false))
+    SetTool(EditTool::Line);
+  if (ImGui::IsKeyPressed(ImGuiKey_A, false))
+    SetTool(EditTool::Arrow);
+  if (ImGui::IsKeyPressed(ImGuiKey_P, false))
+    SetTool(EditTool::Pen);
   if (m_SelectedItem >= 0 && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) ||
                               ImGui::IsKeyPressed(ImGuiKey_Backspace, false)))
     RemoveSelectedItem();
@@ -1182,7 +1236,7 @@ void DocumentView::HandleShortcuts() {
 }
 
 // ---------------------------------------------------------------------------
-// Annotations: finding things under the mouse
+// The pages' text, and finding pages under the mouse
 
 void DocumentView::UpdateText() {
   if (!m_Worker)
@@ -1236,598 +1290,6 @@ DocumentView::PageAt(ImVec2 screen, float scale) const {
                               (screen.y - visible.Min.y) / scale)};
   }
   return std::nullopt;
-}
-
-ImVec2 DocumentView::NotePosition(const Annotation &note) const {
-  if (m_Drag && m_Drag->Type == Drag::MoveNote && m_Drag->Note == note.Id) {
-    // Follows the mouse, kept on the page.
-    const DocumentCore::PageSize &size = m_Layout.GetSize(note.Page);
-    float icon = NoteIconSize / GetScale();
-    float x = m_Drag->NoteStart.x + m_Drag->Current.x - m_Drag->Start.x;
-    float y = m_Drag->NoteStart.y + m_Drag->Current.y - m_Drag->Start.y;
-    return ImVec2(std::clamp(x, 0.0f, std::max(0.0f, size.Width - icon)),
-                  std::clamp(y, 0.0f, std::max(0.0f, size.Height - icon)));
-  }
-  return ImVec2(note.X, note.Y);
-}
-
-uint64_t DocumentView::HitTest(const PagePoint &at, float scale) const {
-  const std::vector<Annotation> &all = m_Annotations.GetAll();
-  const float icon = NoteIconSize / scale;
-
-  // Notes sit on top of highlights, and later ones on top of earlier ones.
-  for (auto it = all.rbegin(); it != all.rend(); ++it) {
-    if (it->Page != at.Page || it->Type != AnnotationType::Note)
-      continue;
-    ImVec2 pos = NotePosition(*it);
-    if (at.Point.x >= pos.x && at.Point.x <= pos.x + icon &&
-        at.Point.y >= pos.y && at.Point.y <= pos.y + icon)
-      return it->Id;
-  }
-  for (auto it = all.rbegin(); it != all.rend(); ++it) {
-    if (it->Page != at.Page || it->Type != AnnotationType::Highlight)
-      continue;
-    for (const DocumentCore::Rect &rect : it->Rects)
-      if (rect.Contains(at.Point.x, at.Point.y))
-        return it->Id;
-  }
-  return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Annotations: the mouse
-
-void DocumentView::HandlePageInput(float scale) {
-  ImGuiIO &io = ImGui::GetIO();
-  const bool hovered = ImGui::IsWindowHovered() && !m_EditorOpen;
-  std::optional<PagePoint> under =
-      hovered ? PageAt(io.MousePos, scale) : std::nullopt;
-  const uint64_t hit =
-      under && AnnotationsShown() ? HitTest(*under, scale) : 0;
-  const Annotation *hitAnnotation = hit ? m_Annotations.Find(hit) : nullptr;
-  m_HoveredAnnotation = IsEditing() ? 0 : hit;
-
-  // A note's text, or a highlight's comment, on hover; while viewing, the
-  // cards beside the page show it instead.
-  if (hitAnnotation && !m_Drag && !hitAnnotation->Text.empty() &&
-      !m_HasMarginNotes) {
-    ImGui::BeginTooltip();
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-    ImGui::TextUnformatted(hitAnnotation->Text.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::EndTooltip();
-  }
-
-  m_HoveredWidget = -1;
-  if (!IsEditing()) {
-    HandleViewInput(under, scale);
-    return;
-  }
-  // Text and pictures are under annotations, over form fields.
-  if (HandleItemInput(under, hit != 0, scale))
-    return;
-
-  const bool onNote =
-      hitAnnotation && hitAnnotation->Type == AnnotationType::Note;
-  // Form fields can be filled in with the Select tool, unless an annotation
-  // is over them.
-  if (under && !hit && !m_Drag && m_Tool == EditTool::Select &&
-      CanFillForms())
-    m_HoveredWidget = FormWidgetAt(*under);
-  const DocumentCore::FormField *hoveredField =
-      m_HoveredWidget >= 0
-          ? &m_FormFields[m_FormWidgets[m_HoveredWidget].Field]
-          : nullptr;
-
-  // The cursor says what a click will do.
-  if (m_Drag && m_Drag->Type == Drag::MoveNote)
-    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-  else if (hoveredField)
-    ImGui::SetMouseCursor(hoveredField->Type ==
-                                  DocumentCore::FormFieldType::Text
-                              ? ImGuiMouseCursor_TextInput
-                              : ImGuiMouseCursor_Hand);
-  else if (under && (onNote || (m_Tool == EditTool::Select && hit)))
-    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-  else if (under && m_Tool == EditTool::Highlight)
-    ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-
-  if (under && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-    // Notes can be picked up with any tool; otherwise the tool decides.
-    if (hoveredField) {
-      m_Selected = 0;
-      ClickFormWidget(static_cast<uint32_t>(m_HoveredWidget), io.MousePos);
-    } else if (m_Tool == EditTool::Select || onNote) {
-      m_Selected = hit;
-      if (hitAnnotation && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        OpenEditor(hit, io.MousePos);
-      } else if (onNote) {
-        Drag drag;
-        drag.Type = Drag::MoveNote;
-        drag.Page = under->Page;
-        drag.Start = drag.Current = under->Point;
-        drag.Note = hit;
-        drag.NoteStart = ImVec2(hitAnnotation->X, hitAnnotation->Y);
-        m_Drag = drag;
-      }
-    } else if (m_Tool == EditTool::Highlight) {
-      m_Selected = 0;
-      Drag drag;
-      drag.Type = Drag::Highlight;
-      drag.Page = under->Page;
-      drag.Start = drag.Current = under->Point;
-      m_Drag = drag;
-    } else if (m_Tool == EditTool::Note) {
-      // Centred on the click and kept on the page; added once it has text.
-      const DocumentCore::PageSize &size = m_Layout.GetSize(under->Page);
-      float icon = NoteIconSize / scale;
-      Annotation note;
-      note.Type = AnnotationType::Note;
-      note.Page = under->Page;
-      note.Color = m_Color;
-      note.X = std::clamp(under->Point.x - icon * 0.5f, 0.0f,
-                          std::max(0.0f, size.Width - icon));
-      note.Y = std::clamp(under->Point.y - icon * 0.5f, 0.0f,
-                          std::max(0.0f, size.Height - icon));
-      m_PendingNote = note;
-      m_Selected = 0;
-      OpenEditor(0, io.MousePos);
-    }
-  }
-
-  if (m_Drag) {
-    // The drag stays on the page it started on, even if the mouse leaves it.
-    if (const VisiblePage *page = FindVisible(m_Drag->Page)) {
-      ImVec2 clamped(std::clamp(io.MousePos.x, page->Min.x, page->Max.x),
-                     std::clamp(io.MousePos.y, page->Min.y, page->Max.y));
-      m_Drag->Current = ImVec2((clamped.x - page->Min.x) / scale,
-                               (clamped.y - page->Min.y) / scale);
-    }
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-      FinishDrag(scale);
-      m_Drag.reset();
-    }
-  }
-}
-
-DocumentView::HighlightShape
-DocumentView::GetHighlightShape(const Drag &drag, float scale) const {
-  HighlightShape shape;
-  float dx = (drag.Current.x - drag.Start.x) * scale;
-  float dy = (drag.Current.y - drag.Start.y) * scale;
-  if (std::abs(dx) < DragThreshold && std::abs(dy) < DragThreshold)
-    return shape; // A click, not a drag
-
-  const PageText &text = m_Text[drag.Page];
-  if (text.Ready && !text.Words.empty()) {
-    int first = TextSelection::FindWord(text.Words, drag.Start.x, drag.Start.y);
-    int last =
-        TextSelection::FindWord(text.Words, drag.Current.x, drag.Current.y);
-    if (first > last)
-      std::swap(first, last);
-    shape.Rects = TextSelection::LineRects(text.Words, first, last);
-    shape.Quote = TextSelection::JoinText(text.Words, first, last);
-    return shape;
-  }
-
-  // No text (a scanned page), or not read yet: the dragged area.
-  shape.Rects.push_back({std::min(drag.Start.x, drag.Current.x),
-                         std::min(drag.Start.y, drag.Current.y),
-                         std::max(drag.Start.x, drag.Current.x),
-                         std::max(drag.Start.y, drag.Current.y)});
-  return shape;
-}
-
-void DocumentView::FinishDrag(float scale) {
-  const Drag &drag = *m_Drag;
-  if (drag.Type == Drag::MoveNote) {
-    const Annotation *note = m_Annotations.Find(drag.Note);
-    if (!note)
-      return;
-    ImVec2 pos = NotePosition(*note);
-    if (pos.x != note->X || pos.y != note->Y) {
-      Annotation moved = *note;
-      moved.X = pos.x;
-      moved.Y = pos.y;
-      m_Annotations.Update(moved);
-    }
-    return;
-  }
-
-  HighlightShape shape = GetHighlightShape(drag, scale);
-  if (shape.Rects.empty())
-    return;
-  Annotation highlight;
-  highlight.Type = AnnotationType::Highlight;
-  highlight.Page = drag.Page;
-  highlight.Color = m_Color;
-  highlight.Rects = std::move(shape.Rects);
-  highlight.Quote = std::move(shape.Quote);
-  m_Annotations.Add(std::move(highlight));
-}
-
-// ---------------------------------------------------------------------------
-// Annotations: drawing
-
-void DocumentView::DrawNote(ImDrawList *drawList, ImVec2 min, uint32_t color,
-                            bool selected) const {
-  const float s = NoteIconSize;
-  const float fold = s * 0.3f;
-  ImVec2 max(min.x + s, min.y + s);
-  ImU32 edge = Darker(color, 0.45f);
-
-  drawList->AddRectFilled(ImVec2(min.x + 2.0f, min.y + 2.0f),
-                          ImVec2(max.x + 2.0f, max.y + 2.0f),
-                          IM_COL32(0, 0, 0, 70), 2.0f); // Shadow
-  // A sheet with its top right corner folded down.
-  ImVec2 sheet[] = {min, ImVec2(max.x - fold, min.y), ImVec2(max.x, min.y + fold),
-                    max, ImVec2(min.x, max.y)};
-  drawList->AddConvexPolyFilled(sheet, 5, ToImColor(color));
-  drawList->AddPolyline(sheet, 5, edge, ImDrawFlags_Closed, 1.0f);
-  drawList->AddTriangleFilled(ImVec2(max.x - fold, min.y),
-                              ImVec2(max.x - fold, min.y + fold),
-                              ImVec2(max.x, min.y + fold), edge);
-  // Lines of "text"
-  for (int i = 0; i < 3; ++i) {
-    float y = min.y + s * (0.45f + 0.17f * i);
-    drawList->AddLine(ImVec2(min.x + s * 0.2f, y), ImVec2(max.x - s * 0.2f, y),
-                      edge, 1.0f);
-  }
-
-  if (selected)
-    drawList->AddRect(ImVec2(min.x - 3.0f, min.y - 3.0f),
-                      ImVec2(max.x + 3.0f, max.y + 3.0f), SelectionColor, 2.0f,
-                      0, 2.0f);
-}
-
-void DocumentView::DrawAnnotations(ImDrawList *drawList,
-                                   const VisiblePage &page, float scale) {
-  auto toScreen = [&](float x, float y) {
-    return ImVec2(page.Min.x + x * scale, page.Min.y + y * scale);
-  };
-
-  // Highlights under notes, so a note on highlighted text stays visible.
-  for (const Annotation &a : m_Annotations.GetAll()) {
-    if (a.Page != page.Page || a.Type != AnnotationType::Highlight)
-      continue;
-    for (const DocumentCore::Rect &r : a.Rects)
-      drawList->AddRectFilled(toScreen(r.X0, r.Y0), toScreen(r.X1, r.Y1),
-                              ToImColor(a.Color, HighlightAlpha));
-    if (a.Id == m_Selected) {
-      for (const DocumentCore::Rect &r : a.Rects)
-        drawList->AddRect(toScreen(r.X0 - 1.0f / scale, r.Y0 - 1.0f / scale),
-                          toScreen(r.X1 + 1.0f / scale, r.Y1 + 1.0f / scale),
-                          SelectionColor, 0.0f, 0, 2.0f);
-    }
-  }
-
-  // The highlight being dragged out
-  if (m_Drag && m_Drag->Type == Drag::Highlight && m_Drag->Page == page.Page) {
-    for (const DocumentCore::Rect &r : GetHighlightShape(*m_Drag, scale).Rects)
-      drawList->AddRectFilled(toScreen(r.X0, r.Y0), toScreen(r.X1, r.Y1),
-                              ToImColor(m_Color, HighlightAlpha));
-  }
-
-  for (const Annotation &a : m_Annotations.GetAll()) {
-    if (a.Page != page.Page || a.Type != AnnotationType::Note)
-      continue;
-    ImVec2 pos = NotePosition(a);
-    DrawNote(drawList, toScreen(pos.x, pos.y), a.Color, a.Id == m_Selected);
-  }
-  if (m_PendingNote && m_PendingNote->Page == page.Page)
-    DrawNote(drawList, toScreen(m_PendingNote->X, m_PendingNote->Y),
-             m_PendingNote->Color, true);
-}
-
-// ---------------------------------------------------------------------------
-// Annotations: what they say, beside the pages
-
-float DocumentView::GetMarginWidth() const {
-  if (!m_HasMarginNotes)
-    return 0.0f;
-  return ImGui::GetFontSize() * (MarginCardEms + MarginGapEms);
-}
-
-// The start of text that fits in width, with "..." if it was cut short.
-static std::string FitLine(const std::string &text, float width) {
-  std::string line = text.substr(0, text.find('\n'));
-  if (ImGui::CalcTextSize(line.c_str()).x <= width && line.size() == text.size())
-    return line;
-  const float dots = ImGui::CalcTextSize("...").x;
-  while (!line.empty() &&
-         ImGui::CalcTextSize(line.c_str()).x + dots > width) {
-    line.pop_back();
-    // Never in the middle of a character's bytes.
-    while (!line.empty() && (static_cast<unsigned char>(line.back()) & 0xC0) == 0x80)
-      line.pop_back();
-  }
-  return line + "...";
-}
-
-void DocumentView::DrawMarginNotes(ImDrawList *drawList, float scale) {
-  const float font = ImGui::GetFontSize();
-  const float line = ImGui::GetTextLineHeight();
-  const float width = font * MarginCardEms;
-  const float gap = font * MarginGapEms;
-  const float padding = font * 0.45f;
-  const float accent = 3.0f;
-  // Where text starts inside a card, and how wide it wraps.
-  const float textLeft = padding + accent + padding * 0.8f;
-  const float wrap = width - textLeft - padding;
-  const float maxText = line * MarginCardLines;
-
-  struct Card {
-    const Annotation *Note;
-    const VisiblePage *Page;
-    ImVec2 Anchor;       // Where it points on the page
-    std::string Quote;   // A highlight's words, on one line
-    float TextHeight = 0;
-    bool Clipped = false;
-    float Height = 0;
-    float Top = 0;       // Where it went
-  };
-  std::vector<Card> sides[2]; // Left, right
-
-  for (const VisiblePage &page : m_Visible) {
-    const float pageWidth = m_Layout.GetSize(page.Page).Width;
-    auto toScreen = [&](float x, float y) {
-      return ImVec2(page.Min.x + x * scale, page.Min.y + y * scale);
-    };
-    for (const Annotation &a : m_Annotations.GetAll()) {
-      if (a.Page != page.Page || a.Text.empty())
-        continue;
-      Card card{&a, &page};
-      int side = 0;
-      if (a.Type == AnnotationType::Note) {
-        ImVec2 pos = NotePosition(a);
-        float icon = NoteIconSize / scale;
-        side = pos.x + icon * 0.5f < pageWidth * 0.5f ? 0 : 1;
-        card.Anchor = toScreen(side == 0 ? pos.x : pos.x + icon,
-                               pos.y + icon * 0.5f);
-      } else {
-        if (a.Rects.empty())
-          continue;
-        float x0 = FLT_MAX, x1 = -FLT_MAX;
-        for (const DocumentCore::Rect &r : a.Rects) {
-          x0 = std::min(x0, r.X0);
-          x1 = std::max(x1, r.X1);
-        }
-        const DocumentCore::Rect &first = a.Rects.front();
-        side = (x0 + x1) * 0.5f < pageWidth * 0.5f ? 0 : 1;
-        card.Anchor = toScreen(side == 0 ? x0 : x1, (first.Y0 + first.Y1) * 0.5f);
-        if (!a.Quote.empty())
-          card.Quote = "\"" + FitLine(a.Quote, wrap - font) + "\"";
-      }
-      card.TextHeight =
-          ImGui::CalcTextSize(a.Text.c_str(), nullptr, false, wrap).y;
-      card.Clipped = card.TextHeight > maxText;
-      card.TextHeight = std::min(card.TextHeight, maxText);
-      card.Height = padding * 2.0f + card.TextHeight +
-                    (card.Quote.empty() ? 0.0f : line);
-      sides[side].push_back(std::move(card));
-    }
-  }
-
-  const ImVec2 mouse = ImGui::GetIO().MousePos;
-  const bool windowHovered = ImGui::IsWindowHovered();
-  const ImU32 background = IM_COL32(44, 44, 48, 250);
-  const ImU32 hoveredBackground = IM_COL32(60, 60, 66, 255);
-  const ImU32 border = IM_COL32(255, 255, 255, 36);
-  const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text);
-  const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-
-  for (int side = 0; side < 2; ++side) {
-    std::vector<Card> &cards = sides[side];
-    std::sort(cards.begin(), cards.end(), [](const Card &a, const Card &b) {
-      return a.Anchor.y < b.Anchor.y;
-    });
-
-    // Each card wants its first line level with what it points at. One that
-    // would overlap the card above joins it, under it, in the same box.
-    struct Group {
-      size_t First, End;
-      float Top, Bottom;
-    };
-    std::vector<Group> groups;
-    for (size_t i = 0; i < cards.size(); ++i) {
-      float top = cards[i].Anchor.y - padding - line * 0.5f -
-                  (cards[i].Quote.empty() ? 0.0f : line);
-      if (!groups.empty() && top < groups.back().Bottom + padding) {
-        Group &group = groups.back();
-        cards[i].Top = group.Bottom;
-        group.Bottom += cards[i].Height;
-        group.End = i + 1;
-      } else {
-        cards[i].Top = top;
-        groups.push_back({i, i + 1, top, top + cards[i].Height});
-      }
-    }
-
-    for (const Group &group : groups) {
-      const VisiblePage &page = *cards[group.First].Page;
-      const float x0 = side == 0 ? page.Min.x - gap - width : page.Max.x + gap;
-      const float x1 = x0 + width;
-      drawList->AddRectFilled(ImVec2(x0 + 2.0f, group.Top + 2.0f),
-                              ImVec2(x1 + 2.0f, group.Bottom + 2.0f),
-                              IM_COL32(0, 0, 0, 70), 5.0f); // Shadow
-      drawList->AddRectFilled(ImVec2(x0, group.Top), ImVec2(x1, group.Bottom),
-                              background, 5.0f);
-
-      for (size_t i = group.First; i < group.End; ++i) {
-        const Card &card = cards[i];
-        const Annotation &a = *card.Note;
-        const ImVec2 min(x0, card.Top), max(x1, card.Top + card.Height);
-        const bool overCard = windowHovered && mouse.x >= min.x &&
-                              mouse.x < max.x && mouse.y >= min.y &&
-                              mouse.y < max.y;
-        const bool hovered = overCard || m_HoveredAnnotation == a.Id;
-        if (hovered)
-          drawList->AddRectFilled(
-              min, max, hoveredBackground, 5.0f,
-              (i == group.First ? ImDrawFlags_RoundCornersTop : 0) |
-                  (i + 1 == group.End ? ImDrawFlags_RoundCornersBottom : 0) |
-                  (i != group.First && i + 1 != group.End
-                       ? ImDrawFlags_RoundCornersNone
-                       : 0));
-        if (i != group.First)
-          drawList->AddLine(ImVec2(x0 + padding, min.y),
-                            ImVec2(x1 - padding, min.y), border);
-
-        // The note's colour down its side.
-        drawList->AddRectFilled(ImVec2(x0 + padding, min.y + padding),
-                                ImVec2(x0 + padding + accent, max.y - padding),
-                                ToImColor(a.Color), 1.5f);
-        float y = min.y + padding;
-        if (!card.Quote.empty()) {
-          drawList->AddText(ImVec2(x0 + textLeft, y), dim, card.Quote.c_str());
-          y += line;
-        }
-        const ImVec4 clip(x0, y, x1, y + card.TextHeight);
-        drawList->AddText(ImGui::GetFont(), font, ImVec2(x0 + textLeft, y),
-                          text, a.Text.c_str(), nullptr, wrap, &clip);
-
-        // A line from the card to what it's about.
-        const float cardY = min.y + padding + line * 0.5f +
-                            (card.Quote.empty() ? 0.0f : line);
-        const ImVec2 edge(side == 0 ? x1 : x0, cardY);
-        drawList->AddLine(card.Anchor, edge,
-                          ToImColor(a.Color, hovered ? 230 : 110),
-                          hovered ? 2.0f : 1.0f);
-        if (a.Type == AnnotationType::Highlight)
-          drawList->AddCircleFilled(card.Anchor, hovered ? 3.5f : 2.5f,
-                                    ToImColor(a.Color, 230));
-
-        // What it's about, outlined, while the card is pointed at.
-        if (overCard) {
-          if (a.Type == AnnotationType::Note) {
-            ImVec2 pos = NotePosition(a);
-            ImVec2 at(page.Min.x + pos.x * scale, page.Min.y + pos.y * scale);
-            drawList->AddRect(ImVec2(at.x - 2.0f, at.y - 2.0f),
-                              ImVec2(at.x + NoteIconSize + 2.0f,
-                                     at.y + NoteIconSize + 2.0f),
-                              ToImColor(a.Color), 3.0f, 0, 2.0f);
-          } else {
-            for (const DocumentCore::Rect &r : a.Rects)
-              drawList->AddRect(
-                  ImVec2(page.Min.x + r.X0 * scale - 1.0f,
-                         page.Min.y + r.Y0 * scale - 1.0f),
-                  ImVec2(page.Min.x + r.X1 * scale + 1.0f,
-                         page.Min.y + r.Y1 * scale + 1.0f),
-                  ToImColor(a.Color), 0.0f, 0, 2.0f);
-          }
-          if (card.Clipped) {
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(font * 24.0f);
-            ImGui::TextUnformatted(a.Text.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-          }
-        }
-      }
-      drawList->AddRect(ImVec2(x0, group.Top), ImVec2(x1, group.Bottom),
-                        border, 5.0f);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Annotations: the text editor
-
-void DocumentView::OpenEditor(uint64_t id, ImVec2 screenPos) {
-  const Annotation *target =
-      id ? m_Annotations.Find(id)
-         : (m_PendingNote ? &*m_PendingNote : nullptr);
-  if (!target)
-    return;
-  std::snprintf(m_EditorBuffer, sizeof(m_EditorBuffer), "%s",
-                target->Text.c_str());
-  m_EditorId = id;
-  m_EditorPos = ImVec2(screenPos.x + 12.0f, screenPos.y + 12.0f);
-  m_EditorRequested = true;
-  m_EditorDelete = false;
-  m_Drag.reset();
-}
-
-void DocumentView::DrawEditor() {
-  // OpenPopup and BeginPopup must share an ID stack, so the popup is opened
-  // here, in the document window, rather than in the pages' child window.
-  if (m_EditorRequested) {
-    ImGui::OpenPopup(EditorPopup);
-    ImGui::SetNextWindowPos(m_EditorPos);
-    m_EditorRequested = false;
-    m_EditorOpen = true;
-  }
-  if (!m_EditorOpen)
-    return;
-
-  const Annotation *target =
-      m_EditorId ? m_Annotations.Find(m_EditorId)
-                 : (m_PendingNote ? &*m_PendingNote : nullptr);
-
-  if (target && ImGui::BeginPopup(EditorPopup)) {
-    bool highlight = target->Type == AnnotationType::Highlight;
-    ImGui::TextUnformatted(highlight ? "Comment on highlight" : "Note");
-    if (highlight && !target->Quote.empty()) {
-      ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
-      ImGui::TextDisabled("\"%s\"", target->Quote.c_str());
-      ImGui::PopTextWrapPos();
-    }
-
-    if (ImGui::IsWindowAppearing())
-      ImGui::SetKeyboardFocusHere();
-    ImGui::InputTextMultiline("##text", m_EditorBuffer, sizeof(m_EditorBuffer),
-                              ImVec2(ImGui::GetFontSize() * 22.0f,
-                                     ImGui::GetTextLineHeight() * 6.0f));
-
-    bool done = ImGui::Button("Done");
-    ImGui::SetItemTooltip("Ctrl+Enter");
-    ImGui::SameLine();
-    if (ImGui::Button(m_EditorId ? "Delete" : "Cancel")) {
-      m_EditorDelete = true;
-      done = true;
-    }
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape))
-      done = true;
-    if (done)
-      ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-  }
-
-  // Closed by a button, a key, or a click elsewhere: keep what was typed.
-  if (!target || !ImGui::IsPopupOpen(EditorPopup))
-    CloseEditor();
-}
-
-void DocumentView::CloseEditor() {
-  m_EditorOpen = false;
-  std::string text = m_EditorBuffer;
-  // Trailing new lines and spaces aren't worth keeping.
-  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
-    text.pop_back();
-
-  if (m_EditorId == 0) {
-    // A new note is only kept once it has something in it.
-    if (m_PendingNote && !m_EditorDelete && !text.empty()) {
-      m_PendingNote->Text = std::move(text);
-      m_Selected = m_Annotations.Add(std::move(*m_PendingNote));
-    }
-    m_PendingNote.reset();
-    return;
-  }
-
-  const Annotation *target = m_Annotations.Find(m_EditorId);
-  if (!target)
-    return;
-  if (m_EditorDelete) {
-    m_Annotations.Remove(m_EditorId);
-    if (m_Selected == m_EditorId)
-      m_Selected = 0;
-  } else if (target->Text != text) {
-    Annotation changed = *target;
-    changed.Text = std::move(text);
-    m_Annotations.Update(changed);
-  }
 }
 
 } // namespace DocumentViewer

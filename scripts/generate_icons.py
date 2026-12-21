@@ -23,6 +23,7 @@ align-left align-center align-right align-justify baseline chevron-down
 rotate-ccw rotate-cw file-plus trash-2 panel-left zoom-in zoom-out
 move-horizontal x check file-text search clock ellipsis-vertical
 chevron-up arrow-left printer book-open moon maximize presentation
+square circle slash move-up-right pencil spell-check-2 messages-square
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

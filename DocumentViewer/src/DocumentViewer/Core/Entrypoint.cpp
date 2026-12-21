@@ -140,6 +140,8 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.StartPresenting();
       ImGui::Separator();
       ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
+      if (ImGui::MenuItem("Comments List", nullptr, false, open))
+        view.ShowComments();
       // While editing they're always shown.
       bool shown = view.AnnotationsShown();
       if (ImGui::MenuItem("Annotations", "Ctrl+Shift+A", &shown,

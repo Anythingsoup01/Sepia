@@ -104,9 +104,10 @@ bool IconLabelButton(const char *icon, const char *label, const char *tooltip,
   return pressed && enabled;
 }
 
-bool Tab(const char *label, bool active) {
+bool Tab(const char *label, bool active, float padding) {
   const ImVec2 text = ImGui::CalcTextSize(label);
-  const float padding = ImGui::GetFontSize() * 0.9f;
+  if (padding < 0.0f)
+    padding = ImGui::GetFontSize() * 0.9f;
   const ImVec2 size(text.x + padding * 2.0f, ImGui::GetFrameHeight());
   const bool clicked = ImGui::InvisibleButton(label, size);
   const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
