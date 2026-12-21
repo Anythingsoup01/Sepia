@@ -222,8 +222,10 @@ Bug reports and ideas are welcome in the [issue tracker](https://github.com/Anyt
 
 ## License
 
-Sepia's own code is under the Apache License 2.0: see [LICENSE.TXT](LICENSE.TXT).
+Sepia is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE.TXT](LICENSE.TXT).
 
-It uses other open source libraries, which keep their own licenses. Among them are Poppler (GPL), qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW. Check their terms if you distribute builds of Sepia.
+Sepia is distributed in the hope that it will be useful, but without any warranty; without even the implied warranty of merchantability or fitness for a particular purpose.
+
+[Ferret](https://github.com/Anythingsoup01/Ferret), the framework Sepia is built on, has its own license (Apache-2.0). The libraries Sepia uses, such as Poppler, qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW, keep their own licenses too.
 
 The books in the screenshots are public-domain Project Gutenberg editions.

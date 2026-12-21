@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Read PDFs, e-books and pictures; mark up and edit PDFs"
 arch=(x86_64)
 url="https://github.com/Anythingsoup01/Sepia"
-license=(Apache-2.0)
+license=(GPL-3.0-or-later)
 depends=(
   cairo fontconfig gcc-libs gdk-pixbuf2 glib2 glibc gtk3 harfbuzz
   hicolor-icon-theme libheif libtiff libwebp libxkbcommon libxml2 librsvg
