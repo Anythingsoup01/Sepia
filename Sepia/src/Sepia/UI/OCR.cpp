@@ -53,8 +53,9 @@ Library &GetLibrary() {
   static Library library;
   static std::once_flag once;
   std::call_once(once, [] {
-    for (const char *name : {"libtesseract.so.5", "libtesseract.so.4",
-                             "libtesseract.so"}) {
+    // Tesseract 5.5 and newer name the library by its minor version too.
+    for (const char *name : {"libtesseract.so.5", "libtesseract.so.5.5",
+                             "libtesseract.so.4", "libtesseract.so"}) {
       library.Handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
       if (library.Handle)
         break;

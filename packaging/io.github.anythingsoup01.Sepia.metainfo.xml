@@ -22,8 +22,46 @@
     </ul>
     <p>Changes are autosaved, so they can be recovered if the app closes unexpectedly.</p>
   </description>
+  <developer id="io.github.anythingsoup01">
+    <name>Anythingsoup01</name>
+  </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Changing the text already on a PDF page</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/pdf-editing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Reading an e-book and highlighting a passage</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/ebook-reading.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A note beside a highlighted line in an e-book</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/ebook-notes.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Fixing a badly made e-book</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/ebook-editing.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Starting a new document from a template</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/templates.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Night mode with two pages side by side</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/night-mode.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Recent documents</caption>
+      <image>https://raw.githubusercontent.com/Anythingsoup01/Sepia/v0.1.0/docs/screenshots/start-page.png</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#e9d9bd</color>
+    <color type="primary" scheme_preference="dark">#5b4128</color>
+  </branding>
   <url type="homepage">https://github.com/Anythingsoup01/Sepia</url>
   <url type="bugtracker">https://github.com/Anythingsoup01/Sepia/issues</url>
+  <url type="vcs-browser">https://github.com/Anythingsoup01/Sepia</url>
   <launchable type="desktop-id">io.github.anythingsoup01.Sepia.desktop</launchable>
   <provides>
     <mediatype>application/pdf</mediatype>

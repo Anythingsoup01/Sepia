@@ -51,9 +51,14 @@ app_dir="$target/lib/sepia"
 id="io.github.anythingsoup01.Sepia"
 share="$target/share"
 
+# flatpak-builder sets FLATPAK_ID: it exports the desktop entry and icon
+# itself, and runs Exec=sepia through flatpak.
+flatpak="${FLATPAK_ID:+1}"
+
 refresh_caches() {
   # Only for a real install: packages leave this to the package manager.
   [ -n "$destdir" ] && return 0
+  [ -n "$flatpak" ] && return 0
   if command -v update-desktop-database >/dev/null; then
     update-desktop-database -q "$share/applications" || true
   fi
@@ -102,7 +107,7 @@ install -m755 "$exe" "$app_dir/sepia"
 rm -f "$app_dir"/modules/lib*Module.so
 install -m755 "${modules[@]}" "$app_dir/modules/"
 ln -sfn "../lib/sepia/sepia" "$target/bin/sepia"
-[ -z "$destdir" ] && remove_old_name
+[ -z "$destdir" ] && [ -z "$flatpak" ] && remove_old_name
 
 install -Dm644 "$root/packaging/$id.svg" \
   "$share/icons/hicolor/scalable/apps/$id.svg"
@@ -112,7 +117,7 @@ install -Dm644 "$root/packaging/$id.metainfo.xml" \
 # names the program by its full path.
 desktop="$share/applications/$id.desktop"
 install -Dm644 "$root/packaging/$id.desktop" "$desktop"
-if [ "$prefix" != "/usr" ]; then
+if [ "$prefix" != "/usr" ] && [ -z "$flatpak" ]; then
   sed -i "s|^Exec=sepia|Exec=$prefix/bin/sepia|" "$desktop"
 fi
 refresh_caches
@@ -124,5 +129,5 @@ fi
 echo "Installed Sepia in $prefix"
 case ":$PATH:" in
   *":$prefix/bin:"*) ;;
-  *) [ -z "$destdir" ] && echo "($prefix/bin isn't on PATH: start it from the applications menu, or add it)" ;;
+  *) [ -z "$destdir" ] && [ -z "$flatpak" ] && echo "($prefix/bin isn't on PATH: start it from the applications menu, or add it)" ;;
 esac

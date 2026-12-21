@@ -7,3 +7,5 @@ build-distros/
 imgui.ini
 profiler/
 build-release
+build-flatpak/
+.flatpak-builder/

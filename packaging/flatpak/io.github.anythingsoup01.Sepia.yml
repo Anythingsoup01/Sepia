@@ -1,0 +1,202 @@
+# Sepia as a Flatpak, for Flathub.
+#
+# Build and install it locally (needs org.flatpak.Builder and the GNOME SDK):
+#   flatpak run org.flatpak.Builder --user --install --force-clean \
+#     build-flatpak packaging/flatpak/io.github.anythingsoup01.Sepia.yml
+#
+# The GNOME runtime has GTK, Pango, Cairo, librsvg, HarfBuzz, libwebp,
+# libtiff, OpenJPEG, Vulkan and the windowing libraries. What it lacks is
+# built here.
+id: io.github.anythingsoup01.Sepia
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: sepia
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Drawing with Vulkan
+  - --device=dri
+  # Printing: the GTK print dialog talks to CUPS
+  - --socket=cups
+  # Documents are opened, saved beside themselves, combined and listed as
+  # recent from anywhere in the home folder.
+  - --filesystem=home
+  # Text recognition's language data, built below
+  - --env=TESSDATA_PREFIX=/app/share
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/pkgconfig
+  - /share/doc
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  # Used only while building: Sepia's settings and e-book notes are JSON.
+  - name: nlohmann-json
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DJSON_BuildTests=OFF
+    sources:
+      - type: archive
+        url: https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+        sha256: 42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    cleanup:
+      - '*'
+
+  # Reads and writes PDF files' structure, for editing.
+  - name: qpdf
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DUSE_IMPLICIT_CRYPTO=OFF
+      - -DREQUIRE_CRYPTO_GNUTLS=ON
+      - -DBUILD_STATIC_LIBS=OFF
+      - -DBUILD_DOC=OFF
+      - -DINSTALL_EXAMPLES=OFF
+    sources:
+      - type: archive
+        url: https://github.com/qpdf/qpdf/releases/download/v12.4.4/qpdf-12.4.4.tar.gz
+        sha256: a01a144904e591f075ffb9e9e559efb52996279badd88ac46d662d3bbc5e36ef
+    cleanup:
+      - /bin
+
+  # Draws PDF pages.
+  - name: poppler
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_CPP=ON
+      - -DENABLE_UTILS=OFF
+      - -DENABLE_GLIB=OFF
+      - -DENABLE_GOBJECT_INTROSPECTION=OFF
+      - -DENABLE_QT5=OFF
+      - -DENABLE_QT6=OFF
+      - -DENABLE_BOOST=OFF
+      - -DENABLE_NSS3=OFF
+      - -DENABLE_GPGME=OFF
+      - -DENABLE_LIBCURL=OFF
+      - -DBUILD_GTK_TESTS=OFF
+      - -DBUILD_QT5_TESTS=OFF
+      - -DBUILD_QT6_TESTS=OFF
+      - -DBUILD_CPP_TESTS=OFF
+      - -DBUILD_MANUAL_TESTS=OFF
+    sources:
+      - type: archive
+        url: https://poppler.freedesktop.org/poppler-26.12.0.tar.xz
+        sha256: 1c15f3b4ce790e30bc3c4d32d98efb068a4d48701820ea377d257ced083be024
+
+  # Encodings and fonts mappings, for Chinese, Japanese and Korean PDFs.
+  - name: poppler-data
+    buildsystem: cmake-ninja
+    builddir: true
+    sources:
+      - type: archive
+        url: https://poppler.freedesktop.org/poppler-data-0.4.12.tar.gz
+        sha256: c835b640a40ce357e1b83666aabd95edffa24ddddd49b8daff63adb851cdab74
+
+  # HEIC pictures (phone photos). The runtime's libheif can't decode them,
+  # so this one, with libde265, comes first on the library path.
+  - name: libde265
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_SDL=OFF
+      - -DENABLE_DECODER=OFF
+      - -DENABLE_ENCODER=OFF
+    sources:
+      - type: archive
+        url: https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz
+        sha256: 554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905
+    cleanup:
+      - /bin
+
+  - name: libheif
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+      - -DWITH_EXAMPLES=OFF
+      - -DWITH_GDK_PIXBUF=OFF
+      - -DENABLE_PLUGIN_LOADING=OFF
+      - -DWITH_LIBDE265=ON
+      - -DWITH_DAV1D=ON
+      - -DWITH_AOM_DECODER=ON
+      - -DWITH_AOM_ENCODER=OFF
+      - -DWITH_X265=OFF
+      - -DWITH_RAV1E=OFF
+      - -DWITH_SvtEnc=OFF
+      - -DWITH_OpenJPEG_ENCODER=OFF
+      - -DWITH_OPENJPH_ENCODER=OFF
+    sources:
+      - type: archive
+        url: https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz
+        sha256: f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475
+
+  # Text recognition in scanned pages: Tesseract, the picture library it
+  # needs, and its English data.
+  - name: leptonica
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SHARED_LIBS=ON
+      - -DBUILD_PROG=OFF
+      - -DSW_BUILD=OFF
+    sources:
+      - type: archive
+        url: https://github.com/DanBloomberg/leptonica/releases/download/1.87.0/leptonica-1.87.0.tar.gz
+        sha256: c73363397f96eb1295602bf44d708a994ad42046c791bf03ea0505d829bdb6a7
+
+  - name: tesseract
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_SHARED_LIBS=ON
+      - -DBUILD_TRAINING_TOOLS=OFF
+      - -DBUILD_TESTS=OFF
+      - -DDISABLE_ARCHIVE=ON
+      - -DDISABLE_CURL=ON
+      - -DGRAPHICS_DISABLED=ON
+      - -DSW_BUILD=OFF
+      - -DOPENMP_BUILD=OFF
+      - -DENABLE_NATIVE=OFF
+    sources:
+      - type: archive
+        url: https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.6.tar.gz
+        sha256: 0344a7f4dee60cb59aa3898537db71e704657e7ed5d1ab3d4abf21f15c8a6cdd
+      - type: file
+        url: https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata
+        sha256: 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
+    post-install:
+      # Run in the build folder, beside the sources
+      - install -Dm644 ../eng.traineddata /app/share/tessdata/eng.traineddata
+    cleanup:
+      - /bin
+
+  - name: sepia
+    buildsystem: simple
+    build-commands:
+      # Ferret linked in; file dialogs through the desktop's portal.
+      - cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+        -DFERRET_SHARED=OFF -DNFD_PORTAL=ON
+      - cmake --build build-release -j "$FLATPAK_BUILDER_N_JOBS"
+      - scripts/install.sh --prefix /app --skip-build --build-dir build-release
+    sources:
+      # The release, with its submodules (Ferret and what it uses).
+      # Raise the tag, and set the commit it names, for each release.
+      - type: git
+        url: https://github.com/Anythingsoup01/Sepia.git
+        tag: v0.1.0

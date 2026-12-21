@@ -65,6 +65,15 @@ yay -S sepia
 
 `sepia` is the latest release. `sepia-git` builds the newest code instead. Their PKGBUILDs are also in `packaging/arch/`: to build one by hand, copy it to an empty folder and run `makepkg -si` there.
 
+### Flatpak
+
+`packaging/flatpak/io.github.anythingsoup01.Sepia.yml` builds Sepia as a Flatpak, with everything it needs, for any distribution. With [flatpak-builder](https://docs.flatpak.org/en/latest/flatpak-builder.html) and the GNOME SDK installed:
+
+```
+flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/flatpak/io.github.anythingsoup01.Sepia.yml
+flatpak run io.github.anythingsoup01.Sepia
+```
+
 ### Other distributions
 
 Build it from source (below), then run:

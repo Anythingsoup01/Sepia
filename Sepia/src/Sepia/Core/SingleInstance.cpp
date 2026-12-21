@@ -23,7 +23,9 @@ static constexpr int AnswerMs = 1500;
 static constexpr size_t MaxRequests = 64 * 1024;
 
 // $XDG_RUNTIME_DIR/Sepia.sock: a folder only this user can use.
-// Without one, nothing is shared (each copy runs alone).
+// Without one, nothing is shared (each copy runs alone). In a Flatpak,
+// each copy has a runtime folder of its own, and only
+// $XDG_RUNTIME_DIR/app/<the app's ID> is shared between them.
 static std::string SocketPath() {
   const char *runtime = std::getenv("XDG_RUNTIME_DIR");
   if (!runtime || !*runtime)
@@ -32,7 +34,14 @@ static std::string SocketPath() {
   if (stat(runtime, &info) != 0 || info.st_uid != getuid() ||
       (info.st_mode & 077) != 0)
     return {};
-  std::string path = std::string(runtime) + "/Sepia.sock";
+  std::string folder = runtime;
+  if (const char *flatpak = std::getenv("FLATPAK_ID");
+      flatpak && *flatpak && !std::strchr(flatpak, '/')) {
+    folder += std::string("/app/") + flatpak;
+    if (stat(folder.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
+      return {};
+  }
+  std::string path = folder + "/Sepia.sock";
   if (path.size() >= sizeof(sockaddr_un::sun_path))
     return {};
   return path;
