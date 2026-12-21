@@ -1,6 +1,11 @@
 #include "EPUB/Zip.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
+
+#include <cerrno>
 
 #include <cstdint>
 #include <cstring>
@@ -21,28 +26,79 @@ static uint32_t U32(const std::string &b, size_t at) {
   return U16(b, at) | (static_cast<uint32_t>(U16(b, at + 2)) << 16);
 }
 
-bool Zip::Open(std::string bytes) {
-  m_Bytes = std::move(bytes);
+Zip::~Zip() { Close(); }
+
+void Zip::Close() {
+  if (m_File >= 0)
+    close(m_File);
+  m_File = -1;
+  m_Size = 0;
   m_Entries.clear();
   m_Order.clear();
-  const std::string &b = m_Bytes;
-  if (b.size() < 22)
+}
+
+bool Zip::ReadAt(uint64_t offset, size_t length, std::string &out) const {
+  if (m_File < 0 || offset > m_Size || length > m_Size - offset)
     return false;
+  out.resize(length);
+  size_t done = 0;
+  while (done < length) {
+    const ssize_t n = pread(m_File, out.data() + done, length - done,
+                            static_cast<off_t>(offset + done));
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      return false; // Shortened since it was opened, say
+    done += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+bool Zip::Open(const std::filesystem::path &path) {
+  Close();
+  m_File = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (m_File < 0)
+    return false;
+  struct stat st {};
+  if (fstat(m_File, &st) != 0 || !S_ISREG(st.st_mode)) {
+    Close();
+    return false;
+  }
+  m_Size = static_cast<uint64_t>(st.st_size);
+  if (m_Size < 22) {
+    Close();
+    return false;
+  }
   // The end record, within the last 64 KB (after a comment, perhaps).
+  const uint64_t tailStart = m_Size > 65557 ? m_Size - 65557 : 0;
+  std::string tail;
+  if (!ReadAt(tailStart, static_cast<size_t>(m_Size - tailStart), tail)) {
+    Close();
+    return false;
+  }
   size_t end = std::string::npos;
-  const size_t lowest = b.size() > 65557 ? b.size() - 65557 : 0;
-  for (size_t at = b.size() - 22 + 1; at-- > lowest;)
-    if (U32(b, at) == 0x06054b50) {
+  for (size_t at = tail.size() - 22 + 1; at-- > 0;)
+    if (U32(tail, at) == 0x06054b50) {
       end = at;
       break;
     }
-  if (end == std::string::npos)
+  if (end == std::string::npos) {
+    Close();
     return false;
-  const uint16_t count = U16(b, end + 10);
-  size_t at = U32(b, end + 16);
+  }
+  const uint16_t count = U16(tail, end + 10);
+  // The central directory: every file's name and where it is.
+  std::string b;
+  if (!ReadAt(U32(tail, end + 16), U32(tail, end + 12), b)) {
+    Close();
+    return false;
+  }
+  size_t at = 0;
   for (uint16_t i = 0; i < count; ++i) {
-    if (at + 46 > b.size() || U32(b, at) != 0x02014b50)
+    if (at + 46 > b.size() || U32(b, at) != 0x02014b50) {
+      Close();
       return false;
+    }
     Entry entry;
     entry.Method = U16(b, at + 10);
     entry.Crc = U32(b, at + 16);
@@ -51,15 +107,21 @@ bool Zip::Open(std::string bytes) {
     const uint16_t nameLength = U16(b, at + 28);
     const uint16_t extra = U16(b, at + 30), comment = U16(b, at + 32);
     entry.Header = U32(b, at + 42);
-    if (at + 46 + nameLength > b.size())
+    if (at + 46 + nameLength > b.size()) {
+      Close();
       return false;
+    }
     std::string name = b.substr(at + 46, nameLength);
     if (!m_Entries.count(name))
       m_Order.push_back(name);
     m_Entries[name] = entry;
     at += 46 + nameLength + extra + comment;
   }
-  return !m_Entries.empty();
+  if (m_Entries.empty()) {
+    Close();
+    return false;
+  }
+  return true;
 }
 
 std::optional<std::string> Zip::Read(const std::string &name) const {
@@ -67,19 +129,19 @@ std::optional<std::string> Zip::Read(const std::string &name) const {
   if (it == m_Entries.end())
     return std::nullopt;
   const Entry &e = it->second;
-  const std::string &b = m_Bytes;
-  size_t data = 0;
-  if (e.Size > MaxSize || !DataAt(e, data))
+  uint64_t data = 0;
+  std::string packed;
+  if (e.Size > MaxSize || !DataAt(e, data) || !ReadAt(data, e.Packed, packed))
     return std::nullopt;
   if (e.Method == 0)
-    return b.substr(data, e.Packed);
+    return packed;
   if (e.Method != 8)
     return std::nullopt;
   std::string out(e.Size, '\0');
   z_stream z{};
   if (inflateInit2(&z, -MAX_WBITS) != Z_OK)
     return std::nullopt;
-  z.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(b.data() + data));
+  z.next_in = reinterpret_cast<Bytef *>(packed.data());
   z.avail_in = e.Packed;
   z.next_out = reinterpret_cast<Bytef *>(out.data());
   z.avail_out = e.Size;
@@ -91,25 +153,24 @@ std::optional<std::string> Zip::Read(const std::string &name) const {
   return out;
 }
 
-bool Zip::DataAt(const Entry &e, size_t &data) const {
-  const std::string &b = m_Bytes;
-  if (size_t(e.Header) + 30 > b.size() || U32(b, e.Header) != 0x04034b50)
+bool Zip::DataAt(const Entry &e, uint64_t &data) const {
+  std::string header;
+  if (!ReadAt(e.Header, 30, header) || U32(header, 0) != 0x04034b50)
     return false;
-  data = size_t(e.Header) + 30 + U16(b, e.Header + 26) + U16(b, e.Header + 28);
-  return data + e.Packed <= b.size();
+  data = uint64_t(e.Header) + 30 + U16(header, 26) + U16(header, 28);
+  return data + e.Packed <= m_Size;
 }
 
 bool Zip::Raw(const std::string &name, ZipRaw &out) const {
   auto it = m_Entries.find(name);
-  size_t data = 0;
+  uint64_t data = 0;
   if (it == m_Entries.end() || !DataAt(it->second, data))
     return false;
   const Entry &e = it->second;
   out.Method = e.Method;
   out.Crc = e.Crc;
   out.Size = e.Size;
-  out.Packed = std::string_view(m_Bytes).substr(data, e.Packed);
-  return true;
+  return ReadAt(data, e.Packed, out.Packed);
 }
 
 // ---------------------------------------------------------------------------

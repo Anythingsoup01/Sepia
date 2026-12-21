@@ -15,6 +15,9 @@
 #include <cstring>
 #include <fstream>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace Ferret {
 
@@ -291,6 +294,10 @@ void DocumentViewerLayer::CloseDocument() {
     m_Recent.SetThumbnail(m_Document->GetPath(), RenderThumbnail());
   m_Document.reset();
   Forget(m_Password);
+#ifdef __GLIBC__
+  // What the document used, freed now, back to the system.
+  malloc_trim(0);
+#endif
 }
 
 void DocumentViewerLayer::NewDocument(size_t format,

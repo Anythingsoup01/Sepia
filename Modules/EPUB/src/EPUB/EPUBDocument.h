@@ -56,7 +56,7 @@ public:
 protected:
   EPUBDocument();
   // Reads the book and lays it out.
-  bool Load(std::string bytes, const std::filesystem::path &dataFolder,
+  bool Load(const std::filesystem::path &path, const std::filesystem::path &dataFolder,
             DocumentCore::OpenError &error, std::string &message);
   // Every chapter, from the book (m_Chapters), before they're laid out.
   virtual bool ReadChapters(std::string &message);
@@ -176,6 +176,8 @@ protected:
   void Convert(const std::vector<TocEntry> &from,
                std::vector<DocumentCore::OutlineItem> &to) const;
   cairo_surface_t *Picture(const std::string &path);
+  // Pictures kept unpacked, the least recently used let go past a count or size.
+  void TrimPictures();
   void *SvgPicture(const std::string &path);
 
   // Annotations.

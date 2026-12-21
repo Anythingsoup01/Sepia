@@ -4,6 +4,10 @@
 #include "DocumentViewer/Layer/DocumentViewerLayer.h"
 #include "imgui.h"
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +24,13 @@ static const char *Usage =
     "  --help         Show this\n";
 
 Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
+#ifdef __GLIBC__
+  // Big blocks (rendered pages, pictures) get memory of their own, given
+  // back as soon as they're freed. Left to itself, glibc raises this limit
+  // after the first few are freed, and serves the rest from the heaps of
+  // the threads that render them, which keep it when the document closes.
+  mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+#endif
   // What to do at start, as the requests a running copy would be sent.
   std::vector<std::string> requests;
   bool newWindow = false;

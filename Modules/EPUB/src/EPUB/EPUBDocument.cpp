@@ -29,6 +29,9 @@ using json = nlohmann::json;
 
 // Pictures kept decoded for drawing.
 static constexpr size_t KeepPictures = 4;
+// And no more than this many bytes of them unpacked, beside the newest (a
+// cover can be a dozen megabytes).
+static constexpr size_t KeepPictureBytes = 16u * 1024 * 1024;
 // Paragraphs kept laid out: a page's worth or two, and the one being edited.
 static constexpr size_t KeepLayouts = 48;
 // Distance between lines, as a multiple of the font's own line height.
@@ -93,26 +96,27 @@ std::unique_ptr<EPUBDocument>
 EPUBDocument::Open(const std::filesystem::path &path,
                    const std::filesystem::path &dataFolder, OpenError &error,
                    std::string &message) {
-  std::string bytes;
-  if (!ReadWhole(path, bytes)) {
-    error = OpenError::FileNotFound;
-    return nullptr;
-  }
   std::unique_ptr<EPUBDocument> doc(new EPUBDocument());
-  if (!doc->Load(std::move(bytes), dataFolder, error, message))
+  if (!doc->Load(path, dataFolder, error, message))
     return nullptr;
   return doc;
 }
 
-bool EPUBDocument::Load(std::string bytes, const std::filesystem::path &dataFolder,
-                        OpenError &error, std::string &message) {
-  if (!m_Book.Open(std::move(bytes), error, message))
+bool EPUBDocument::Load(const std::filesystem::path &path,
+                        const std::filesystem::path &dataFolder, OpenError &error,
+                        std::string &message) {
+  if (!m_Book.Open(path, error, message))
     return false;
   m_DataFolder = dataFolder;
   m_Key = m_Book.Key();
   if (!ReadChapters(message))
     return false;
   Paginate();
+#ifdef __GLIBC__
+  // Reading and laying out the book freed a lot more than it kept: give it
+  // back.
+  malloc_trim(0);
+#endif
   return true;
 }
 
@@ -750,6 +754,28 @@ std::string EPUBDocument::TextBetween(const Spot &from, const Spot &to) const {
 // ---------------------------------------------------------------------------
 // Pictures
 
+void EPUBDocument::TrimPictures() {
+  auto bytesOf = [](const Kept &kept) -> size_t {
+    if (!kept.Surface)
+      return 0;
+    return static_cast<size_t>(cairo_image_surface_get_stride(kept.Surface)) *
+           static_cast<size_t>(cairo_image_surface_get_height(kept.Surface));
+  };
+  size_t bytes = 0;
+  for (const Kept &kept : m_Pictures)
+    bytes += bytesOf(kept);
+  while (m_Pictures.size() > 1 &&
+         (m_Pictures.size() > KeepPictures || bytes > KeepPictureBytes)) {
+    Kept &old = m_Pictures.back();
+    bytes -= bytesOf(old);
+    if (old.Surface)
+      cairo_surface_destroy(old.Surface);
+    if (old.Svg)
+      g_object_unref(old.Svg);
+    m_Pictures.pop_back();
+  }
+}
+
 cairo_surface_t *EPUBDocument::Picture(const std::string &path) {
   for (size_t i = 0; i < m_Pictures.size(); ++i)
     if (m_Pictures[i].Path == path && m_Pictures[i].Surface) {
@@ -787,14 +813,7 @@ cairo_surface_t *EPUBDocument::Picture(const std::string &path) {
   cairo_surface_mark_dirty(surface);
   stbi_image_free(pixels);
   m_Pictures.insert(m_Pictures.begin(), {path, surface, nullptr});
-  if (m_Pictures.size() > KeepPictures) {
-    Kept &old = m_Pictures.back();
-    if (old.Surface)
-      cairo_surface_destroy(old.Surface);
-    if (old.Svg)
-      g_object_unref(old.Svg);
-    m_Pictures.pop_back();
-  }
+  TrimPictures();
   return surface;
 }
 
@@ -813,14 +832,7 @@ void *EPUBDocument::SvgPicture(const std::string &path) {
   if (!svg)
     return nullptr;
   m_Pictures.insert(m_Pictures.begin(), {path, nullptr, svg});
-  if (m_Pictures.size() > KeepPictures) {
-    Kept &old = m_Pictures.back();
-    if (old.Surface)
-      cairo_surface_destroy(old.Surface);
-    if (old.Svg)
-      g_object_unref(old.Svg);
-    m_Pictures.pop_back();
-  }
+  TrimPictures();
   return svg;
 }
 

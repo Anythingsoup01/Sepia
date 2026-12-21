@@ -306,9 +306,14 @@ static bool IsFontObfuscation(const std::string &algorithm) {
          algorithm == "http://ns.adobe.com/pdf/enc#RC";
 }
 
-bool Book::Open(std::string bytes, OpenError &error, std::string &message) {
+bool Book::Open(const std::filesystem::path &path, OpenError &error,
+                std::string &message) {
+  if (!std::filesystem::is_regular_file(path)) {
+    error = OpenError::FileNotFound;
+    return false;
+  }
   error = OpenError::InvalidFormat;
-  if (!m_Zip.Open(std::move(bytes))) {
+  if (!m_Zip.Open(path)) {
     message = "It isn't an e-book, or it's damaged";
     return false;
   }

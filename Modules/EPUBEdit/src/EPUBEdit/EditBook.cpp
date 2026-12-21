@@ -28,18 +28,9 @@ static float ToPoints(int units) { return static_cast<float>(units) / PANGO_SCAL
 std::unique_ptr<EditBook> EditBook::Open(const std::filesystem::path &path,
                                          const std::filesystem::path &dataFolder,
                                          OpenError &error, std::string &message) {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
-  const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
-  if (size < 0) {
-    error = OpenError::FileNotFound;
-    return nullptr;
-  }
-  std::string bytes(static_cast<size_t>(size), '\0');
-  in.seekg(0);
-  in.read(bytes.data(), size);
   std::unique_ptr<EditBook> book(new EditBook());
   book->m_Path = path;
-  if (!book->Load(std::move(bytes), dataFolder, error, message))
+  if (!book->Load(path, dataFolder, error, message))
     return nullptr;
   return book;
 }
@@ -399,7 +390,12 @@ bool EditBook::Save(const std::filesystem::path &path,
         if (!before)
           before = m_Book.Files().Read(name).value_or(std::string());
   // The archive is what was just written; what changed is in it now.
-  m_Book.ReplaceFiles(std::move(bytes));
+  bytes.clear();
+  bytes.shrink_to_fit();
+  if (!m_Book.ReplaceFiles(path)) {
+    error = "The e-book was saved, but couldn't be read back from " + path.string();
+    return false;
+  }
   m_Overlay.clear();
   m_Removed.clear();
   m_Dirty.clear();

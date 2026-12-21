@@ -1,14 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-// Reading files out of a zip archive (an EPUB is one), held in memory, and
-// writing one.
+// Reading files out of a zip archive (an EPUB is one), from the file as
+// they're wanted, and writing one.
 namespace EPUB {
 
 // A file in an archive as it's stored, for copying it to another without
@@ -16,13 +17,21 @@ namespace EPUB {
 struct ZipRaw {
   uint16_t Method = 0;
   uint32_t Crc = 0, Size = 0;
-  std::string_view Packed;
+  std::string Packed;
 };
 
 class Zip {
 public:
-  // False if bytes isn't a zip archive this can read.
-  bool Open(std::string bytes);
+  Zip() = default;
+  ~Zip();
+  Zip(const Zip &) = delete;
+  Zip &operator=(const Zip &) = delete;
+
+  // False if path isn't a zip archive this can read. The file stays open,
+  // and only what's asked for is read from it: an e-book full of pictures
+  // isn't kept in memory. (Replaced on disk meanwhile, by a rename, this
+  // still reads the one that was opened.)
+  bool Open(const std::filesystem::path &path);
   bool Has(const std::string &name) const { return m_Entries.count(name) > 0; }
   // A file's contents, unpacked; nothing if it isn't there or is damaged.
   std::optional<std::string> Read(const std::string &name) const;
@@ -36,8 +45,12 @@ private:
     uint32_t Crc = 0, Packed = 0, Size = 0;
     uint32_t Header = 0; // Offset of its local header
   };
-  bool DataAt(const Entry &e, size_t &data) const;
-  std::string m_Bytes;
+  bool DataAt(const Entry &e, uint64_t &data) const;
+  // length bytes from offset; false if the file is shorter.
+  bool ReadAt(uint64_t offset, size_t length, std::string &out) const;
+  void Close();
+  int m_File = -1;
+  uint64_t m_Size = 0;
   std::map<std::string, Entry> m_Entries;
   std::vector<std::string> m_Order;
 };

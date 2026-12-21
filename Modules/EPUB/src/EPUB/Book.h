@@ -28,7 +28,7 @@ struct SpineItem {
 
 class Book {
 public:
-  bool Open(std::string bytes, DocumentCore::OpenError &error,
+  bool Open(const std::filesystem::path &path, DocumentCore::OpenError &error,
             std::string &message);
 
   const Zip &Files() const { return m_Zip; }
@@ -50,7 +50,8 @@ public:
   void SetTitle(std::string title) { m_Title = std::move(title); }
   void SetNavPath(std::string path) { m_NavPath = std::move(path); }
   // The archive, after it's been written again.
-  bool ReplaceFiles(std::string bytes) { return m_Zip.Open(std::move(bytes)); }
+  // The archive read from path from now on (after it was saved there).
+  bool ReplaceFiles(const std::filesystem::path &path) { return m_Zip.Open(path); }
 
 private:
   void ReadNav(const std::string &path);
