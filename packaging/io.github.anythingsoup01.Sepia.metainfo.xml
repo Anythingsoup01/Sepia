@@ -41,4 +41,14 @@
     <category>Viewer</category>
   </categories>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-21">
+      <description>
+        <p>
+          The first release: read PDFs, EPUB e-books and pictures; edit and mark
+          up PDFs; annotate and fix e-books.
+        </p>
+      </description>
+    </release>
+  </releases>
 </component>

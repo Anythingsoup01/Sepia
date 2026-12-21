@@ -13,6 +13,9 @@
 #include <cstring>
 #include <system_error>
 
+// Raised with each release, and tagged v<this> in git.
+static const char *Version = "0.1.0";
+
 static const char *Usage =
     "Usage: sepia [options] [files...]\n"
     "\n"
@@ -21,6 +24,7 @@ static const char *Usage =
     "\n"
     "  --new          Start a new document from a template\n"
     "  --new-window   Start another copy of the app, in a window of its own\n"
+    "  --version      Show which version this is\n"
     "  --help         Show this\n";
 
 // The app was called DocumentViewer, and kept its settings, notes,
@@ -62,6 +66,9 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
     const char *arg = argv[i];
     if (std::strcmp(arg, "--help") == 0 || std::strcmp(arg, "-h") == 0) {
       std::fputs(Usage, stdout);
+      std::exit(0);
+    } else if (std::strcmp(arg, "--version") == 0) {
+      std::printf("Sepia %s\n", Version);
       std::exit(0);
     } else if (std::strcmp(arg, "--new-window") == 0) {
       newWindow = true;
