@@ -35,7 +35,32 @@ void RunProps::Apply(const RunProps &o) {
   Take(Spacing, o.Spacing);
 }
 
+void BorderSet::Apply(const BorderSet &o) {
+  Take(Top, o.Top);
+  Take(Left, o.Left);
+  Take(Bottom, o.Bottom);
+  Take(Right, o.Right);
+  Take(InsideH, o.InsideH);
+  Take(InsideV, o.InsideV);
+}
+
+void Margins::Apply(const Margins &o) {
+  Take(Top, o.Top);
+  Take(Left, o.Left);
+  Take(Bottom, o.Bottom);
+  Take(Right, o.Right);
+}
+
+void TableFormat::Apply(const TableFormat &o) {
+  Run.Apply(o.Run);
+  Para.Apply(o.Para);
+  Borders.Apply(o.Borders);
+  Take(Shading, o.Shading);
+  CellMargins.Apply(o.CellMargins);
+}
+
 void ParaProps::Apply(const ParaProps &o) {
+  Borders.Apply(o.Borders);
   Take(Style, o.Style);
   Take(Alignment, o.Alignment);
   Take(Left, o.Left);
@@ -66,7 +91,7 @@ void ParaProps::Apply(const ParaProps &o) {
             [](const TabStop &a, const TabStop &b) { return a.Position < b.Position; });
 }
 
-static std::optional<int32_t> ReadShading(const xmlNode *shd) {
+std::optional<int32_t> ReadShading(const xmlNode *shd) {
   if (!shd)
     return std::nullopt;
   auto val = Attr(shd, Ns::W, "val");
@@ -242,6 +267,7 @@ ParaProps ReadParaProps(const xmlNode *pPr) {
   if (auto o = Number(ChildVal(pPr, "outlineLvl")))
     p.Outline = *o >= 0 && *o < 9 ? static_cast<int>(*o) : -1;
   p.Shading = ReadShading(Child(pPr, Ns::W, "shd"));
+  p.Borders = ReadBorders(Child(pPr, Ns::W, "pBdr"));
   if (const xmlNode *tabs = Child(pPr, Ns::W, "tabs"))
     for (const xmlNode *t = Child(tabs, Ns::W, "tab"); t; t = Next(t, Ns::W, "tab")) {
       auto pos = Twips(t, "pos");
@@ -266,6 +292,180 @@ ParaProps ReadParaProps(const xmlNode *pPr) {
   return p;
 }
 
+std::optional<Border> ReadBorder(const xmlNode *e) {
+  if (!e)
+    return std::nullopt;
+  Border b;
+  const std::string val = Attr(e, Ns::W, "val").value_or("single");
+  if (val == "nil" || val == "none")
+    return b; // Set, to none: it takes away a border from a lower layer
+  if (val == "double" || val.find("Thin") != std::string::npos ||
+      val.find("triple") != std::string::npos)
+    b.Style = BorderStyle::Double;
+  else if (val == "dotted")
+    b.Style = BorderStyle::Dotted;
+  else if (val.find("dash") != std::string::npos || val.find("Dash") != std::string::npos)
+    b.Style = BorderStyle::Dashed;
+  else if (val == "thick")
+    b.Style = BorderStyle::Thick;
+  else
+    b.Style = BorderStyle::Single;
+  // Eighths of a point; Word draws even the thinnest a quarter point wide.
+  b.Width = std::clamp(static_cast<float>(Number(Attr(e, Ns::W, "sz")).value_or(4)) / 8.0f,
+                       0.25f, 12.0f);
+  if (b.Style == BorderStyle::Thick)
+    b.Width = std::max(b.Width, 1.5f);
+  b.Colour = Colour(Attr(e, Ns::W, "color")).value_or(0);
+  b.Space = static_cast<float>(Number(Attr(e, Ns::W, "space")).value_or(0));
+  return b;
+}
+
+BorderSet ReadBorders(const xmlNode *c) {
+  BorderSet set;
+  if (!c)
+    return set;
+  auto side = [&](const char *a, const char *b) {
+    const xmlNode *e = Child(c, Ns::W, a);
+    return ReadBorder(e ? e : (b ? Child(c, Ns::W, b) : nullptr));
+  };
+  set.Top = side("top", nullptr);
+  set.Left = side("left", "start");
+  set.Bottom = side("bottom", nullptr);
+  set.Right = side("right", "end");
+  set.InsideH = side("insideH", "between");
+  set.InsideV = side("insideV", nullptr);
+  return set;
+}
+
+Margins ReadMargins(const xmlNode *c) {
+  Margins m;
+  if (!c)
+    return m;
+  auto side = [&](const char *a, const char *b) -> std::optional<float> {
+    const xmlNode *e = Child(c, Ns::W, a);
+    if (!e && b)
+      e = Child(c, Ns::W, b);
+    if (!e)
+      return std::nullopt;
+    const std::string type = Attr(e, Ns::W, "type").value_or("dxa");
+    if (type != "dxa")
+      return 0.0f;
+    return TwipsToPoints(Number(Attr(e, Ns::W, "w")).value_or(0));
+  };
+  m.Top = side("top", nullptr);
+  m.Left = side("left", "start");
+  m.Bottom = side("bottom", nullptr);
+  m.Right = side("right", "end");
+  return m;
+}
+
+// Colour changes DrawingML makes in HSL: luminance times lumMod plus
+// lumOff.
+static uint32_t ChangeLuminance(uint32_t rgb, double mod, double off) {
+  double r = ((rgb >> 16) & 0xFF) / 255.0, g = ((rgb >> 8) & 0xFF) / 255.0,
+         b = (rgb & 0xFF) / 255.0;
+  const double mx = std::max({r, g, b}), mn = std::min({r, g, b});
+  double h = 0, sat = 0, l = (mx + mn) / 2;
+  if (mx != mn) {
+    const double d = mx - mn;
+    sat = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx == r)
+      h = (g - b) / d + (g < b ? 6 : 0);
+    else if (mx == g)
+      h = (b - r) / d + 2;
+    else
+      h = (r - g) / d + 4;
+    h /= 6;
+  }
+  l = std::clamp(l * mod + off, 0.0, 1.0);
+  auto hue = [](double p, double q, double t) {
+    if (t < 0)
+      t += 1;
+    if (t > 1)
+      t -= 1;
+    if (t < 1.0 / 6)
+      return p + (q - p) * 6 * t;
+    if (t < 0.5)
+      return q;
+    if (t < 2.0 / 3)
+      return p + (q - p) * (2.0 / 3 - t) * 6;
+    return p;
+  };
+  if (sat == 0) {
+    r = g = b = l;
+  } else {
+    const double q = l < 0.5 ? l * (1 + sat) : l + sat - l * sat, p = 2 * l - q;
+    r = hue(p, q, h + 1.0 / 3);
+    g = hue(p, q, h);
+    b = hue(p, q, h - 1.0 / 3);
+  }
+  auto byte = [](double v) { return static_cast<uint32_t>(std::lround(v * 255)); };
+  return (byte(r) << 16) | (byte(g) << 8) | byte(b);
+}
+
+int32_t ReadColour(const xmlNode *parent, const Theme &theme) {
+  if (!parent)
+    return -1;
+  for (const xmlNode *c = parent->children; c; c = c->next) {
+    if (c->type != XML_ELEMENT_NODE || NamespaceOf(c) != Ns::A)
+      continue;
+    const std::string kind = reinterpret_cast<const char *>(c->name);
+    std::optional<uint32_t> rgb;
+    if (kind == "srgbClr") {
+      rgb = Colour(Plain(c, "val"));
+    } else if (kind == "sysClr") {
+      rgb = Colour(Plain(c, "lastClr"));
+      if (!rgb)
+        rgb = Plain(c, "val").value_or("") == "window" ? 0xFFFFFFu : 0u;
+    } else if (kind == "schemeClr") {
+      std::string name = Plain(c, "val").value_or("");
+      if (name == "tx1")
+        name = "dk1";
+      else if (name == "bg1")
+        name = "lt1";
+      else if (name == "tx2")
+        name = "dk2";
+      else if (name == "bg2")
+        name = "lt2";
+      auto it = theme.Colours.find(name);
+      rgb = it != theme.Colours.end() ? it->second : 0x4472C4u;
+    } else if (kind == "prstClr") {
+      const std::string name = Plain(c, "val").value_or("black");
+      rgb = name == "white" ? 0xFFFFFFu : name == "red" ? 0xFF0000u
+            : name == "blue" ? 0x0000FFu : name == "green" ? 0x008000u
+            : name == "yellow" ? 0xFFFF00u : name == "gray" ? 0x808080u : 0u;
+    } else {
+      continue;
+    }
+    if (!rgb)
+      return -1;
+    uint32_t v = *rgb;
+    double mod = 1, off = 0;
+    for (const xmlNode *m = c->children; m; m = m->next) {
+      if (m->type != XML_ELEMENT_NODE)
+        continue;
+      const std::string name = reinterpret_cast<const char *>(m->name);
+      const double amount = Real(Plain(m, "val")).value_or(100000) / 100000.0;
+      if (name == "lumMod")
+        mod = amount;
+      else if (name == "lumOff")
+        off = amount;
+      else if (name == "tint" || name == "shade") {
+        auto ch = [&](int shift) {
+          const double x = ((v >> shift) & 0xFF);
+          const double y = name == "tint" ? x * amount + 255 * (1 - amount) : x * amount;
+          return static_cast<uint32_t>(std::clamp(std::lround(y), 0L, 255L)) << shift;
+        };
+        v = ch(16) | ch(8) | ch(0);
+      }
+    }
+    if (mod != 1 || off != 0)
+      v = ChangeLuminance(v, mod, off);
+    return static_cast<int32_t>(v);
+  }
+  return -1;
+}
+
 Theme ReadTheme(const Package &package) {
   Theme theme;
   const std::string part = package.Related(package.MainPart(), "theme");
@@ -286,6 +486,14 @@ Theme ReadTheme(const Package &package) {
     theme.Major = *f;
   if (auto f = face("minorFont"))
     theme.Minor = *f;
+  const xmlNode *colours = Child(Child(root, Ns::A, "themeElements"), Ns::A, "clrScheme");
+  for (const xmlNode *c = colours ? colours->children : nullptr; c; c = c->next) {
+    if (c->type != XML_ELEMENT_NODE)
+      continue;
+    const int32_t rgb = ReadColour(c, theme);
+    if (rgb >= 0)
+      theme.Colours[reinterpret_cast<const char *>(c->name)] = static_cast<uint32_t>(rgb);
+  }
   xmlFreeDoc(doc);
   return theme;
 }
@@ -323,9 +531,39 @@ void Styles::Read(const Package &package, const Theme &theme) {
     style.Para = ReadParaProps(Child(s, Ns::W, "pPr"));
     style.Para.Style.reset();
     style.Run = ReadRunProps(Child(s, Ns::W, "rPr"), theme);
+    if (style.Type == StyleType::Table) {
+      auto readFormat = [&](const xmlNode *e, TableFormat &f) {
+        f.Run = ReadRunProps(Child(e, Ns::W, "rPr"), theme);
+        f.Para = ReadParaProps(Child(e, Ns::W, "pPr"));
+        f.Para.Style.reset();
+        const xmlNode *tblPr = Child(e, Ns::W, "tblPr");
+        const xmlNode *tcPr = Child(e, Ns::W, "tcPr");
+        f.Borders = ReadBorders(Child(tblPr, Ns::W, "tblBorders"));
+        f.Borders.Apply(ReadBorders(Child(tcPr, Ns::W, "tcBorders")));
+        f.CellMargins = ReadMargins(Child(tblPr, Ns::W, "tblCellMar"));
+        f.CellMargins.Apply(ReadMargins(Child(tcPr, Ns::W, "tcMar")));
+        f.Shading = ReadShading(Child(tblPr, Ns::W, "shd"));
+        if (auto cell = ReadShading(Child(tcPr, Ns::W, "shd")))
+          f.Shading = cell;
+      };
+      readFormat(s, style.Table);
+      const xmlNode *tblPr = Child(s, Ns::W, "tblPr");
+      if (auto n = Number(ChildVal(tblPr, "tblStyleRowBandSize")); n && *n > 0)
+        style.RowBand = static_cast<int>(*n);
+      if (auto n = Number(ChildVal(tblPr, "tblStyleColBandSize")); n && *n > 0)
+        style.ColumnBand = static_cast<int>(*n);
+      for (const xmlNode *part = Child(s, Ns::W, "tblStylePr"); part;
+           part = Next(part, Ns::W, "tblStylePr")) {
+        TableFormat f;
+        readFormat(part, f);
+        style.Parts[Attr(part, Ns::W, "type").value_or("")] = f;
+      }
+    }
     auto isDefault = Attr(s, Ns::W, "default");
     if (style.Type == StyleType::Paragraph && isDefault && IsTrue(*isDefault))
       m_DefaultParagraph = style.Id;
+    if (style.Type == StyleType::Table && isDefault && IsTrue(*isDefault))
+      m_DefaultTable = style.Id;
     m_Styles[style.Id] = std::move(style);
   }
   xmlFreeDoc(doc);
@@ -356,5 +594,33 @@ const Styles::Resolved &Styles::Resolve(const std::string &id, int depth) const 
 
 const ParaProps &Styles::ParaOf(const std::string &id) const { return Resolve(id).Para; }
 const RunProps &Styles::RunOf(const std::string &id) const { return Resolve(id).Run; }
+
+const TableStyle &Styles::TableOf(const std::string &requested) const {
+  const std::string id = requested.empty() ? m_DefaultTable : requested;
+  auto it = m_Tables.find(id);
+  if (it != m_Tables.end())
+    return it->second;
+  // Built up from the style it's based on; a loop of them stops.
+  std::vector<const Style *> chain;
+  for (const Style *st = Find(id); st && chain.size() < 32; st = Find(st->BasedOn)) {
+    if (std::find(chain.begin(), chain.end(), st) != chain.end())
+      break;
+    chain.push_back(st);
+  }
+  if (chain.empty())
+    return m_NoTable;
+  TableStyle t;
+  for (auto c = chain.rbegin(); c != chain.rend(); ++c) {
+    const Style &st = **c;
+    t.Whole.Apply(st.Table);
+    for (const auto &[name, format] : st.Parts)
+      t.Parts[name].Apply(format);
+    if (st.RowBand)
+      t.RowBand = *st.RowBand;
+    if (st.ColumnBand)
+      t.ColumnBand = *st.ColumnBand;
+  }
+  return m_Tables[id] = std::move(t);
+}
 
 } // namespace DOCX

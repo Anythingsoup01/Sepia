@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 
 namespace DOCX {
 
@@ -166,11 +167,13 @@ static float StyleLength(const std::string &style, const char *name) {
 class Reader {
 public:
   Reader(const Package &package, Body &body) : m_Package(package), m_Body(body) {
-    m_Part = package.MainPart();
+    m_Main = m_Part = package.MainPart();
     m_Theme = ReadTheme(package);
     m_Styles.Read(package, m_Theme);
     m_Numbering.Read(package, m_Theme);
     ReadSettings();
+    m_Footnotes.Load(package, m_Main, "footnotes", "footnote");
+    m_Endnotes.Load(package, m_Main, "endnotes", "endnote");
   }
 
   bool Read(std::string &message) {
@@ -185,6 +188,8 @@ public:
       return false;
     }
     const xmlNode *body = Child(xmlDocGetRootElement(doc), Ns::W, "body");
+    m_InMain = true;
+    m_Out = &m_Body.Main;
     if (body)
       Blocks(body);
     Section last;
@@ -192,12 +197,23 @@ public:
       last = ReadSection(sect);
     m_Body.Sections.push_back(last);
     xmlFreeDoc(doc);
+    const uint32_t lastSection = static_cast<uint32_t>(m_Body.Sections.size() - 1);
     for (Paragraph &p : m_Body.Paragraphs)
-      p.Section = std::min<uint32_t>(p.Section, static_cast<uint32_t>(m_Body.Sections.size() - 1));
+      p.Section = std::min(p.Section, lastSection);
+    for (struct Table &t : m_Body.Tables)
+      t.Section = std::min(t.Section, lastSection);
     return true;
   }
 
 private:
+  // A field being read: its instructions, then (once separated) its result.
+  struct Field {
+    bool Separated = false;
+    std::string Instr, Target;
+    size_t In = 0; // Here() when it was separated
+    uint32_t Start = 0;
+  };
+
   // ---------------------------------------------------------------------
   // Settings and sections
 
@@ -207,14 +223,23 @@ private:
     if (!bytes)
       return;
     if (xmlDoc *doc = Parse(*bytes)) {
-      if (auto tab = Number(ChildVal(xmlDocGetRootElement(doc), "defaultTabStop")))
+      const xmlNode *root = xmlDocGetRootElement(doc);
+      if (auto tab = Number(ChildVal(root, "defaultTabStop")))
         if (*tab > 0)
           m_Body.DefaultTab = TwipsToPoints(*tab);
+      m_Body.EvenHeaders = OnOff(root, "evenAndOddHeaders").value_or(false);
+      // Documents from before Word 2013 say so; it changes where tables go.
+      m_Body.Compatibility = 12;
+      if (const xmlNode *compat = Child(root, Ns::W, "compat"))
+        for (const xmlNode *c = Child(compat, Ns::W, "compatSetting"); c;
+             c = Next(c, Ns::W, "compatSetting"))
+          if (Attr(c, Ns::W, "name").value_or("") == "compatibilityMode")
+            m_Body.Compatibility = static_cast<int>(Number(Attr(c, Ns::W, "val")).value_or(12));
       xmlFreeDoc(doc);
     }
   }
 
-  static Section ReadSection(const xmlNode *sect) {
+  Section ReadSection(const xmlNode *sect) {
     Section s;
     if (const xmlNode *size = Child(sect, Ns::W, "pgSz")) {
       if (auto w = Number(Attr(size, Ns::W, "w")); w && *w > 0)
@@ -235,6 +260,8 @@ private:
         get("start", s.Left);
       if (!Attr(m, Ns::W, "right"))
         get("end", s.Right);
+      get("header", s.HeaderDistance);
+      get("footer", s.FooterDistance);
     }
     // Margins that leave no room are made to leave some.
     s.Left = std::min(s.Left, s.Width * 0.45f);
@@ -249,8 +276,127 @@ private:
       else if (*type == "evenPage")
         s.Begin = Section::Start::EvenPage;
     }
+    s.TitlePage = OnOff(sect, "titlePg").value_or(false);
+    if (const xmlNode *num = Child(sect, Ns::W, "pgNumType")) {
+      if (auto start = Number(Attr(num, Ns::W, "start")))
+        s.PageStart = static_cast<int>(*start);
+      if (auto fmt = Attr(num, Ns::W, "fmt"))
+        s.PageFormat = *fmt;
+    }
+    if (const xmlNode *borders = Child(sect, Ns::W, "pgBorders")) {
+      s.PageBorders = ReadBorders(borders);
+      s.BordersFromText = Attr(borders, Ns::W, "offsetFrom").value_or("text") != "page";
+    }
+    // Headers and footers, each part read once however many sections use it.
+    for (const xmlNode *n = sect->children; n; n = n->next) {
+      const bool header = Is(n, Ns::W, "headerReference");
+      if (!header && !Is(n, Ns::W, "footerReference"))
+        continue;
+      const std::string type = Attr(n, Ns::W, "type").value_or("default");
+      const int kind = type == "first" ? FirstHeader : type == "even" ? EvenHeader : DefaultHeader;
+      auto id = Attr(n, Ns::R, "id");
+      if (!id)
+        continue;
+      const Relationships &rels = m_Package.RelationshipsOf(m_Main);
+      auto it = rels.find(*id);
+      if (it == rels.end() || it->second.External)
+        continue;
+      (header ? s.Header : s.Footer)[kind] = PartStory(it->second.Target);
+    }
     return s;
   }
+
+  int32_t PartStory(const std::string &part) {
+    auto known = m_PartStories.find(part);
+    if (known != m_PartStories.end())
+      return known->second;
+    int32_t story = -1;
+    if (auto bytes = m_Package.Read(part))
+      if (xmlDoc *doc = Parse(*bytes)) {
+        story = ReadStory(xmlDocGetRootElement(doc), part);
+        xmlFreeDoc(doc);
+      }
+    return m_PartStories[part] = story;
+  }
+
+  // ---------------------------------------------------------------------
+  // Stories: the text of a header, a note or a text box, read in the
+  // middle of reading something else.
+
+  struct State {
+    std::string Part;
+    bool InMain = false;
+    size_t Current = 0; // Here()
+    RunProps ParaRun;
+    std::vector<Field> Fields;
+    std::vector<std::string> PendingAnchors;
+    std::vector<ParaProps> TablePara;
+    std::vector<RunProps> TableRun;
+    DOCX::Blocks *Out = nullptr;
+  };
+
+  State Save() {
+    State s{m_Part, m_InMain, Here(), m_ParaRun, std::move(m_Fields), std::move(m_PendingAnchors),
+            std::move(m_TablePara), std::move(m_TableRun), m_Out};
+    m_Fields.clear();
+    m_PendingAnchors.clear();
+    m_TablePara.clear();
+    m_TableRun.clear();
+    return s;
+  }
+
+  void Restore(State &s) {
+    m_Part = s.Part;
+    m_InMain = s.InMain;
+    m_Current = s.Current ? &m_Body.Paragraphs[s.Current - 1] : nullptr;
+    m_ParaRun = s.ParaRun;
+    m_Fields = std::move(s.Fields);
+    m_PendingAnchors = std::move(s.PendingAnchors);
+    m_TablePara = std::move(s.TablePara);
+    m_TableRun = std::move(s.TableRun);
+    m_Out = s.Out;
+  }
+
+  // A story's text, maybe with run properties under its styles (a
+  // shape's text colour).
+  int32_t ReadStory(const xmlNode *container, const std::string &part,
+                    const RunProps *base = nullptr) {
+    State saved = Save();
+    if (base)
+      m_TableRun.push_back(*base);
+    m_Part = part;
+    m_InMain = false;
+    m_Current = nullptr;
+    Story story;
+    m_Out = &story.Content;
+    Blocks(container);
+    m_Body.Stories.push_back(std::move(story));
+    Restore(saved);
+    return static_cast<int32_t>(m_Body.Stories.size() - 1);
+  }
+
+  // Footnotes or endnotes: their part, kept open while the document is
+  // read, with each note's element by id.
+  struct Notes {
+    std::string Part;
+    xmlDoc *Doc = nullptr;
+    std::map<long, const xmlNode *> ById;
+    void Load(const Package &package, const std::string &main, const char *type,
+              const char *element) {
+      Part = package.Related(main, type);
+      auto bytes = Part.empty() ? std::nullopt : package.Read(Part);
+      if (!bytes || !(Doc = Parse(*bytes)))
+        return;
+      for (const xmlNode *n = Child(xmlDocGetRootElement(Doc), Ns::W, element); n;
+           n = Next(n, Ns::W, element))
+        if (auto id = Number(Attr(n, Ns::W, "id")))
+          ById[*id] = n;
+    }
+    ~Notes() {
+      if (Doc)
+        xmlFreeDoc(Doc);
+    }
+  };
 
   // ---------------------------------------------------------------------
   // Blocks: paragraphs, and what holds them
@@ -265,7 +411,7 @@ private:
         if (!std::strcmp(name, "p"))
           ReadParagraph(n);
         else if (!std::strcmp(name, "tbl"))
-          Table(n);
+          ReadTable(n);
         else if (!std::strcmp(name, "sdt"))
           Blocks(Child(n, Ns::W, "sdtContent") ? Child(n, Ns::W, "sdtContent") : n);
         else if (!std::strcmp(name, "customXml") || !std::strcmp(name, "ins") ||
@@ -276,25 +422,6 @@ private:
       } else if (ns == Ns::MC && !std::strcmp(name, "AlternateContent")) {
         if (const xmlNode *chosen = Choose(n))
           Blocks(chosen);
-      }
-    }
-  }
-
-  // Tables, until they're laid out as tables: each cell's paragraphs in
-  // turn, row by row, so nothing in them is lost.
-  void Table(const xmlNode *tbl) {
-    for (const xmlNode *n = tbl->children; n; n = n->next) {
-      if (Is(n, Ns::W, "tr")) {
-        for (const xmlNode *c = n->children; c; c = c->next) {
-          if (Is(c, Ns::W, "tc"))
-            Blocks(c);
-          else if (Is(c, Ns::W, "sdt") || Is(c, Ns::W, "customXml"))
-            Table(Child(c, Ns::W, "sdtContent") ? Child(c, Ns::W, "sdtContent") : c);
-        }
-      } else if (Is(n, Ns::W, "tc")) {
-        Blocks(n);
-      } else if (Is(n, Ns::W, "sdt") || Is(n, Ns::W, "customXml")) {
-        Table(Child(n, Ns::W, "sdtContent") ? Child(n, Ns::W, "sdtContent") : n);
       }
     }
   }
@@ -339,6 +466,230 @@ private:
   }
 
   // ---------------------------------------------------------------------
+  // Tables
+
+  // Rows and cells may be wrapped in content controls: their elements, in
+  // order.
+  static void Collect(const xmlNode *parent, const char *name, std::vector<const xmlNode *> &out) {
+    for (const xmlNode *n = parent->children; n; n = n->next) {
+      if (Is(n, Ns::W, name))
+        out.push_back(n);
+      else if (Is(n, Ns::W, "sdt"))
+        Collect(Child(n, Ns::W, "sdtContent") ? Child(n, Ns::W, "sdtContent") : n, name, out);
+      else if (Is(n, Ns::W, "customXml"))
+        Collect(n, name, out);
+    }
+  }
+
+  void ReadTable(const xmlNode *tbl) {
+    const xmlNode *tblPr = Child(tbl, Ns::W, "tblPr");
+    const TableStyle &style = m_Styles.TableOf(ChildVal(tblPr, "tblStyle").value_or(""));
+
+    // Which of the style's parts the table uses.
+    bool firstRow = true, lastRow = false, firstCol = true, lastCol = false;
+    bool rowBands = true, colBands = false;
+    if (const xmlNode *look = Child(tblPr, Ns::W, "tblLook")) {
+      if (auto v = Attr(look, Ns::W, "val")) {
+        const unsigned long bits = std::strtoul(v->c_str(), nullptr, 16);
+        firstRow = bits & 0x20;
+        lastRow = bits & 0x40;
+        firstCol = bits & 0x80;
+        lastCol = bits & 0x100;
+        rowBands = !(bits & 0x200);
+        colBands = !(bits & 0x400);
+      }
+      auto flag = [&](const char *name, bool &to, bool invert) {
+        if (auto v = Attr(look, Ns::W, name))
+          to = IsTrue(*v) != invert;
+      };
+      flag("firstRow", firstRow, false);
+      flag("lastRow", lastRow, false);
+      flag("firstColumn", firstCol, false);
+      flag("lastColumn", lastCol, false);
+      flag("noHBand", rowBands, true);
+      flag("noVBand", colBands, true);
+    }
+
+    struct Table t;
+    t.Section = m_SectionIndex;
+    if (const xmlNode *grid = Child(tbl, Ns::W, "tblGrid"))
+      for (const xmlNode *c = Child(grid, Ns::W, "gridCol"); c; c = Next(c, Ns::W, "gridCol"))
+        t.Grid.push_back(TwipsToPoints(Number(Attr(c, Ns::W, "w")).value_or(0)));
+    if (const xmlNode *ind = Child(tblPr, Ns::W, "tblInd"))
+      if (Attr(ind, Ns::W, "type").value_or("dxa") == "dxa")
+        t.Indent = TwipsToPoints(Number(Attr(ind, Ns::W, "w")).value_or(0));
+    if (auto jc = ChildVal(tblPr, "jc"))
+      t.Alignment = *jc == "center" ? Align::Center
+                    : (*jc == "right" || *jc == "end") ? Align::End
+                                                       : Align::Start;
+
+    TableFormat whole = style.Whole;
+    TableFormat direct;
+    direct.Borders = ReadBorders(Child(tblPr, Ns::W, "tblBorders"));
+    direct.CellMargins = ReadMargins(Child(tblPr, Ns::W, "tblCellMar"));
+    direct.Shading = ReadShading(Child(tblPr, Ns::W, "shd"));
+    whole.Borders.Apply(direct.Borders);
+    whole.CellMargins.Apply(direct.CellMargins);
+    if (direct.Shading)
+      whole.Shading = direct.Shading;
+
+    std::vector<const xmlNode *> rows;
+    Collect(tbl, "tr", rows);
+    uint32_t columns = static_cast<uint32_t>(t.Grid.size());
+    // Rows marked as headers at the start count as the first row.
+    size_t headerRows = 0;
+    while (headerRows < rows.size() &&
+           OnOff(Child(rows[headerRows], Ns::W, "trPr"), "tblHeader").value_or(false))
+      ++headerRows;
+    const size_t firstRows = std::max<size_t>(headerRows, firstRow ? 1 : 0);
+
+    for (size_t r = 0; r < rows.size(); ++r) {
+      Row row;
+      const xmlNode *trPr = Child(rows[r], Ns::W, "trPr");
+      if (const xmlNode *h = Child(trPr, Ns::W, "trHeight")) {
+        row.Height = TwipsToPoints(Number(Attr(h, Ns::W, "val")).value_or(0));
+        row.Exact = Attr(h, Ns::W, "hRule").value_or("atLeast") == "exact";
+      }
+      row.Header = r < headerRows;
+      row.CantSplit = OnOff(trPr, "cantSplit").value_or(false);
+      uint32_t column = static_cast<uint32_t>(Number(ChildVal(trPr, "gridBefore")).value_or(0));
+
+      std::vector<const xmlNode *> cells;
+      Collect(rows[r], "tc", cells);
+      for (const xmlNode *tc : cells) {
+        Cell cell;
+        const xmlNode *tcPr = Child(tc, Ns::W, "tcPr");
+        cell.Column = column;
+        cell.Span = static_cast<uint32_t>(std::max(1L, Number(ChildVal(tcPr, "gridSpan")).value_or(1)));
+        column += cell.Span;
+        if (const xmlNode *vm = Child(tcPr, Ns::W, "vMerge"))
+          cell.Vertical = Attr(vm, Ns::W, "val").value_or("continue") == "restart"
+                              ? Cell::Merge::Start
+                              : Cell::Merge::Continue;
+        if (auto va = ChildVal(tcPr, "vAlign"))
+          cell.Valign = *va == "center" ? VAlign::Center : *va == "bottom" ? VAlign::Bottom : VAlign::Top;
+        row.Cells.push_back(std::move(cell));
+      }
+      columns = std::max(columns, column);
+      t.Rows.push_back(std::move(row));
+    }
+
+    // Each cell's look: the whole table's, then the parts of the style it's
+    // in, then its own.
+    const size_t lastRowIndex = rows.empty() ? 0 : rows.size() - 1;
+    for (size_t r = 0; r < t.Rows.size(); ++r) {
+      std::vector<const xmlNode *> cells;
+      Collect(rows[r], "tc", cells);
+      for (size_t c = 0; c < t.Rows[r].Cells.size(); ++c) {
+        Cell &cell = t.Rows[r].Cells[c];
+        const bool isFirstRow = r < firstRows, isLastRow = lastRow && r == lastRowIndex && r >= firstRows;
+        const bool isFirstCol = firstCol && cell.Column == 0;
+        const bool isLastCol = lastCol && cell.Column + cell.Span >= columns;
+        const bool top = r == 0, bottom = r == lastRowIndex;
+        const bool left = cell.Column == 0, right = cell.Column + cell.Span >= columns;
+
+        TableFormat f = whole;
+        std::optional<Border> bTop = top ? whole.Borders.Top : whole.Borders.InsideH;
+        std::optional<Border> bBottom = bottom ? whole.Borders.Bottom : whole.Borders.InsideH;
+        std::optional<Border> bLeft = left ? whole.Borders.Left : whole.Borders.InsideV;
+        std::optional<Border> bRight = right ? whole.Borders.Right : whole.Borders.InsideV;
+        auto part = [&](const char *name, bool rowPart) {
+          auto it = style.Parts.find(name);
+          if (it == style.Parts.end())
+            return;
+          const TableFormat &p = it->second;
+          f.Run.Apply(p.Run);
+          f.Para.Apply(p.Para);
+          if (p.Shading)
+            f.Shading = p.Shading;
+          f.CellMargins.Apply(p.CellMargins);
+          const BorderSet &b = p.Borders;
+          auto take = [](std::optional<Border> &to, const std::optional<Border> &from) {
+            if (from)
+              to = from;
+          };
+          if (rowPart) {
+            take(bTop, b.Top);
+            take(bBottom, b.Bottom);
+            take(bLeft, left ? b.Left : b.InsideV);
+            take(bRight, right ? b.Right : b.InsideV);
+          } else {
+            take(bLeft, b.Left);
+            take(bRight, b.Right);
+            take(bTop, top ? b.Top : b.InsideH);
+            take(bBottom, bottom ? b.Bottom : b.InsideH);
+          }
+        };
+        if (colBands && !isFirstCol && !isLastCol) {
+          const uint32_t from = firstCol ? 1 : 0;
+          const bool odd = ((cell.Column - from) / static_cast<uint32_t>(style.ColumnBand)) % 2 == 0;
+          part(odd ? "band1Vert" : "band2Vert", false);
+        }
+        if (rowBands && !isFirstRow && !isLastRow) {
+          const size_t band = (r - firstRows) / static_cast<size_t>(style.RowBand);
+          part(band % 2 == 0 ? "band1Horz" : "band2Horz", true);
+        }
+        if (isFirstCol)
+          part("firstCol", false);
+        if (isLastCol)
+          part("lastCol", false);
+        if (isFirstRow)
+          part("firstRow", true);
+        if (isLastRow)
+          part("lastRow", true);
+        if (isFirstRow && isFirstCol)
+          part("nwCell", true);
+        if (isFirstRow && isLastCol)
+          part("neCell", true);
+        if (isLastRow && isFirstCol)
+          part("swCell", true);
+        if (isLastRow && isLastCol)
+          part("seCell", true);
+
+        const xmlNode *tcPr = Child(cells[c], Ns::W, "tcPr");
+        const BorderSet own = ReadBorders(Child(tcPr, Ns::W, "tcBorders"));
+        auto pick = [](const std::optional<Border> &mine, const std::optional<Border> &from) {
+          return mine ? *mine : from ? *from : Border();
+        };
+        cell.Top = pick(own.Top, bTop);
+        cell.Bottom = pick(own.Bottom, bBottom);
+        cell.Left = pick(own.Left, bLeft);
+        cell.Right = pick(own.Right, bRight);
+        if (auto shd = ReadShading(Child(tcPr, Ns::W, "shd")))
+          cell.Shading = *shd;
+        else
+          cell.Shading = f.Shading.value_or(-1);
+        Margins m = f.CellMargins;
+        m.Apply(ReadMargins(Child(tcPr, Ns::W, "tcMar")));
+        cell.MarginTop = m.Top.value_or(0);
+        cell.MarginBottom = m.Bottom.value_or(0);
+        cell.MarginLeft = m.Left.value_or(5.4f);
+        cell.MarginRight = m.Right.value_or(5.4f);
+
+        // Its paragraphs, with the table's formatting under their own.
+        State saved = Save();
+        m_TablePara = saved.TablePara;
+        m_TableRun = saved.TableRun;
+        m_TablePara.push_back(f.Para);
+        m_TableRun.push_back(f.Run);
+        m_Current = nullptr;
+        m_Out = &cell.Content;
+        m_Fields = saved.Fields;
+        const int32_t backdrop = m_Backdrop;
+        if (cell.Shading >= 0)
+          m_Backdrop = cell.Shading;
+        Blocks(cells[c]);
+        m_Backdrop = backdrop;
+        saved.Fields = std::move(m_Fields);
+        Restore(saved);
+      }
+    }
+
+    m_Body.Tables.push_back(std::move(t));
+    m_Out->push_back({BlockKind::Table, static_cast<uint32_t>(m_Body.Tables.size() - 1)});
+  }
+
+  // ---------------------------------------------------------------------
   // Paragraphs
 
   void ReadParagraph(const xmlNode *p) {
@@ -351,15 +702,20 @@ private:
     int level = direct.NumLevel.value_or(styled.NumLevel.value_or(0));
     const ListLevel *list = numId > 0 ? m_Numbering.Level(numId, level) : nullptr;
 
-    // The list level's indents come over the style's (as Word shows them),
-    // and what's set on the paragraph over both.
+    // A table's formatting comes under the paragraph's style; the list
+    // level's indents over the style's (as Word shows them), and what's set
+    // on the paragraph over everything.
     ParaProps props = m_Styles.DefaultPara();
+    for (const ParaProps &t : m_TablePara)
+      props.Apply(t);
     props.Apply(styled);
     if (list)
       props.Apply(list->Para);
     props.Apply(direct);
 
     RunProps base = m_Styles.DefaultRun();
+    for (const RunProps &t : m_TableRun)
+      base.Apply(t);
     base.Apply(m_Styles.RunOf(styleId));
     m_ParaRun = base;
     RunProps mark = base;
@@ -380,9 +736,17 @@ private:
     para.KeepLines = props.KeepLines.value_or(false);
     para.WidowControl = props.WidowControl.value_or(true);
     para.Contextual = props.Contextual.value_or(false);
-    para.PageBreakBefore = props.PageBreakBefore.value_or(false);
+    para.PageBreakBefore = props.PageBreakBefore.value_or(false) && m_InMain && m_TablePara.empty();
     para.Outline = props.Outline.value_or(-1);
     para.Shading = props.Shading.value_or(-1);
+    auto shown = [](const std::optional<Border> &b) {
+      return b && b->Shown() ? b : std::nullopt;
+    };
+    para.Borders.Top = shown(props.Borders.Top);
+    para.Borders.Bottom = shown(props.Borders.Bottom);
+    para.Borders.Left = shown(props.Borders.Left);
+    para.Borders.Right = shown(props.Borders.Right);
+    para.Borders.InsideH = shown(props.Borders.InsideH);
     para.Tabs = props.Tabs;
     para.MarkFont = mark.Font.value_or("Times New Roman");
     para.MarkSize = mark.Size.value_or(10.0f);
@@ -390,6 +754,8 @@ private:
 
     m_Body.Paragraphs.push_back(std::move(para));
     m_Current = &m_Body.Paragraphs.back();
+    const uint32_t index = static_cast<uint32_t>(m_Body.Paragraphs.size() - 1);
+    m_Out->push_back({BlockKind::Paragraph, index});
     for (const std::string &name : m_PendingAnchors)
       m_Current->Anchors.push_back({0, name});
     m_PendingAnchors.clear();
@@ -417,16 +783,20 @@ private:
 
     Inline(p);
 
-    if (pPr)
+    if (pPr && m_InMain && m_TablePara.empty())
       if (const xmlNode *sect = Child(pPr, Ns::W, "sectPr")) {
         m_Body.Sections.push_back(ReadSection(sect));
         ++m_SectionIndex;
         // An empty paragraph that's only there to end a section takes no
         // room: Word doesn't show it.
-        if (m_Current->Text.empty() && !m_Current->Continued && m_Body.Paragraphs.size() > 1) {
-          for (const Anchor &a : m_Current->Anchors)
+        const Paragraph &last = m_Body.Paragraphs.back();
+        if (m_Current == &last && last.Text.empty() && last.Floats.empty() &&
+            !last.Continued && m_Out->size() > 1 &&
+            m_Out->back().Kind == BlockKind::Paragraph && m_Out->back().Index == index) {
+          for (const Anchor &a : last.Anchors)
             m_PendingAnchors.push_back(a.Name);
           m_Body.Paragraphs.pop_back();
+          m_Out->pop_back();
         }
       }
     m_Current = nullptr;
@@ -458,6 +828,7 @@ private:
     m_Current->After = 0;
     m_Body.Paragraphs.push_back(std::move(next));
     m_Current = &m_Body.Paragraphs.back();
+    m_Out->push_back({BlockKind::Paragraph, static_cast<uint32_t>(m_Body.Paragraphs.size() - 1)});
   }
 
   // Text, links and fields: what can be in a paragraph.
@@ -487,13 +858,13 @@ private:
             m_Current->Links.push_back(
                 {start, static_cast<uint32_t>(m_Current->Text.size()), target});
         } else if (!std::strcmp(name, "fldSimple")) {
-          const std::string target = HyperlinkTarget(Attr(n, Ns::W, "instr").value_or(""));
+          const std::string instr = Trim(Attr(n, Ns::W, "instr").value_or(""));
+          const std::string target = HyperlinkTarget(instr);
           const uint32_t start = static_cast<uint32_t>(m_Current->Text.size());
           const size_t in = Here();
           Inline(n);
-          if (!target.empty() && Here() == in && m_Current->Text.size() > start)
-            m_Current->Links.push_back(
-                {start, static_cast<uint32_t>(m_Current->Text.size()), target});
+          if (Here() == in)
+            FieldDone(instr, target, start);
         } else if (!std::strcmp(name, "ins") || !std::strcmp(name, "moveTo") ||
                    !std::strcmp(name, "smartTag") || !std::strcmp(name, "customXml") ||
                    !std::strcmp(name, "dir") || !std::strcmp(name, "bdo")) {
@@ -513,6 +884,28 @@ private:
         Math(n);
       }
     }
+  }
+
+  // A field's result has been read, from start to here: a link, or text
+  // that depends on the page.
+  void FieldDone(const std::string &instr, const std::string &target, uint32_t start) {
+    if (!m_Current)
+      return;
+    const uint32_t end = static_cast<uint32_t>(m_Current->Text.size());
+    if (end <= start)
+      return;
+    if (!target.empty()) {
+      m_Current->Links.push_back({start, end, target});
+      return;
+    }
+    std::string word = instr.substr(0, instr.find(' '));
+    std::transform(word.begin(), word.end(), word.begin(), ::toupper);
+    if (word == "PAGE")
+      m_Current->Fields.push_back({start, end, FieldKind::Page});
+    else if (word == "NUMPAGES")
+      m_Current->Fields.push_back({start, end, FieldKind::NumPages});
+    else if (word == "SECTIONPAGES")
+      m_Current->Fields.push_back({start, end, FieldKind::SectionPages});
   }
 
   // Equations, as their text for now.
@@ -589,6 +982,32 @@ private:
     RunContent(r, rp);
   }
 
+  void Note(const xmlNode *n, const RunProps &rp, bool endnote) {
+    Notes &notes = endnote ? m_Endnotes : m_Footnotes;
+    int &count = endnote ? m_EndnoteCount : m_FootnoteCount;
+    auto custom = Attr(n, Ns::W, "customMarkFollows");
+    const bool own = custom && IsTrue(*custom);
+    std::string mark;
+    if (!own)
+      mark = endnote ? FormatNumber(++count, "lowerRoman") : std::to_string(++count);
+    if (!m_Current || !Visible())
+      return;
+    const uint32_t at = static_cast<uint32_t>(m_Current->Text.size());
+    AddText(mark, rp);
+    auto it = notes.ById.find(Number(Attr(n, Ns::W, "id")).value_or(-999));
+    if (it == notes.ById.end())
+      return;
+    const std::string saved = m_NoteMark;
+    m_NoteMark = mark;
+    const size_t here = Here();
+    const int32_t story = ReadStory(it->second, notes.Part);
+    m_NoteMark = saved;
+    m_Current = &m_Body.Paragraphs[here - 1];
+    m_Current->Notes.push_back({at, static_cast<uint32_t>(story), endnote});
+    if (endnote)
+      m_Body.Endnotes.push_back(static_cast<uint32_t>(story));
+  }
+
   void RunContent(const xmlNode *r, const RunProps &rp) {
     for (const xmlNode *n = r->children; n; n = n->next) {
       if (n->type != XML_ELEMENT_NODE)
@@ -608,10 +1027,10 @@ private:
         AddText("\t", rp);
       } else if (!std::strcmp(name, "br")) {
         const std::string type = Attr(n, Ns::W, "type").value_or("textWrapping");
-        if (type == "page" || type == "column") {
+        if ((type == "page" || type == "column") && m_InMain && m_TablePara.empty()) {
           if (Visible() && !rp.Hidden.value_or(false))
             PageBreak();
-        } else {
+        } else if (type != "page" && type != "column") {
           AddText(LineBreak, rp);
         }
       } else if (!std::strcmp(name, "cr")) {
@@ -633,20 +1052,24 @@ private:
       } else if (!std::strcmp(name, "fldChar")) {
         const std::string type = Attr(n, Ns::W, "fldCharType").value_or("");
         if (type == "begin") {
+          // A form's check box shows as one, whatever the field's result.
+          if (xmlNode *box = Child(Child(n, Ns::W, "ffData"), Ns::W, "checkBox")) {
+            const bool on = OnOff(box, "checked").value_or(OnOff(box, "default").value_or(false));
+            AddText(on ? "\xE2\x98\x92" : "\xE2\x98\x90", rp);
+          }
           m_Fields.push_back({});
         } else if (type == "separate" && !m_Fields.empty()) {
           Field &f = m_Fields.back();
           f.Separated = true;
-          f.Target = HyperlinkTarget(Trim(f.Instr));
+          f.Instr = Trim(f.Instr);
+          f.Target = HyperlinkTarget(f.Instr);
           f.In = Here();
           f.Start = m_Current ? static_cast<uint32_t>(m_Current->Text.size()) : 0;
         } else if (type == "end" && !m_Fields.empty()) {
           Field f = m_Fields.back();
           m_Fields.pop_back();
-          if (!f.Target.empty() && f.In && f.In == Here() &&
-              m_Current->Text.size() > f.Start)
-            m_Current->Links.push_back(
-                {f.Start, static_cast<uint32_t>(m_Current->Text.size()), f.Target});
+          if (f.Separated && f.In && f.In == Here())
+            FieldDone(f.Instr, f.Target, f.Start);
         }
       } else if (!std::strcmp(name, "instrText")) {
         if (!m_Fields.empty() && !m_Fields.back().Separated)
@@ -655,11 +1078,12 @@ private:
         Drawing(n, rp);
       } else if (!std::strcmp(name, "pict") || !std::strcmp(name, "object")) {
         Vml(n, rp);
-      } else if (!std::strcmp(name, "footnoteReference") ||
-                 !std::strcmp(name, "endnoteReference")) {
-        int &count = name[0] == 'f' ? m_Footnotes : m_Endnotes;
-        ++count;
-        AddText(name[0] == 'f' ? std::to_string(count) : FormatNumber(count, "lowerRoman"), rp);
+      } else if (!std::strcmp(name, "footnoteReference")) {
+        Note(n, rp, false);
+      } else if (!std::strcmp(name, "endnoteReference")) {
+        Note(n, rp, true);
+      } else if (!std::strcmp(name, "footnoteRef") || !std::strcmp(name, "endnoteRef")) {
+        AddText(m_NoteMark, rp);
       } else if (!std::strcmp(name, "ruby")) {
         if (const xmlNode *base = Child(n, Ns::W, "rubyBase"))
           for (const xmlNode *br = Child(base, Ns::W, "r"); br; br = Next(br, Ns::W, "r"))
@@ -694,6 +1118,8 @@ private:
     } else {
       // "Automatic" text is black, or white on a dark background.
       int32_t bg = s.Background >= 0 ? s.Background : m_Current ? m_Current->Shading : -1;
+      if (bg < 0)
+        bg = m_Backdrop;
       if (bg >= 0) {
         const int r = (bg >> 16) & 0xFF, g = (bg >> 8) & 0xFF, b = bg & 0xFF;
         s.Colour = (r * 299 + g * 587 + b * 114) / 1000 < 100 ? 0xFFFFFF : 0;
@@ -755,54 +1181,303 @@ private:
     return it->second.Target;
   }
 
-  void Drawing(const xmlNode *d, const RunProps &rp) {
-    const xmlNode *frame = Child(d, Ns::WP, "inline");
-    const bool anchored = !frame;
-    if (!frame)
-      frame = Child(d, Ns::WP, "anchor");
-    if (!frame)
+  // ---------------------------------------------------------------------
+  // Drawings
+
+  // A shape's place in its group, in the group's own units: a:xfrm's
+  // offset and size.
+  struct Box {
+    double X = 0, Y = 0, W = 0, H = 0;
+  };
+  static Box XfrmBox(const xmlNode *xfrm, const char *off = "off", const char *ext = "ext") {
+    Box b;
+    if (const xmlNode *o = Child(xfrm, Ns::A, off)) {
+      b.X = static_cast<double>(Number(Plain(o, "x")).value_or(0));
+      b.Y = static_cast<double>(Number(Plain(o, "y")).value_or(0));
+    }
+    if (const xmlNode *e = Child(xfrm, Ns::A, ext)) {
+      b.W = static_cast<double>(Number(Plain(e, "cx")).value_or(0));
+      b.H = static_cast<double>(Number(Plain(e, "cy")).value_or(0));
+    }
+    return b;
+  }
+
+  static void ReadTransform(const xmlNode *xfrm, Float &f) {
+    if (!xfrm)
       return;
-    // Pictures behind the text (a page background, a watermark) wait for
-    // floating pictures to be laid out properly.
-    if (anchored) {
-      auto behind = Plain(frame, "behindDoc");
-      if (behind && IsTrue(*behind))
-        return;
+    f.Rotation = static_cast<float>(Number(Plain(xfrm, "rot")).value_or(0)) / 60000.0f;
+    if (auto h = Plain(xfrm, "flipH"))
+      f.FlipH = IsTrue(*h);
+    if (auto v = Plain(xfrm, "flipV"))
+      f.FlipV = IsTrue(*v);
+  }
+
+  void ReadPicture(const xmlNode *pic, Float &f) {
+    f.Kind = FloatKind::Picture;
+    const xmlNode *fill = Child(pic, Ns::Pic, "blipFill");
+    f.Part = ImagePart(Attr(Child(fill, Ns::A, "blip"), Ns::R, "embed"));
+    if (const xmlNode *crop = Child(fill, Ns::A, "srcRect")) {
+      auto frac = [&](const char *n) {
+        return std::clamp(static_cast<float>(Number(Plain(crop, n)).value_or(0)) / 100000.0f,
+                          0.0f, 0.95f);
+      };
+      f.CropLeft = frac("l");
+      f.CropTop = frac("t");
+      f.CropRight = frac("r");
+      f.CropBottom = frac("b");
     }
-    Picture pic;
+    ReadTransform(Child(Child(pic, Ns::Pic, "spPr"), Ns::A, "xfrm"), f);
+    if (f.Part.empty())
+      f.Label = "Picture";
+  }
+
+  void ReadShape(const xmlNode *wsp, Float &f) {
+    f.Kind = FloatKind::Shape;
+    const xmlNode *spPr = Child(wsp, Ns::WPS, "spPr");
+    const xmlNode *style = Child(wsp, Ns::WPS, "style");
+    ReadTransform(Child(spPr, Ns::A, "xfrm"), f);
+    const std::string prst = Plain(Child(spPr, Ns::A, "prstGeom"), "prst").value_or("rect");
+    if (prst == "ellipse")
+      f.Shape = Geometry::Ellipse;
+    else if (prst.find("oundRect") != std::string::npos)
+      f.Shape = Geometry::RoundRect;
+    else if (prst == "line" || prst.find("Connector") != std::string::npos)
+      f.Shape = Geometry::Line;
+    else if (prst == "triangle" || prst == "rtTriangle")
+      f.Shape = Geometry::Triangle;
+    else if (prst == "diamond")
+      f.Shape = Geometry::Diamond;
+    else if (prst == "rightArrow")
+      f.Shape = Geometry::RightArrow;
+    else if (prst == "leftArrow")
+      f.Shape = Geometry::LeftArrow;
+    else if (prst == "upArrow")
+      f.Shape = Geometry::UpArrow;
+    else if (prst == "downArrow")
+      f.Shape = Geometry::DownArrow;
+
+    // Fill: its own, or the style's.
+    if (Child(spPr, Ns::A, "noFill")) {
+      f.Fill = -1;
+    } else if (const xmlNode *solid = Child(spPr, Ns::A, "solidFill")) {
+      f.Fill = ReadColour(solid, m_Theme);
+    } else if (const xmlNode *grad = Child(spPr, Ns::A, "gradFill")) {
+      f.Fill = ReadColour(Child(Child(grad, Ns::A, "gsLst"), Ns::A, "gs"), m_Theme);
+    } else if (const xmlNode *blip = Child(spPr, Ns::A, "blipFill")) {
+      f.Kind = FloatKind::Picture;
+      f.Part = ImagePart(Attr(Child(blip, Ns::A, "blip"), Ns::R, "embed"));
+    } else if (const xmlNode *ref = Child(style, Ns::A, "fillRef")) {
+      if (Number(Plain(ref, "idx")).value_or(0) > 0)
+        f.Fill = ReadColour(ref, m_Theme);
+    }
+    // Outline: its own, or the style's.
+    const xmlNode *ln = Child(spPr, Ns::A, "ln");
+    const xmlNode *lnRef = Child(style, Ns::A, "lnRef");
+    const long lnIdx = Number(Plain(lnRef, "idx")).value_or(0);
+    f.LineWidth = lnIdx >= 3 ? 1.5f : lnIdx == 2 ? 1.0f : 0.5f;
+    if (ln && Plain(ln, "w"))
+      f.LineWidth = EmuToPoints(Number(Plain(ln, "w")).value_or(9525));
+    if (ln && Child(ln, Ns::A, "noFill"))
+      f.Line = -1;
+    else if (const xmlNode *solid = Child(ln, Ns::A, "solidFill"))
+      f.Line = ReadColour(solid, m_Theme);
+    else if (lnRef && lnIdx > 0)
+      f.Line = ReadColour(lnRef, m_Theme);
+
+    // Text in it, in the style's colour unless it says otherwise.
+    RunProps text;
+    if (const int32_t colour = ReadColour(Child(style, Ns::A, "fontRef"), m_Theme); colour >= 0)
+      text.Colour = static_cast<uint32_t>(colour);
+    if (const xmlNode *box = Child(wsp, Ns::WPS, "txbx"))
+      if (const xmlNode *content = Child(box, Ns::W, "txbxContent")) {
+        const int32_t backdrop = m_Backdrop;
+        if (f.Fill >= 0)
+          m_Backdrop = f.Fill;
+        f.Story = ReadStory(content, m_Part, &text);
+        m_Backdrop = backdrop;
+      }
+    if (const xmlNode *body = Child(wsp, Ns::WPS, "bodyPr")) {
+      auto inset = [&](const char *name, float &to) {
+        if (auto v = Number(Plain(body, name)))
+          to = EmuToPoints(*v);
+      };
+      inset("lIns", f.InsetLeft);
+      inset("tIns", f.InsetTop);
+      inset("rIns", f.InsetRight);
+      inset("bIns", f.InsetBottom);
+      const std::string anchor = Plain(body, "anchor").value_or("t");
+      f.TextAnchor = anchor == "ctr" ? VAlign::Center : anchor == "b" ? VAlign::Bottom : VAlign::Top;
+    }
+  }
+
+  // A group's drawings, placed in its box (width by height points) by its
+  // own coordinates (a:chOff, a:chExt).
+  void ReadGroup(const xmlNode *group, const xmlNode *grpSpPr, Float &f) {
+    f.Kind = FloatKind::Group;
+    const xmlNode *xfrm = Child(grpSpPr, Ns::A, "xfrm");
+    ReadTransform(xfrm, f);
+    const Box child = XfrmBox(xfrm, "chOff", "chExt");
+    const double sx = child.W > 0 ? f.Width / child.W : 0, sy = child.H > 0 ? f.Height / child.H : 0;
+    for (const xmlNode *c = group->children; c; c = c->next) {
+      if (c->type != XML_ELEMENT_NODE)
+        continue;
+      const xmlNode *node = c;
+      if (Is(c, Ns::MC, "AlternateContent")) {
+        const xmlNode *chosen = Choose(c);
+        node = nullptr;
+        for (const xmlNode *k = chosen ? chosen->children : nullptr; k && !node; k = k->next)
+          if (k->type == XML_ELEMENT_NODE)
+            node = k;
+        if (!node)
+          continue;
+      }
+      const xmlNode *props = nullptr;
+      if (Is(node, Ns::WPS, "wsp"))
+        props = Child(node, Ns::WPS, "spPr");
+      else if (Is(node, Ns::Pic, "pic"))
+        props = Child(node, Ns::Pic, "spPr");
+      else if (Is(node, Ns::WPG, "grpSp"))
+        props = Child(node, Ns::WPG, "grpSpPr");
+      else
+        continue;
+      const Box b = XfrmBox(Child(props, Ns::A, "xfrm"));
+      Float kid;
+      kid.X = static_cast<float>((b.X - child.X) * sx);
+      kid.Y = static_cast<float>((b.Y - child.Y) * sy);
+      kid.Width = static_cast<float>(b.W * sx);
+      kid.Height = static_cast<float>(b.H * sy);
+      if (Is(node, Ns::WPS, "wsp"))
+        ReadShape(node, kid);
+      else if (Is(node, Ns::Pic, "pic"))
+        ReadPicture(node, kid);
+      else
+        ReadGroup(node, props, kid);
+      f.Children.push_back(std::move(kid));
+    }
+  }
+
+  // What a wp:inline or wp:anchor shows, at the size it's given; false if
+  // it's nothing that can be shown.
+  bool ReadGraphic(const xmlNode *frame, Float &f) {
     if (const xmlNode *extent = Child(frame, Ns::WP, "extent")) {
-      pic.Width = EmuToPoints(Number(Plain(extent, "cx")).value_or(0));
-      pic.Height = EmuToPoints(Number(Plain(extent, "cy")).value_or(0));
+      f.Width = EmuToPoints(Number(Plain(extent, "cx")).value_or(0));
+      f.Height = EmuToPoints(Number(Plain(extent, "cy")).value_or(0));
     }
+    if (auto hidden = Plain(Child(frame, Ns::WP, "docPr"), "hidden"); hidden && IsTrue(*hidden))
+      return false;
     const xmlNode *data = Child(Child(frame, Ns::A, "graphic"), Ns::A, "graphicData");
     if (!data)
-      return;
+      return false;
     const std::string uri = Plain(data, "uri").value_or("");
-    if (const xmlNode *p = Child(data, Ns::Pic, "pic")) {
-      const xmlNode *fill = Child(p, Ns::Pic, "blipFill");
-      const xmlNode *blip = Child(fill, Ns::A, "blip");
-      pic.Part = ImagePart(Attr(blip, Ns::R, "embed"));
-      if (const xmlNode *crop = Child(fill, Ns::A, "srcRect")) {
-        auto frac = [&](const char *n) {
-          return std::clamp(static_cast<float>(Number(Plain(crop, n)).value_or(0)) / 100000.0f,
-                            0.0f, 0.95f);
-        };
-        pic.CropLeft = frac("l");
-        pic.CropTop = frac("t");
-        pic.CropRight = frac("r");
-        pic.CropBottom = frac("b");
-      }
-      if (pic.Part.empty())
-        pic.Label = "Picture";
-      AddPicture(std::move(pic), rp);
+    if (const xmlNode *pic = Child(data, Ns::Pic, "pic")) {
+      ReadPicture(pic, f);
+    } else if (const xmlNode *wsp = Child(data, Ns::WPS, "wsp")) {
+      ReadShape(wsp, f);
+    } else if (const xmlNode *group = Child(data, Ns::WPG, "wgp")) {
+      ReadGroup(group, Child(group, Ns::WPG, "grpSpPr"), f);
     } else if (uri.find("/chart") != std::string::npos) {
-      pic.Label = "Chart";
-      AddPicture(std::move(pic), rp);
+      f.Kind = FloatKind::Box;
+      f.Label = "Chart";
     } else if (uri.find("/diagram") != std::string::npos) {
-      pic.Label = "Diagram";
-      AddPicture(std::move(pic), rp);
+      f.Kind = FloatKind::Box;
+      f.Label = "Diagram";
+    } else {
+      return false;
     }
-    // Shapes and text boxes come with floating objects.
+    return f.Width > 0 && f.Height > 0;
+  }
+
+  void Drawing(const xmlNode *d, const RunProps &rp) {
+    if (!m_Current || !Visible() || rp.Hidden.value_or(false))
+      return;
+    if (const xmlNode *frame = Child(d, Ns::WP, "inline")) {
+      Float f;
+      if (!ReadGraphic(frame, f))
+        return;
+      Picture pic;
+      pic.Width = f.Width;
+      pic.Height = f.Height;
+      if (f.Kind == FloatKind::Picture && f.Rotation == 0 && !f.FlipH && !f.FlipV) {
+        pic.Part = f.Part;
+        pic.CropLeft = f.CropLeft;
+        pic.CropTop = f.CropTop;
+        pic.CropRight = f.CropRight;
+        pic.CropBottom = f.CropBottom;
+        pic.Label = f.Label;
+      } else {
+        f.Para = static_cast<uint32_t>(Here() - 1);
+        m_Body.Floats.push_back(std::move(f));
+        pic.Drawing = static_cast<int32_t>(m_Body.Floats.size() - 1);
+      }
+      AddPicture(std::move(pic), rp);
+      return;
+    }
+    const xmlNode *frame = Child(d, Ns::WP, "anchor");
+    if (!frame)
+      return;
+    Float f;
+    const size_t here = Here();
+    if (!ReadGraphic(frame, f))
+      return;
+    m_Current = &m_Body.Paragraphs[here - 1]; // Text boxes add paragraphs
+    f.Para = static_cast<uint32_t>(here - 1);
+    if (auto behind = Plain(frame, "behindDoc"))
+      f.Behind = IsTrue(*behind);
+    auto dist = [&](const char *name, float &to) {
+      if (auto v = Number(Plain(frame, name)))
+        to = EmuToPoints(*v);
+    };
+    dist("distL", f.DistLeft);
+    dist("distR", f.DistRight);
+    dist("distT", f.DistTop);
+    dist("distB", f.DistBottom);
+    if (Child(frame, Ns::WP, "wrapTopAndBottom"))
+      f.Wrapping = Wrap::TopBottom;
+    else if (Child(frame, Ns::WP, "wrapSquare") || Child(frame, Ns::WP, "wrapTight") ||
+             Child(frame, Ns::WP, "wrapThrough"))
+      f.Wrapping = Wrap::Square;
+
+    auto simple = Plain(frame, "simplePos");
+    if (simple && IsTrue(*simple)) {
+      const xmlNode *pos = Child(frame, Ns::WP, "simplePos");
+      f.RelH = HRelative::Page;
+      f.RelV = VRelative::Page;
+      f.X = EmuToPoints(Number(Plain(pos, "x")).value_or(0));
+      f.Y = EmuToPoints(Number(Plain(pos, "y")).value_or(0));
+    } else {
+      if (const xmlNode *h = Child(frame, Ns::WP, "positionH")) {
+        const std::string rel = Plain(h, "relativeFrom").value_or("column");
+        f.RelH = rel == "page"                                      ? HRelative::Page
+                 : rel == "margin"                                  ? HRelative::Margin
+                 : rel == "character"                               ? HRelative::Character
+                 : rel == "leftMargin" || rel == "insideMargin"     ? HRelative::LeftMargin
+                 : rel == "rightMargin" || rel == "outsideMargin"   ? HRelative::RightMargin
+                                                                    : HRelative::Column;
+        if (const xmlNode *off = Child(h, Ns::WP, "posOffset"))
+          f.X = EmuToPoints(Number(TextOf(off)).value_or(0));
+        else if (const xmlNode *al = Child(h, Ns::WP, "align")) {
+          const std::string a = TextOf(al);
+          f.AlignH = a == "center" ? 1 : (a == "right" || a == "outside") ? 2 : 0;
+        }
+      }
+      if (const xmlNode *v = Child(frame, Ns::WP, "positionV")) {
+        const std::string rel = Plain(v, "relativeFrom").value_or("paragraph");
+        f.RelV = rel == "page"                                    ? VRelative::Page
+                 : rel == "margin"                                ? VRelative::Margin
+                 : rel == "line"                                  ? VRelative::Line
+                 : rel == "topMargin" || rel == "insideMargin"    ? VRelative::TopMargin
+                 : rel == "bottomMargin" || rel == "outsideMargin" ? VRelative::BottomMargin
+                                                                  : VRelative::Paragraph;
+        if (const xmlNode *off = Child(v, Ns::WP, "posOffset"))
+          f.Y = EmuToPoints(Number(TextOf(off)).value_or(0));
+        else if (const xmlNode *al = Child(v, Ns::WP, "align")) {
+          const std::string a = TextOf(al);
+          f.AlignV = a == "center" ? 1 : (a == "bottom" || a == "outside") ? 2 : 0;
+        }
+      }
+    }
+    m_Body.Floats.push_back(std::move(f));
+    m_Current->Floats.push_back(static_cast<uint32_t>(m_Body.Floats.size() - 1));
   }
 
   // An old-style (VML) picture: v:shape with v:imagedata.
@@ -813,8 +1488,12 @@ private:
       const xmlNode *image = Child(c, Ns::V, "imagedata");
       if (!image)
         continue;
-      Picture pic;
       const std::string style = Plain(c, "style").value_or("");
+      // Positioned ones are left for now: they'd land in the middle of the
+      // text.
+      if (style.find("position:absolute") != std::string::npos)
+        continue;
+      Picture pic;
       pic.Width = StyleLength(style, "width");
       pic.Height = StyleLength(style, "height");
       pic.Part = ImagePart(Attr(image, Ns::R, "id"));
@@ -824,25 +1503,26 @@ private:
     }
   }
 
-  struct Field {
-    bool Separated = false;
-    std::string Instr, Target;
-    size_t In = 0; // Here() when it was separated
-    uint32_t Start = 0;
-  };
-
   const Package &m_Package;
   Body &m_Body;
-  std::string m_Part;
+  std::string m_Main, m_Part;
   Theme m_Theme;
   Styles m_Styles;
   Numbering m_Numbering;
+  Notes m_Footnotes, m_Endnotes;
+  std::map<std::string, int32_t> m_PartStories;
+  bool m_InMain = false;
+  DOCX::Blocks *m_Out = nullptr;
   Paragraph *m_Current = nullptr;
   RunProps m_ParaRun;
   std::vector<Field> m_Fields;
   std::vector<std::string> m_PendingAnchors;
+  std::vector<ParaProps> m_TablePara; // Tables' formatting, outermost first
+  std::vector<RunProps> m_TableRun;
+  int32_t m_Backdrop = -1; // What's behind the text being read: a cell's shading, a shape's fill
   uint32_t m_SectionIndex = 0;
-  int m_Footnotes = 0, m_Endnotes = 0;
+  int m_FootnoteCount = 0, m_EndnoteCount = 0;
+  std::string m_NoteMark;
 };
 
 bool ReadBody(const Package &package, Body &out, std::string &message) {

@@ -8,9 +8,11 @@
 #include <string>
 #include <vector>
 
-// A Word document's body as paragraphs to lay out: their text with its
-// formatting worked out (styles applied), pictures, links and bookmarks,
-// and the sections that say how big the pages are.
+// A Word document as things to lay out. Text is in "stories": the main
+// one, each header and footer, each footnote, each text box. A story is a
+// list of blocks, paragraphs and tables, and a table's cells hold blocks of
+// their own. Every paragraph and table of every story is kept in one list
+// (Body::Paragraphs, Body::Tables) and blocks point into them.
 namespace DOCX {
 
 // A run of text in one look, with every property decided.
@@ -28,14 +30,16 @@ struct Span {
   float Scale = 1.0f;           // Superscript and subscript are smaller
 };
 
-// A picture in the text, standing in for one character (U+FFFC).
+// Something in the text standing in for one character (U+FFFC): a picture,
+// or a drawing (a shape, a group, a text box) that is laid out in line.
 struct Picture {
   uint32_t At = 0;     // Byte of its character
   std::string Part;    // Its part in the package; empty draws a box
   float Width = 0, Height = 0; // Points
   // Cropped: fractions taken off each side of the picture.
   float CropLeft = 0, CropTop = 0, CropRight = 0, CropBottom = 0;
-  std::string Label; // What an empty box is ("Chart")
+  std::string Label;   // What an empty box is ("Chart")
+  int32_t Drawing = -1; // A drawing (Body::Floats) shown here instead
 };
 
 struct Link {
@@ -48,11 +52,19 @@ struct Anchor {
   std::string Name; // A bookmark's name
 };
 
-struct Section {
-  float Width = 612, Height = 792;           // Points
-  float Top = 72, Bottom = 72, Left = 72, Right = 72; // Margins
-  enum class Start : uint8_t { NextPage, Continuous, OddPage, EvenPage };
-  Start Begin = Start::NextPage;
+// A footnote or endnote's mark in the text, and its story.
+struct NoteRef {
+  uint32_t At = 0;
+  uint32_t Story = 0;
+  bool Endnote = false;
+};
+
+// A field whose text depends on the page it's on: Word's saved text is in
+// the paragraph, and it's put in again for each page drawn.
+enum class FieldKind : uint8_t { Page, NumPages, SectionPages };
+struct PageField {
+  uint32_t Start = 0, End = 0;
+  FieldKind Kind = FieldKind::Page;
 };
 
 struct Paragraph {
@@ -61,6 +73,9 @@ struct Paragraph {
   std::vector<Picture> Pictures;
   std::vector<Link> Links;
   std::vector<Anchor> Anchors;
+  std::vector<NoteRef> Notes;
+  std::vector<PageField> Fields;
+  std::vector<uint32_t> Floats; // Drawings anchored here (Body::Floats)
 
   std::string Style; // Its paragraph style's id
   Align Alignment = Align::Start;
@@ -75,6 +90,7 @@ struct Paragraph {
   bool Continued = false;
   int Outline = -1; // A heading's level, 0 the highest; -1 for body text
   int32_t Shading = -1;
+  BorderSet Borders; // Only those that are shown
   std::vector<TabStop> Tabs;
   uint32_t Lead = 0; // Bytes at the start that are its list marker
 
@@ -82,16 +98,140 @@ struct Paragraph {
   // this height.
   std::string MarkFont;
   float MarkSize = 11.0f;
-  uint32_t Section = 0; // Index into Body::Sections
+  uint32_t Section = 0; // The main story's section it's in
 };
+
+enum class BlockKind : uint8_t { Paragraph, Table };
+struct Block {
+  BlockKind Kind = BlockKind::Paragraph;
+  uint32_t Index = 0; // Into Body::Paragraphs or Body::Tables
+};
+using Blocks = std::vector<Block>;
+
+enum class VAlign : uint8_t { Top, Center, Bottom };
+
+struct Cell {
+  Blocks Content;
+  uint32_t Column = 0; // The first grid column it covers
+  uint32_t Span = 1;   // How many it covers
+  // Merged with the cells below: the first holds the text, the rest are
+  // carried on from it.
+  enum class Merge : uint8_t { None, Start, Continue };
+  Merge Vertical = Merge::None;
+  Border Top, Left, Bottom, Right; // Worked out from the table and its style
+  int32_t Shading = -1;
+  float MarginTop = 0, MarginBottom = 0, MarginLeft = 5.4f, MarginRight = 5.4f;
+  VAlign Valign = VAlign::Top;
+};
+
+struct Row {
+  std::vector<Cell> Cells;
+  float Height = 0;   // Points; 0 for as tall as its text
+  bool Exact = false; // Height is exact, not at least
+  bool Header = false;    // Repeated at the top of each page the table is on
+  bool CantSplit = false; // Kept on one page
+};
+
+struct Table {
+  std::vector<float> Grid; // Column widths, points
+  std::vector<Row> Rows;
+  float Indent = 0; // From the margin
+  Align Alignment = Align::Start;
+  uint32_t Section = 0;
+};
+
+// A drawing anchored to a paragraph and placed on the page by its own
+// position (floating), or one laid out in the text.
+enum class FloatKind : uint8_t { Picture, Shape, Group, Box };
+enum class Wrap : uint8_t { None, TopBottom, Square };
+enum class HRelative : uint8_t { Page, Margin, Column, Character, LeftMargin, RightMargin };
+enum class VRelative : uint8_t { Page, Margin, Paragraph, Line, TopMargin, BottomMargin };
+enum class Geometry : uint8_t {
+  Rect,
+  RoundRect,
+  Ellipse,
+  Line,
+  Triangle,
+  Diamond,
+  RightArrow,
+  LeftArrow,
+  UpArrow,
+  DownArrow,
+};
+
+struct Float {
+  FloatKind Kind = FloatKind::Picture;
+  uint32_t Para = 0; // The paragraph it's anchored to
+
+  // Where: from what, by how much, or aligned in it (-1 not aligned; 0 left
+  // or top, 1 centre, 2 right or bottom).
+  HRelative RelH = HRelative::Column;
+  VRelative RelV = VRelative::Paragraph;
+  float X = 0, Y = 0;
+  int8_t AlignH = -1, AlignV = -1;
+  float Width = 0, Height = 0;
+  Wrap Wrapping = Wrap::None;
+  float DistLeft = 9, DistRight = 9, DistTop = 0, DistBottom = 0;
+  bool Behind = false; // Behind the text, not in front
+
+  // A picture.
+  std::string Part;
+  float CropLeft = 0, CropTop = 0, CropRight = 0, CropBottom = 0;
+  std::string Label; // A box: what it stands for ("Chart")
+
+  // A shape: its outline, fill and line (-1 for none), turned and flipped.
+  Geometry Shape = Geometry::Rect;
+  int32_t Fill = -1, Line = -1;
+  float LineWidth = 0.75f;
+  float Rotation = 0; // Degrees clockwise
+  bool FlipH = false, FlipV = false;
+  // Its text (a text box): a story, inset from the edges, at the top,
+  // middle or bottom.
+  int32_t Story = -1;
+  float InsetLeft = 7.2f, InsetTop = 3.6f, InsetRight = 7.2f, InsetBottom = 3.6f;
+  VAlign TextAnchor = VAlign::Top;
+
+  // A group's drawings: X, Y, Width and Height in the group's box.
+  std::vector<Float> Children;
+};
+
+struct Story {
+  Blocks Content;
+};
+
+struct Section {
+  float Width = 612, Height = 792;           // Points
+  float Top = 72, Bottom = 72, Left = 72, Right = 72; // Margins
+  float HeaderDistance = 36, FooterDistance = 36;     // From the page's edges
+  enum class Start : uint8_t { NextPage, Continuous, OddPage, EvenPage };
+  Start Begin = Start::NextPage;
+  // Stories (Body::Stories) for every page, the first, and even pages; -1
+  // carries on the previous section's.
+  int32_t Header[3] = {-1, -1, -1}, Footer[3] = {-1, -1, -1};
+  bool TitlePage = false; // The first page has its own header and footer
+  int PageStart = -1;     // Page numbers start again here; -1 carries on
+  std::string PageFormat = "decimal";
+  BorderSet PageBorders;
+  bool BordersFromText = false; // Measured from the text, not the page's edge
+};
+
+enum HeaderKind { DefaultHeader = 0, FirstHeader = 1, EvenHeader = 2 };
 
 struct Body {
+  Blocks Main;
   std::vector<Paragraph> Paragraphs;
+  std::vector<Table> Tables;
+  std::vector<Float> Floats;
+  std::vector<Story> Stories;
   std::vector<Section> Sections; // At least one
+  std::vector<uint32_t> Endnotes; // Their stories, in the order they're referred to
   float DefaultTab = 36.0f;      // Points between default tab stops
+  bool EvenHeaders = false;      // Even pages have their own headers
+  int Compatibility = 15;        // Word's version the layout follows (15 is 2013+)
 };
 
-// Reads the document's main part. False with a message if it can't be read.
+// Reads the document's main part and what it uses. False with a message if
+// it can't be read.
 bool ReadBody(const Package &package, Body &out, std::string &message);
 
 } // namespace DOCX

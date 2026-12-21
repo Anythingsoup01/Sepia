@@ -21,6 +21,8 @@ enum class Ns : uint8_t {
   MC,  // Markup compatibility (mc:AlternateContent)
   V,   // VML, the old way of drawing
   M,   // Office Math
+  WPS, // Word's shapes (wps:wsp), text boxes in them
+  WPG, // Word's groups of shapes
   Other,
 };
 

@@ -5,9 +5,12 @@ target_sources(DOCXModule PRIVATE
 src/DOCX/Content.cpp
 src/DOCX/DOCXDocument.cpp
 src/DOCX/Exports.cpp
+src/DOCX/Layout.cpp
 src/DOCX/Numbering.cpp
 src/DOCX/Package.cpp
+src/DOCX/Paginate.cpp
 src/DOCX/Pictures.cpp
+src/DOCX/Render.cpp
 src/DOCX/Styles.cpp
 src/DOCX/Xml.cpp
 src/DOCX/Content.h
@@ -15,6 +18,7 @@ src/DOCX/DOCXDocument.h
 src/DOCX/Numbering.h
 src/DOCX/Package.h
 src/DOCX/Styles.h
+src/DOCX/Units.h
 src/DOCX/Xml.h
 )
 
