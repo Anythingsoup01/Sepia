@@ -19,8 +19,6 @@ ${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/Css.h
 ${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/EPUBDocument.cpp
 ${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/EPUBDocument.h
 ${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/Pictures.cpp
-${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/Zip.cpp
-${PROJECT_SOURCE_DIR}/Modules/EPUB/src/EPUB/Zip.h
 )
 
 target_include_directories(EPUBEditModule PRIVATE

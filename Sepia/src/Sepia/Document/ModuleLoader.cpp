@@ -74,6 +74,11 @@ ModuleLoader::ModuleLoader() {
   m_Modules.push_back(
       {"EPUB", "E-books", {".epub"}, {"EPUBModule", {}},
        {"EPUBEditModule", {}}});
+  m_Modules.push_back({"Word",
+                       "Word documents",
+                       {".docx", ".docm", ".dotx", ".dotm"},
+                       {"DOCXModule", {}},
+                       {}});
 
   // Where to look for module libraries, in order:
   //  1. SEPIA_MODULE_PATH, colon separated, to test other builds

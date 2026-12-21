@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DocumentCore/Module.h"
-#include "EPUB/Zip.h"
+#include "DocumentCore/Zip.h"
 
 #include <map>
 #include <string>
@@ -14,6 +14,10 @@ typedef struct _xmlNode xmlNode;
 // contents. Paths are as in the archive ("OEBPS/text/ch1.xhtml"); targets
 // add a fragment ("OEBPS/text/ch1.xhtml#part2").
 namespace EPUB {
+
+using DocumentCore::Zip;
+using DocumentCore::ZipRaw;
+using DocumentCore::ZipWriter;
 
 struct TocEntry {
   std::string Title;

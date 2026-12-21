@@ -1,4 +1,4 @@
-#include "EPUB/Zip.h"
+#include "DocumentCore/Zip.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace EPUB {
+namespace DocumentCore {
 
 // Unpacked files bigger than this aren't read: a damaged or hostile archive
 // could claim anything.
@@ -260,4 +260,4 @@ bool ZipWriter::Finish(std::string &out) {
   return true;
 }
 
-} // namespace EPUB
+} // namespace DocumentCore

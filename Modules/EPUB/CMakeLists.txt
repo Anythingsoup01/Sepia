@@ -8,12 +8,10 @@ src/EPUB/Css.cpp
 src/EPUB/EPUBDocument.cpp
 src/EPUB/Exports.cpp
 src/EPUB/Pictures.cpp
-src/EPUB/Zip.cpp
 src/EPUB/Book.h
 src/EPUB/Content.h
 src/EPUB/Css.h
 src/EPUB/EPUBDocument.h
-src/EPUB/Zip.h
 )
 
 target_include_directories(EPUBModule PRIVATE

@@ -28,6 +28,8 @@ add_subdirectory(Modules/EPUB)
 
 add_subdirectory(Modules/EPUBEdit)
 
+add_subdirectory(Modules/DOCX)
+
 add_subdirectory(vendor/nativefiledialog-extended)
 
 add_subdirectory(Sepia)

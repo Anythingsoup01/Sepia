@@ -9,8 +9,8 @@
 #include <vector>
 
 // Reading files out of a zip archive (an EPUB is one), from the file as
-// they're wanted, and writing one.
-namespace EPUB {
+// they're wanted, and writing one. EPUB books and Office files are zips.
+namespace DocumentCore {
 
 // A file in an archive as it's stored, for copying it to another without
 // unpacking it.
@@ -73,4 +73,4 @@ private:
   bool m_TooBig = false;
 };
 
-} // namespace EPUB
+} // namespace DocumentCore

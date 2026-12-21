@@ -21,8 +21,6 @@ Project = {
 		"${WORKSPACEDIR}/Modules/EPUB/src/EPUB/EPUBDocument.cpp",
 		"${WORKSPACEDIR}/Modules/EPUB/src/EPUB/EPUBDocument.h",
 		"${WORKSPACEDIR}/Modules/EPUB/src/EPUB/Pictures.cpp",
-		"${WORKSPACEDIR}/Modules/EPUB/src/EPUB/Zip.cpp",
-		"${WORKSPACEDIR}/Modules/EPUB/src/EPUB/Zip.h",
 	},
 
 	includedirs = {
