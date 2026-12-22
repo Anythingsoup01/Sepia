@@ -244,3 +244,11 @@ Sepia is distributed in the hope that it will be useful, but without any warrant
 [Ferret](https://github.com/Anythingsoup01/Ferret), the framework Sepia is built on, has its own license (Apache-2.0). The libraries Sepia uses, such as Poppler, qpdf, Pango, HarfBuzz, GTK, libheif, librsvg, Dear ImGui and GLFW, keep their own licenses too.
 
 The books in the screenshots are public-domain Project Gutenberg editions.
+
+### Disclosure
+
+AI was used strictly for determining what libraries and software design would best suite what I was wanting for this project.
+
+AI was also used to help generate commit messages and setup releases, it's not much of an excuse but I completely suck at jotting down in detail what I do across dozens of files with up to thousands of lines for some features.
+
+Thank you for your understanding on this matter!
