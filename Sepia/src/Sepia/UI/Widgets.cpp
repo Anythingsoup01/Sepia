@@ -158,10 +158,13 @@ void Separator() {
 }
 
 bool ColorButton(const char *id, const char *icon, const char *tooltip,
-                 uint32_t &color, std::span<const uint32_t> colors) {
+                 uint32_t &color, std::span<const uint32_t> colors,
+                 const char *noneLabel, bool *none) {
   ImGui::PushID(id);
   const float side = ImGui::GetFrameHeight();
   bool picked = false;
+  if (none)
+    *none = false;
 
   // The icon with the colour as a bar under it, like an office suite's font
   // colour button: clicking it applies the shown colour again.
@@ -190,6 +193,15 @@ bool ColorButton(const char *id, const char *icon, const char *tooltip,
   if (open)
     ImGui::OpenPopup("##palette");
   if (ImGui::BeginPopup("##palette")) {
+    if (noneLabel) {
+      if (ImGui::Selectable(noneLabel)) {
+        if (none)
+          *none = true;
+        picked = true;
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::Separator();
+    }
     int column = 0;
     for (uint32_t c : colors) {
       ImGui::PushID(static_cast<int>(c));

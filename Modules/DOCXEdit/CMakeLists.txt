@@ -4,13 +4,22 @@ set_property(TARGET DOCXEditModule PROPERTY CXX_STANDARD 20)
 target_sources(DOCXEditModule PRIVATE
 src/DOCXEdit/DOCXEditModule.cpp
 src/DOCXEdit/DOCXTemplates.cpp
+src/DOCXEdit/EditChart.cpp
 src/DOCXEdit/EditDocument.cpp
+src/DOCXEdit/EditFormat.cpp
+src/DOCXEdit/EditLinks.cpp
+src/DOCXEdit/EditNotes.cpp
+src/DOCXEdit/EditPicture.cpp
+src/DOCXEdit/EditSection.cpp
+src/DOCXEdit/EditTable.cpp
 src/DOCXEdit/EditText.cpp
 src/DOCXEdit/Wml.cpp
 src/DOCXEdit/DOCXEditDocument.h
 src/DOCXEdit/DOCXTemplates.h
 src/DOCXEdit/EditDocument.h
 src/DOCXEdit/Wml.h
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.cpp
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Content.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Content.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/DOCXDocument.cpp

@@ -41,11 +41,12 @@ void Append(xmlNode *n, xmlNode *parent);
 void WatchRemoved(std::vector<xmlNode *> *into);
 void Remove(xmlNode *n); // Unlinked and freed
 
-// Properties: a w:r's w:rPr, a w:p's w:pPr. Made (as the first child, where
+// Properties: a w:r's w:rPr, a w:p's w:pPr (a cell's, row's or table's
+// too). Made (as the first child, where
 // they belong) if make.
 xmlNode *Properties(xmlNode *element, bool make);
-// One property in a run's or paragraph's properties: found, or made in its
-// place in the order Word requires (it rejects files with them out of
+// One property in a run's, paragraph's, cell's, table's or section's
+// properties: found, or made in its place in the order Word requires (it rejects files with them out of
 // order).
 xmlNode *Property(xmlNode *properties, const char *name);
 void RemoveProperty(xmlNode *properties, const char *name);
@@ -74,5 +75,17 @@ xmlNode *SplitBefore(xmlNode *node, xmlNode *top);
 
 // Serialized as Word writes it: UTF-8 with a standalone declaration.
 std::string Serialize(xmlDoc *doc);
+// The w:t under element whose text has text in it.
+xmlNode *FindText(xmlNode *element, const std::string &text);
+// Text put in a paragraph where it can go (as a marker no document has),
+// found again and replaced by an element in its run: how a break or a
+// picture goes in at an offset.
+inline const std::string &Marker() {
+  static const std::string marker = "\xEE\x80\x80\xEE\x80\x81\xEE\x80\x82";
+  return marker;
+}
+// Takes the marker out of the w:t holding it, with node in its place.
+// False if it isn't there.
+bool ReplaceMarker(xmlNode *paragraph, xmlNode *node);
 
 } // namespace DOCXEdit::Wml

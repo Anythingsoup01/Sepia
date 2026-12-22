@@ -35,8 +35,14 @@ public:
 
   const DocumentCore::Zip &Files() const { return m_Zip; }
   std::optional<std::string> Read(const std::string &part) const {
+    if (auto it = m_Added.find(part); it != m_Added.end())
+      return it->second;
     return m_Zip.Read(part);
   }
+  // For an editor: a part that isn't in the archive yet (a picture put in),
+  // read from here on until the package is opened again.
+  void Add(const std::string &part, std::string bytes) { m_Added[part] = std::move(bytes); }
+  const std::map<std::string, std::string> &Added() const { return m_Added; }
 
   // The document's main part ("word/document.xml").
   const std::string &MainPart() const { return m_Main; }
@@ -64,6 +70,7 @@ private:
   std::string m_Main;
   mutable std::map<std::string, Relationships> m_Relationships;
   std::function<xmlDoc *(const std::string &part)> m_Kept;
+  std::map<std::string, std::string> m_Added;
 };
 
 // A part's XML, for reading: an editor's kept document, or parsed now and

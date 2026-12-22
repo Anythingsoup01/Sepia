@@ -37,9 +37,17 @@ void Separator();
 // A section's tab, a word that's underlined while chosen. True when clicked.
 bool Tab(const char *label, bool active, float padding = -1.0f);
 // An icon over a bar of the current colour, with an arrow opening a palette
-// of colors. Returns true, with color set, when one is picked.
+// of colors. Returns true, with color set, when one is picked. With
+// noneLabel, the palette also offers no colour at all ("Automatic"); that
+// sets *none (which is false for a colour).
 bool ColorButton(const char *id, const char *icon, const char *tooltip,
-                 uint32_t &color, std::span<const uint32_t> colors);
+                 uint32_t &color, std::span<const uint32_t> colors,
+                 const char *noneLabel = nullptr, bool *none = nullptr);
+
+// Font sizes offered, in points, as office suites offer them.
+inline constexpr float FontSizes[] = {6,  7,  8,  9,  10, 10.5f, 11, 12, 13,
+                                      14, 15, 16, 18, 20, 22,    24, 26, 28,
+                                      32, 36, 40, 44, 48, 54,    60, 66, 72};
 
 ImU32 ToImColor(uint32_t rgb, uint8_t alpha = 255);
 

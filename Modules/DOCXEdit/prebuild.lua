@@ -13,6 +13,8 @@ Project = {
 	files = {
 		"src/**.cpp",
 		"src/**.h",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.cpp",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Content.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Content.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/DOCXDocument.cpp",

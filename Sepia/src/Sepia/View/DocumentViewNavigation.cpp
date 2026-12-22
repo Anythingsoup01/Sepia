@@ -393,6 +393,32 @@ void DocumentView::DrawFindBar() {
     FindNext(false);
   ImGui::SameLine();
   ImGui::Checkbox("Match case", &m_Find.MatchCase);
+  // Writing: what to put in its place.
+  if (IsWriting() && m_Flow) {
+    ImGui::SameLine(0.0f, font);
+    ImGui::SetNextItemWidth(font * 12.0f);
+    const bool replaceEnter = ImGui::InputTextWithHint(
+        "##replace", "Replace with", m_ReplaceWith, sizeof(m_ReplaceWith),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::Replace, "Replace",
+                                 "Replace the selected match and find the next (Enter in the box)",
+                                 false, m_Find.Query[0] != 0) ||
+        replaceEnter) {
+      FlowReplaceOne();
+      if (replaceEnter)
+        ImGui::SetKeyboardFocusHere(-1);
+    }
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::Replace, "Replace All", "Replace every match at once",
+                                 false, m_Find.Query[0] != 0))
+      FlowReplaceAll();
+    if (!m_ReplaceMessage.empty()) {
+      ImGui::SameLine();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextDisabled("%s", m_ReplaceMessage.c_str());
+    }
+  }
 
   // How many, and how far the search has got.
   ImGui::SameLine(0.0f, font);
@@ -519,9 +545,15 @@ void DocumentView::CopySelection() {
 
 void DocumentView::SelectAllText() {
   if (IsWriting()) {
-    const DocumentCore::TextPosition end =
-        m_Flow->Move({0, 0}, DocumentCore::CaretMove::End, 0.0f);
-    m_FlowCursor = FlowCursor{{0, 0}, end};
+    // The caret's story: the body, or the header or note it's in.
+    const DocumentCore::TextPosition from = m_FlowCursor ? m_FlowCursor->Caret
+                                                         : DocumentCore::TextPosition{};
+    std::unique_lock pause = m_Worker->Pause();
+    const DocumentCore::TextPosition start =
+        m_Flow->Move(from, DocumentCore::CaretMove::Start, 0.0f);
+    const DocumentCore::TextPosition end = m_Flow->Move(from, DocumentCore::CaretMove::End, 0.0f);
+    pause.unlock();
+    m_FlowCursor = FlowCursor{start, end};
     FlowCaretChanged();
     return;
   }

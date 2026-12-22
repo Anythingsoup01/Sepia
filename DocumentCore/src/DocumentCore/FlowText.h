@@ -4,6 +4,7 @@
 #include "DocumentCore/PageItem.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,11 +44,118 @@ enum class ParagraphKind : uint8_t {
   Other,    // Something else (a smaller heading, a table row...)
 };
 
-// How the text at a place looks.
+enum class TextScript : uint8_t { Normal, Superscript, Subscript };
+
+// How the text at a place looks. Past Kind, Align, Bold and Italic, only a
+// document with EditFeature_RichText fills it in.
 struct FlowStyle {
   ParagraphKind Kind = ParagraphKind::Body;
   TextAlign Align = TextAlign::Left;
   bool Bold = false, Italic = false;
+
+  bool Underline = false, Strike = false;
+  TextScript Script = TextScript::Normal;
+  std::string Font; // The typeface ("Calibri")
+  float Size = 0;   // Points
+  std::optional<uint32_t> Color;     // 0xRRGGBB; none is automatic
+  std::optional<uint32_t> Highlight; // 0xRRGGBB; none is no highlight
+  // The paragraph: its style, as the document names it ("Heading 1"), its
+  // line spacing (a multiple of single; 0 for an exact height), the space
+  // before and after it (points) and its list level (-1 if it's in none).
+  std::string Style;
+  float LineSpacing = 1.0f;
+  float SpaceBefore = 0, SpaceAfter = 0;
+  int ListLevel = -1;
+};
+
+// A change to how text looks (EditFeature_RichText): only what Set names.
+struct TextFormat {
+  enum Field : uint32_t {
+    SetUnderline = 1 << 0,
+    SetStrike = 1 << 1,
+    SetScript = 1 << 2,
+    SetFont = 1 << 3,
+    SetSize = 1 << 4,
+    SetColor = 1 << 5,
+    SetHighlight = 1 << 6,
+    SetBold = 1 << 7,
+    SetItalic = 1 << 8,
+  };
+  uint32_t Set = 0;
+  bool Bold = false, Italic = false, Underline = false, Strike = false;
+  TextScript Script = TextScript::Normal;
+  std::string Font;
+  float Size = 0;
+  std::optional<uint32_t> Color;     // None: automatic
+  std::optional<uint32_t> Highlight; // None: no highlight
+};
+
+// A change to paragraphs (EditFeature_RichText): only what Set names.
+struct ParagraphFormat {
+  enum Field : uint32_t {
+    SetLineSpacing = 1 << 0,
+    SetSpaceBefore = 1 << 1,
+    SetSpaceAfter = 1 << 2,
+  };
+  uint32_t Set = 0;
+  float LineSpacing = 1.0f; // A multiple of single
+  float SpaceBefore = 0, SpaceAfter = 0; // Points
+};
+
+// Where text is in a table (EditFeature_Tables).
+struct TableCell {
+  uint32_t Row = 0, Column = 0;   // The cell's, from 0; columns of the table's grid
+  uint32_t Rows = 0, Columns = 0; // The table's
+  uint32_t Span = 1;              // Grid columns the cell covers
+};
+
+enum class TableEdit : uint8_t {
+  RowAbove,      // A row above the caret's (or the selection's first)
+  RowBelow,      // ... below its last
+  ColumnLeft,
+  ColumnRight,
+  DeleteRows,    // The rows the selection touches
+  DeleteColumns, // ... its columns
+  DeleteTable,
+  MergeCells,    // The cells the selection covers, one cell
+};
+
+// A field put in the text: what Word works out as the document is laid out.
+enum class FlowField : uint8_t {
+  PageNumber, // The page it's on
+  PageCount,  // How many pages there are
+};
+
+// A break put in the text in place of what's selected.
+enum class FlowBreak : uint8_t {
+  Line, // A new line in the same paragraph
+  Page, // What follows starts a page
+  // What follows is a new section (EditFeature_PageSetup), with a page
+  // setup, headers and footers of its own: on a new page, or the same one.
+  SectionNextPage,
+  SectionContinuous,
+};
+
+// A chart's kind, as a word processor offers them.
+enum class ChartType : uint8_t { Column, Bar, Line, Pie, Area, Scatter, Doughnut, Other };
+
+// What a chart shows: its numbers, Values[series][category] (NaN for
+// none), and its look.
+struct ChartData {
+  ChartType Type = ChartType::Column;
+  bool Stacked = false; // Bars, columns and areas on each other
+  std::string Title;    // Empty for none
+  bool Legend = true;
+  std::vector<std::string> Categories;
+  std::vector<std::string> Series;
+  std::vector<std::vector<double>> Values;
+};
+
+// A section's pages: their size and margins, in points.
+struct PageSetup {
+  float Width = 612, Height = 792;
+  float Top = 72, Bottom = 72, Left = 72, Right = 72;
+  bool FirstPageDifferent = false; // Its first page has its own header and footer
 };
 
 // Moving the caret.
@@ -131,10 +239,236 @@ public:
   virtual BookInfo GetInfo() = 0;
   virtual bool SetInfo(const BookInfo &info, std::string &error) = 0;
 
+  // Documents with EditFeature_RichText (a Word document): how text and
+  // paragraphs look, beyond the above. The others say they can't.
+  //
+  // How the text from..to looks. With nothing selected (from == to) it's
+  // how what's typed there next looks, until the caret goes elsewhere.
+  virtual bool SetTextFormat(TextPosition from, TextPosition to,
+                             const TextFormat &format, std::string &error) {
+    (void)from, (void)to, (void)format;
+    return RichTextOnly(error);
+  }
+  // The text from..to looks as its paragraph's style says.
+  virtual bool ClearFormatting(TextPosition from, TextPosition to,
+                               std::string &error) {
+    (void)from, (void)to;
+    return RichTextOnly(error);
+  }
+  // The document's paragraph styles, by name, in the order to offer them.
+  virtual std::vector<std::string> GetParagraphStyles() { return {}; }
+  virtual bool SetParagraphStyle(TextPosition from, TextPosition to,
+                                 const std::string &style, std::string &error) {
+    (void)from, (void)to, (void)style;
+    return RichTextOnly(error);
+  }
+  virtual bool SetParagraphFormat(TextPosition from, TextPosition to,
+                                  const ParagraphFormat &format,
+                                  std::string &error) {
+    (void)from, (void)to, (void)format;
+    return RichTextOnly(error);
+  }
+  // Indents the paragraphs from..to touch by steps (negative: outdents);
+  // a list item goes a level deeper or back up instead.
+  virtual bool ChangeIndent(TextPosition from, TextPosition to, int steps,
+                            std::string &error) {
+    (void)from, (void)to, (void)steps;
+    return RichTextOnly(error);
+  }
+  // Replaces from..to with a break; caret is where the caret goes after it.
+  virtual bool InsertBreak(TextPosition from, TextPosition to, FlowBreak what,
+                           TextPosition &caret, std::string &error) {
+    (void)from, (void)to, (void)what, (void)caret;
+    return RichTextOnly(error);
+  }
+
+  // Documents with EditFeature_Tables. A table is made, changed and taken
+  // apart here; its cells' text is edited as any other.
+  //
+  // The cell at is in (the innermost, in a table in a table). False outside
+  // tables.
+  virtual bool TableAt(TextPosition at, TableCell &out) {
+    (void)at, (void)out;
+    return false;
+  }
+  // The text of the cell step cells on from at's, in reading order (row by
+  // row): where it starts and ends. False past the table's first or last.
+  virtual bool CellText(TextPosition at, int step, TextPosition &start, TextPosition &end) {
+    (void)at, (void)step, (void)start, (void)end;
+    return false;
+  }
+  // A table of empty cells at the caret, as wide as the text; the caret
+  // goes in its first cell.
+  virtual bool InsertTable(TextPosition at, uint32_t rows, uint32_t columns,
+                           TextPosition &caret, std::string &error) {
+    (void)at, (void)rows, (void)columns, (void)caret;
+    return TablesOnly(error);
+  }
+  // A change to the table from..to is in; caret is where the caret goes.
+  virtual bool EditTable(TextPosition from, TextPosition to, TableEdit what,
+                         TextPosition &caret, std::string &error) {
+    (void)from, (void)to, (void)what, (void)caret;
+    return TablesOnly(error);
+  }
+  // The background of the cells from..to touch; none: no colour.
+  virtual bool SetCellShading(TextPosition from, TextPosition to,
+                              std::optional<uint32_t> color, std::string &error) {
+    (void)from, (void)to, (void)color;
+    return TablesOnly(error);
+  }
+
+  // Documents with EditFeature_Pictures. A picture is a character of the
+  // text (deleted, cut and moved as one).
+  //
+  // A picture from a file (PNG, JPEG, GIF or BMP) in place of from..to, at
+  // its own size but no wider than the text; caret goes after it.
+  virtual bool InsertPicture(TextPosition from, TextPosition to, const std::string &path,
+                             TextPosition &caret, std::string &error) {
+    (void)from, (void)to, (void)path, (void)caret;
+    return PicturesOnly(error);
+  }
+  // The picture that is the character at at: its size, in points. False if
+  // that character isn't one.
+  virtual bool PictureAt(TextPosition at, float &width, float &height) {
+    (void)at, (void)width, (void)height;
+    return false;
+  }
+  virtual bool SetPictureSize(TextPosition at, float width, float height, std::string &error) {
+    (void)at, (void)width, (void)height;
+    return PicturesOnly(error);
+  }
+
+  // Documents with EditFeature_Stories: notes, headers and footers, whose
+  // text is edited as the rest (positions count on past the body's
+  // paragraphs into theirs; moving the caret stays in one).
+  //
+  // A footnote (or endnote) referred to at the caret; caret goes into its
+  // text.
+  virtual bool InsertNote(TextPosition at, bool endnote, TextPosition &caret,
+                          std::string &error) {
+    (void)at, (void)endnote, (void)caret;
+    return StoriesOnly(error);
+  }
+  // Where the header (or footer) of at's part of the document starts: one
+  // made, empty, if it has none.
+  virtual bool GoToHeader(TextPosition at, bool footer, TextPosition &caret,
+                          std::string &error) {
+    (void)at, (void)footer, (void)caret;
+    return StoriesOnly(error);
+  }
+  virtual bool InsertField(TextPosition from, TextPosition to, FlowField what,
+                           TextPosition &caret, std::string &error) {
+    (void)from, (void)to, (void)what, (void)caret;
+    return StoriesOnly(error);
+  }
+
+  // Every match of find (in one paragraph; case ignored but for ASCII
+  // letters unless matchCase) replaced with with: count says how many. As
+  // one undo step where the document can.
+  virtual bool ReplaceAll(const std::string &find, const std::string &with, bool matchCase,
+                          uint32_t &count, std::string &error) {
+    count = 0;
+    if (find.empty())
+      return true;
+    auto lower = [](std::string s) {
+      for (char &c : s)
+        if (c >= 'A' && c <= 'Z')
+          c = static_cast<char>(c - 'A' + 'a');
+      return s;
+    };
+    const std::string needle = matchCase ? find : lower(find);
+    const uint32_t last = Move({~0u >> 1, 0}, CaretMove::End, 0.0f).Paragraph;
+    for (uint32_t k = last + 1; k-- > 0;) {
+      // From where its text starts (after a list's number).
+      const uint32_t base = Move({k, 0}, CaretMove::ParagraphStart, 0.0f).Offset;
+      const std::string text = GetText({k, base}, {k, ~0u >> 1});
+      const std::string hay = matchCase ? text : lower(text);
+      std::vector<size_t> found;
+      for (size_t at = hay.find(needle); at != std::string::npos;
+           at = hay.find(needle, at + needle.size()))
+        found.push_back(at);
+      for (auto it = found.rbegin(); it != found.rend(); ++it) {
+        TextPosition caret;
+        bool newStep = false;
+        const uint32_t at = base + static_cast<uint32_t>(*it);
+        if (!Replace({k, at}, {k, at + static_cast<uint32_t>(find.size())}, with, false, caret,
+                     newStep, error))
+          return count > 0;
+        ++count;
+      }
+    }
+    return true;
+  }
+
+  // Documents with EditFeature_Links: the link at a position (its target,
+  // a web address or "#bookmark", and where it starts and ends), and
+  // making from..to a link (an empty target takes links away).
+  virtual bool LinkAt(TextPosition at, std::string &target, TextPosition &start,
+                      TextPosition &end) {
+    (void)at, (void)target, (void)start, (void)end;
+    return false;
+  }
+  virtual bool SetLink(TextPosition from, TextPosition to, const std::string &target,
+                       std::string &error) {
+    (void)from, (void)to, (void)target;
+    error = "This kind of document can't have links added";
+    return false;
+  }
+
+  // Documents with EditFeature_Charts: a chart put in at the caret (one
+  // made up, to change), the chart that's the character at a position, and
+  // what it shows changed.
+  virtual bool InsertChart(TextPosition from, TextPosition to, ChartType type,
+                           TextPosition &caret, std::string &error) {
+    (void)from, (void)to, (void)type, (void)caret;
+    error = "This kind of document can't have charts added";
+    return false;
+  }
+  virtual bool ChartAt(TextPosition at, ChartData &out) {
+    (void)at, (void)out;
+    return false;
+  }
+  virtual bool SetChartData(TextPosition at, const ChartData &data, std::string &error) {
+    (void)at, (void)data;
+    error = "This kind of document can't have charts changed";
+    return false;
+  }
+
+  // Documents with EditFeature_PageSetup: the page setup of the section
+  // at a position, and setting it for the sections from..to (or all).
+  virtual bool GetPageSetup(TextPosition at, PageSetup &out) {
+    (void)at, (void)out;
+    return false;
+  }
+  virtual bool SetPageSetup(TextPosition from, TextPosition to, bool everywhere,
+                            const PageSetup &setup, std::string &error) {
+    (void)from, (void)to, (void)everywhere, (void)setup;
+    error = "This kind of document has no page setup to change";
+    return false;
+  }
+
   // How many undo steps edits have made so far: compared before and after
   // an edit, it says whether that edit made one (one that changed nothing,
   // or typing that joined the step before, didn't).
   virtual uint64_t GetStepCount() const = 0;
+
+protected:
+  static bool StoriesOnly(std::string &error) {
+    error = "This kind of document has no notes, headers or footers to edit";
+    return false;
+  }
+  static bool PicturesOnly(std::string &error) {
+    error = "This kind of document can't have pictures put in its text";
+    return false;
+  }
+  static bool TablesOnly(std::string &error) {
+    error = "This kind of document can't have tables";
+    return false;
+  }
+  static bool RichTextOnly(std::string &error) {
+    error = "This kind of document's text can't be formatted that way";
+    return false;
+  }
 };
 
 } // namespace DocumentCore

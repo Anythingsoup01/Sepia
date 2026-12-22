@@ -115,6 +115,7 @@ static bool StartsWith(const std::filesystem::path &path, const char *magic, siz
 bool Package::Open(const std::filesystem::path &path, OpenError &error,
                    std::string &message) {
   std::error_code ec;
+  m_Added.clear();
   if (!std::filesystem::exists(path, ec)) {
     error = OpenError::FileNotFound;
     return false;

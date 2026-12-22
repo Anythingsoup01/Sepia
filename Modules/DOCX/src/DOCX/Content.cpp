@@ -241,14 +241,14 @@ private:
   Section ReadSection(const xmlNode *sect) {
     Section s;
     if (const xmlNode *size = Child(sect, Ns::W, "pgSz")) {
-      if (auto w = Number(Attr(size, Ns::W, "w")); w && *w > 0)
+      if (auto w = Twips(Attr(size, Ns::W, "w")); w && *w > 0)
         s.Width = TwipsToPoints(*w);
-      if (auto h = Number(Attr(size, Ns::W, "h")); h && *h > 0)
+      if (auto h = Twips(Attr(size, Ns::W, "h")); h && *h > 0)
         s.Height = TwipsToPoints(*h);
     }
     if (const xmlNode *m = Child(sect, Ns::W, "pgMar")) {
       auto get = [&](const char *name, float &to) {
-        if (auto v = Number(Attr(m, Ns::W, name)))
+        if (auto v = Twips(Attr(m, Ns::W, name)))
           to = TwipsToPoints(std::labs(*v));
       };
       get("top", s.Top);
@@ -1119,6 +1119,7 @@ private:
       s.UnderColour = static_cast<int32_t>(*rp.UnderColour);
     const int32_t highlight = rp.Highlight.value_or(-1);
     s.Background = highlight >= 0 ? highlight : rp.Shading.value_or(-1);
+    s.AutoColour = !rp.Colour || rp.AutoColour.value_or(false);
     if (rp.Colour && !rp.AutoColour.value_or(false)) {
       s.Colour = *rp.Colour;
     } else {
@@ -1132,6 +1133,7 @@ private:
       }
     }
     const int8_t va = rp.VertAlign.value_or(0);
+    s.VertAlign = va;
     if (va != 0) {
       s.Scale = 0.65f;
       s.Rise = va > 0 ? s.Size * 0.33f : -s.Size * 0.08f;
@@ -1146,7 +1148,9 @@ private:
            a.Italic == b.Italic && a.Strike == b.Strike && a.SmallCaps == b.SmallCaps &&
            a.Caps == b.Caps && a.Under == b.Under && a.Colour == b.Colour &&
            a.Background == b.Background && a.UnderColour == b.UnderColour &&
-           a.Rise == b.Rise && a.Spacing == b.Spacing && a.Scale == b.Scale;
+           a.Rise == b.Rise && a.Spacing == b.Spacing && a.Scale == b.Scale &&
+           a.VertAlign == b.VertAlign &&
+           a.AutoColour == b.AutoColour;
   }
 
   // force: text made here (a list marker), shown even inside a field's
@@ -1395,6 +1399,19 @@ private:
     } else if (uri.find("/chart") != std::string::npos) {
       f.Kind = FloatKind::Box;
       f.Label = "Chart";
+      // Drawn from the numbers its part keeps.
+      if (auto id = Attr(Child(data, Ns::C, "chart"), Ns::R, "id")) {
+        const Relationships &rels = m_Package.RelationshipsOf(m_Part);
+        auto it = rels.find(*id);
+        if (it != rels.end() && !it->second.External) {
+          ParsedPart part(m_Package, it->second.Target);
+          Chart chart;
+          if (ReadChart(part.Doc(), m_Theme, chart)) {
+            m_Body.Charts.push_back(std::move(chart));
+            f.Chart = static_cast<int32_t>(m_Body.Charts.size() - 1);
+          }
+        }
+      }
     } else if (uri.find("/diagram") != std::string::npos) {
       f.Kind = FloatKind::Box;
       f.Label = "Diagram";

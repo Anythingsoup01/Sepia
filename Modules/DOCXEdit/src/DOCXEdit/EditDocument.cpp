@@ -47,8 +47,7 @@ std::unique_ptr<EditDocument> EditDocument::Open(const std::filesystem::path &pa
     return nullptr;
   }
   doc->Paginate();
-  doc->m_Editable.clear();
-  doc->MainParagraphs(doc->m_Body.Main, doc->m_Editable);
+  doc->FindEditable();
 #ifdef __GLIBC__
   malloc_trim(0);
 #endif
@@ -154,8 +153,58 @@ void EditDocument::Refresh() {
   m_LayoutAll = false;
   Wml::WatchRemoved(nullptr);
   Paginate();
+  FindEditable();
+}
+
+void EditDocument::FindEditable() {
   m_Editable.clear();
+  m_Stories.assign(1, 0);
   MainParagraphs(m_Body.Main, m_Editable);
+  for (const DOCX::Story &story : m_Body.Stories) {
+    const uint32_t start = static_cast<uint32_t>(m_Editable.size());
+    MainParagraphs(story.Content, m_Editable);
+    if (m_Editable.size() > start)
+      m_Stories.push_back(start);
+  }
+}
+
+uint32_t EditDocument::StoryStart(uint32_t k) const {
+  auto it = std::upper_bound(m_Stories.begin(), m_Stories.end(), k);
+  return it == m_Stories.begin() ? 0 : *(it - 1);
+}
+
+uint32_t EditDocument::StoryEnd(uint32_t k) const {
+  auto it = std::upper_bound(m_Stories.begin(), m_Stories.end(), k);
+  return it == m_Stories.end() ? Count() : *it;
+}
+
+void EditDocument::Order(TextPosition &from, TextPosition &to) const {
+  if (to < from)
+    std::swap(from, to);
+  from = Clamp(from);
+  to = Clamp(to);
+  const uint32_t end = StoryEnd(from.Paragraph);
+  if (to.Paragraph >= end && end > 0)
+    to = Clamp({end - 1, static_cast<uint32_t>(Para(end - 1).Text.size())});
+}
+
+std::string EditDocument::PartOf(const xmlNode *element) const {
+  if (element)
+    for (const auto &[part, doc] : m_Docs)
+      if (doc && doc == element->doc)
+        return part;
+  return MainPart();
+}
+
+void EditDocument::TouchFor(TextPosition from, TextPosition to) {
+  Order(from, to);
+  std::set<std::string> parts;
+  for (uint32_t k = from.Paragraph; k <= to.Paragraph && k < Count(); ++k)
+    parts.insert(PartOf(Para(k).Element));
+  if (parts.empty())
+    parts.insert(MainPart());
+  for (const std::string &part : parts)
+    Touch(part);
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +220,7 @@ EditDocument::Step &EditDocument::Begin(bool typing, bool &newStep) {
     return m_Undo.back();
   }
   newStep = true;
+  m_Pending.reset();
   ++m_Steps;
   Wml::WatchRemoved(&m_Removed);
   Step step;
@@ -181,9 +231,15 @@ EditDocument::Step &EditDocument::Begin(bool typing, bool &newStep) {
 }
 
 void EditDocument::Touch(const std::string &part) {
-  // Styles, lists...: what changes can be anywhere.
-  if (part != MainPart())
-    m_LayoutAll = true;
+  // Styles, lists...: what changes can be anywhere. A header's or notes'
+  // text is as the body's: its changed paragraphs are what's laid out.
+  if (part != MainPart()) {
+    xmlDoc *doc = Doc(part);
+    xmlNode *root = doc ? xmlDocGetRootElement(doc) : nullptr;
+    if (!(Wml::Is(root, "hdr") || Wml::Is(root, "ftr") || Wml::Is(root, "footnotes") ||
+          Wml::Is(root, "endnotes")))
+      m_LayoutAll = true;
+  }
   Step &step = m_Undo.back();
   m_Dirty.insert(part);
   if (step.Docs.count(part))
@@ -290,6 +346,23 @@ bool EditDocument::Save(const std::filesystem::path &path, bool copy, std::strin
   // Parts that are new.
   for (const std::string &name : m_Dirty)
     add(name);
+  // Pictures put in, those the document still has (undo can take one out
+  // again).
+  if (!m_Package.Added().empty()) {
+    m_Package.ForgetRelationships();
+    // Pictures can be in headers and notes too: every part's relationships.
+    std::set<std::string> used;
+    for (const auto &[name, doc] : m_Docs)
+      if (doc && name.size() > 4 && name.compare(name.size() - 4, 4, ".xml") == 0)
+        for (const auto &[id, rel] : m_Package.RelationshipsOf(name))
+          if (!rel.External)
+            used.insert(rel.Target);
+    for (const auto &[name, data] : m_Package.Added())
+      if (used.count(name) && !written.count(name)) {
+        written.insert(name);
+        zip.Add(name, data);
+      }
+  }
   std::string bytes;
   if (!zip.Finish(bytes)) {
     error = "The document is too big to save";
@@ -365,11 +438,18 @@ bool EditDocument::Locate(uint32_t k, uint32_t offset, Where &out) {
   pango_layout_index_to_line_x(layout, static_cast<int>(offset), FALSE, &line, &x);
   PangoRectangle pos;
   pango_layout_index_to_pos(layout, static_cast<int>(offset), &pos);
-  // The item with that line; the last, if none has.
+  // The item with that line; the last, if none has. A header's is on
+  // every page: the one last clicked on is chosen.
   auto chosen = places.back();
+  bool found = false;
   for (const auto &place : places) {
     const Placed &item = m_Pages[place.first].Content.Items[place.second];
-    if (line < static_cast<int>(item.First + item.Count)) {
+    const int end = static_cast<int>(item.First + item.Count);
+    if (!found && line < end) {
+      chosen = place;
+      found = true;
+    }
+    if (place.first == m_HintPage && line >= static_cast<int>(item.First) && line < end) {
       chosen = place;
       break;
     }
@@ -390,6 +470,7 @@ bool EditDocument::Locate(uint32_t k, uint32_t offset, Where &out) {
 bool EditDocument::PositionAt(uint32_t page, DocumentCore::Point point, TextPosition &out) {
   if (page >= m_Pages.size() || m_Editable.empty())
     return false;
+  m_HintPage = page;
   // The editable paragraphs' indices, by their index in m_Body.
   std::map<uint32_t, uint32_t> editable;
   for (uint32_t k = 0; k < Count(); ++k)
@@ -513,7 +594,8 @@ TextPosition EditDocument::Move(TextPosition from, CaretMove move, float x) {
   if (m_Editable.empty())
     return {};
   from = Clamp(from);
-  const uint32_t k = from.Paragraph, count = Count();
+  // Within its story: a header's text doesn't run on into the body's.
+  const uint32_t k = from.Paragraph, first = StoryStart(k), count = StoryEnd(k);
   const Paragraph &p = Para(k);
   const std::string &text = p.Text;
   const char *data = text.c_str();
@@ -526,14 +608,14 @@ TextPosition EditDocument::Move(TextPosition from, CaretMove move, float x) {
   case CaretMove::Left:
     if (from.Offset > lead)
       return {k, static_cast<uint32_t>(g_utf8_prev_char(data + from.Offset) - data)};
-    return k > 0 ? endOf(k - 1) : from;
+    return k > first ? endOf(k - 1) : from;
   case CaretMove::Right:
     if (from.Offset < size)
       return {k, static_cast<uint32_t>(g_utf8_next_char(data + from.Offset) - data)};
     return k + 1 < count ? startOf(k + 1) : from;
   case CaretMove::WordLeft: {
     if (from.Offset <= lead)
-      return k > 0 ? endOf(k - 1) : from;
+      return k > first ? endOf(k - 1) : from;
     const char *c = data + from.Offset;
     while (c > data + lead && !IsWordChar(g_utf8_get_char(g_utf8_prev_char(c))))
       c = g_utf8_prev_char(c);
@@ -556,7 +638,7 @@ TextPosition EditDocument::Move(TextPosition from, CaretMove move, float x) {
   case CaretMove::ParagraphEnd:
     return endOf(k);
   case CaretMove::Start:
-    return startOf(0);
+    return startOf(first);
   case CaretMove::End:
     return endOf(count - 1);
   default:
@@ -576,7 +658,7 @@ TextPosition EditDocument::Move(TextPosition from, CaretMove move, float x) {
   if (move == CaretMove::Up) {
     if (line > 0)
       return OnLine(k, line - 1, false, x);
-    return k > 0 ? OnLine(k - 1, 0, true, x) : startOf(k);
+    return k > first ? OnLine(k - 1, 0, true, x) : startOf(k);
   }
   if (move == CaretMove::Down) {
     if (line + 1 < lines)
@@ -590,10 +672,7 @@ void EditDocument::Rects(TextPosition from, TextPosition to, std::vector<PageRec
   out.clear();
   if (m_Editable.empty())
     return;
-  if (to < from)
-    std::swap(from, to);
-  from = Clamp(from);
-  to = Clamp(to);
+  Order(from, to);
   for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k) {
     const uint32_t model = m_Editable[k];
     const Paragraph &p = m_Body.Paragraphs[model];
@@ -642,10 +721,7 @@ void EditDocument::Rects(TextPosition from, TextPosition to, std::vector<PageRec
 std::string EditDocument::GetText(TextPosition from, TextPosition to) {
   if (m_Editable.empty())
     return {};
-  if (to < from)
-    std::swap(from, to);
-  from = Clamp(from);
-  to = Clamp(to);
+  Order(from, to);
   std::string out;
   for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k) {
     const Paragraph &p = Para(k);
@@ -696,20 +772,69 @@ FlowStyle EditDocument::StyleAt(TextPosition at) {
   else if (name.find("quote") != std::string::npos)
     style.Kind = ParagraphKind::Quote;
   else if (p.Lead > 0) {
-    bool numbered = false;
-    for (uint32_t i = 0; i < p.Lead; ++i)
-      numbered = numbered || std::isalnum(static_cast<unsigned char>(p.Text[i]));
+    // A number has digits, or is more than one character ("a.", "iv)");
+    // a bullet is one ("•", or the "o" of a list's second level).
+    std::string lead = p.Text.substr(0, p.Lead);
+    while (!lead.empty() && (lead.back() == '\t' || lead.back() == ' '))
+      lead.pop_back();
+    bool numbered = g_utf8_strlen(lead.c_str(), static_cast<gssize>(lead.size())) > 1;
+    for (char c : lead)
+      numbered = numbered || std::isdigit(static_cast<unsigned char>(c));
     style.Kind = numbered ? ParagraphKind::Numbered : ParagraphKind::Bullet;
   } else if (p.Outline >= 0)
     style.Kind = ParagraphKind::Other;
+  // The paragraph's style, spacing and list level.
+  style.Style = DisplayName(StyleName(p.Style.empty() ? DefaultParagraphStyle() : p.Style));
+  style.LineSpacing = p.Rule == DOCX::LineRule::Auto ? p.Line : 0.0f;
+  style.SpaceBefore = p.Before;
+  style.SpaceAfter = p.After;
+  if (p.Lead > 0) {
+    xmlNode *numPr = Wml::Child(Wml::Child(p.Element, "pPr"), "numPr");
+    const std::string level = Wml::Val(Wml::Child(numPr, "ilvl"));
+    style.ListLevel = level.empty() ? 0 : std::atoi(level.c_str());
+  }
   // The text just before the caret, as a word processor does.
   const uint32_t o = at.Offset > p.Lead ? at.Offset - 1 : at.Offset;
+  const DOCX::Span *look = nullptr;
   for (const DOCX::Span &span : p.Spans)
     if (span.Start <= o && o < span.End) {
-      style.Bold = span.Bold;
-      style.Italic = span.Italic;
+      look = &span;
       break;
     }
+  if (!look && !p.Spans.empty() && o >= p.Spans.back().End)
+    look = &p.Spans.back();
+  if (look) {
+    style.Bold = look->Bold;
+    style.Italic = look->Italic;
+    style.Underline = look->Under != DOCX::Underline::None;
+    style.Strike = look->Strike;
+    style.Script = look->VertAlign > 0   ? DocumentCore::TextScript::Superscript
+                   : look->VertAlign < 0 ? DocumentCore::TextScript::Subscript
+                                         : DocumentCore::TextScript::Normal;
+    style.Font = look->Font;
+    style.Size = look->Size;
+    if (!look->AutoColour)
+      style.Color = look->Colour;
+    if (look->Background >= 0)
+      style.Highlight = static_cast<uint32_t>(look->Background);
+  } else {
+    style.Font = p.MarkFont;
+    style.Size = p.MarkSize;
+  }
+  // Formatting chosen here for what's typed next.
+  if (m_Pending && m_Pending->At == at) {
+    using DocumentCore::TextFormat;
+    const TextFormat &f = m_Pending->Format;
+    if (f.Set & TextFormat::SetBold) style.Bold = f.Bold;
+    if (f.Set & TextFormat::SetItalic) style.Italic = f.Italic;
+    if (f.Set & TextFormat::SetUnderline) style.Underline = f.Underline;
+    if (f.Set & TextFormat::SetStrike) style.Strike = f.Strike;
+    if (f.Set & TextFormat::SetScript) style.Script = f.Script;
+    if (f.Set & TextFormat::SetFont) style.Font = f.Font;
+    if (f.Set & TextFormat::SetSize) style.Size = f.Size;
+    if (f.Set & TextFormat::SetColor) style.Color = f.Color;
+    if (f.Set & TextFormat::SetHighlight) style.Highlight = f.Highlight;
+  }
   return style;
 }
 

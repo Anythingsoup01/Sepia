@@ -2,6 +2,7 @@ add_library(DOCXModule SHARED)
 
 set_property(TARGET DOCXModule PROPERTY CXX_STANDARD 20)
 target_sources(DOCXModule PRIVATE
+src/DOCX/Chart.cpp
 src/DOCX/Content.cpp
 src/DOCX/DOCXDocument.cpp
 src/DOCX/Exports.cpp
@@ -13,6 +14,7 @@ src/DOCX/Pictures.cpp
 src/DOCX/Render.cpp
 src/DOCX/Styles.cpp
 src/DOCX/Xml.cpp
+src/DOCX/Chart.h
 src/DOCX/Content.h
 src/DOCX/DOCXDocument.h
 src/DOCX/Numbering.h

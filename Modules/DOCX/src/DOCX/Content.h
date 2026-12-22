@@ -1,5 +1,7 @@
 #pragma once
 
+#include "DOCX/Chart.h"
+
 #include "DOCX/Numbering.h"
 #include "DOCX/Package.h"
 #include "DOCX/Styles.h"
@@ -44,6 +46,9 @@ struct Span {
   float Rise = 0;               // Points up
   float Spacing = 0;            // Extra between letters, points
   float Scale = 1.0f;           // Superscript and subscript are smaller
+  // For an editor, as the document says it, not as it's drawn.
+  int8_t VertAlign = 0;         // 1 superscript, -1 subscript
+  bool AutoColour = true;       // The colour is Word's "automatic"
 };
 
 // Something in the text standing in for one character (U+FFFC): a picture,
@@ -201,6 +206,7 @@ struct Float {
   std::string Part;
   float CropLeft = 0, CropTop = 0, CropRight = 0, CropBottom = 0;
   std::string Label; // A box: what it stands for ("Chart")
+  int32_t Chart = -1; // A chart (Body::Charts) drawn in the box
 
   // A shape: its outline, fill and line (-1 for none), turned and flipped.
   Geometry Shape = Geometry::Rect;
@@ -246,6 +252,7 @@ struct Body {
   std::vector<Table> Tables;
   std::vector<Float> Floats;
   std::vector<Story> Stories;
+  std::vector<struct Chart> Charts;
   std::vector<Section> Sections; // At least one
   std::vector<uint32_t> Endnotes; // Their stories, in the order they're referred to
   float DefaultTab = 36.0f;      // Points between default tab stops

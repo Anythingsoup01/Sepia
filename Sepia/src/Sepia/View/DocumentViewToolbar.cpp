@@ -21,10 +21,6 @@ using DocumentCore::PageItem;
 using DocumentCore::PageItemType;
 using DocumentCore::TextAlign;
 
-static constexpr float FontSizes[] = {6,  7,  8,  9,  10, 10.5f, 11, 12, 13,
-                                      14, 15, 16, 18, 20, 22,    24, 26, 28,
-                                      32, 36, 40, 44, 48, 54,    60, 66, 72};
-
 void DocumentView::DrawToolbar() {
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 4.0f));
@@ -64,7 +60,12 @@ void DocumentView::DrawToolbar() {
     };
     const Section sections[] = {
         {ToolbarSection::Home, "Home", true},
-        {ToolbarSection::Insert, "Insert", CanAddItems()},
+        {ToolbarSection::Insert, "Insert", CanAddItems() || (m_Flow && HasRichText())},
+        {ToolbarSection::Layout, "Layout",
+         m_Flow && (m_EditFeatures & DocumentCore::EditFeature_PageSetup) != 0},
+        {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
+        {ToolbarSection::Picture, m_FlowChart ? "Chart" : "Picture",
+         m_Flow && m_FlowPicture.has_value() && IsWriting()},
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
@@ -132,7 +133,19 @@ void DocumentView::DrawToolbar() {
     Widgets::BeginCentered(m_ToolbarWidths[1]);
     switch (m_Section) {
     case ToolbarSection::Insert:
-      DrawInsertSection();
+      if (m_Flow)
+        DrawFlowInsertSection();
+      else
+        DrawInsertSection();
+      break;
+    case ToolbarSection::Layout:
+      DrawLayoutSection();
+      break;
+    case ToolbarSection::Table:
+      DrawTableSection();
+      break;
+    case ToolbarSection::Picture:
+      DrawPictureSection();
       break;
     case ToolbarSection::Pages:
       DrawPagesSection();
@@ -417,9 +430,9 @@ void DocumentView::HandleTextShortcuts() {
 }
 
 // The font list: every installed family, filtered by what's typed.
-bool DocumentView::DrawFontList(std::string &font) {
+bool DocumentView::DrawFontList(std::string &font, float width) {
   bool changed = false;
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * width);
   ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
                                       ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
   if (ImGui::BeginCombo("##font", font.c_str(), ImGuiComboFlags_HeightLargest)) {
@@ -490,7 +503,7 @@ void DocumentView::DrawFormattingBar() {
     ImGui::OpenPopup("##size-list");
   ImGui::PopStyleColor();
   if (ImGui::BeginPopup("##size-list")) {
-    for (float option : FontSizes) {
+    for (float option : Widgets::FontSizes) {
       char label[16];
       std::snprintf(label, sizeof(label), "%g", option);
       if (ImGui::Selectable(label, option == style.Size))

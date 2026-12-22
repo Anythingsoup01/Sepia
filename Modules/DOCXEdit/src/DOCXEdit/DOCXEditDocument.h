@@ -38,7 +38,10 @@ public:
   // IEditableDocument
   DocumentCore::IFlowText *AsFlowText() override { return this; }
   uint32_t GetEditFeatures() const override {
-    return DocumentCore::EditFeature_FlowText;
+    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_RichText |
+           DocumentCore::EditFeature_Tables | DocumentCore::EditFeature_Pictures |
+           DocumentCore::EditFeature_Stories | DocumentCore::EditFeature_PageSetup |
+           DocumentCore::EditFeature_Links | DocumentCore::EditFeature_Charts;
   }
   bool DeletePages(const std::vector<uint32_t> &, DocumentCore::PageMap &,
                    std::string &error) override {
@@ -161,6 +164,109 @@ public:
   bool SetItalic(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
                  bool italic, std::string &error) override {
     return m_Book->SetItalic(from, to, italic, error);
+  }
+  bool SetTextFormat(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                     const DocumentCore::TextFormat &format, std::string &error) override {
+    return m_Book->SetTextFormat(from, to, format, error);
+  }
+  bool ClearFormatting(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                       std::string &error) override {
+    return m_Book->ClearFormatting(from, to, error);
+  }
+  std::vector<std::string> GetParagraphStyles() override { return m_Book->ParagraphStyles(); }
+  bool SetParagraphStyle(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                         const std::string &style, std::string &error) override {
+    return m_Book->SetParagraphStyle(from, to, style, error);
+  }
+  bool SetParagraphFormat(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                          const DocumentCore::ParagraphFormat &format,
+                          std::string &error) override {
+    return m_Book->SetParagraphFormat(from, to, format, error);
+  }
+  bool ChangeIndent(DocumentCore::TextPosition from, DocumentCore::TextPosition to, int steps,
+                    std::string &error) override {
+    return m_Book->ChangeIndent(from, to, steps, error);
+  }
+  bool InsertBreak(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                   DocumentCore::FlowBreak what, DocumentCore::TextPosition &caret,
+                   std::string &error) override {
+    return m_Book->InsertBreak(from, to, what, caret, error);
+  }
+  bool TableAt(DocumentCore::TextPosition at, DocumentCore::TableCell &out) override {
+    return m_Book->TableAt(at, out);
+  }
+  bool CellText(DocumentCore::TextPosition at, int step, DocumentCore::TextPosition &start,
+                DocumentCore::TextPosition &end) override {
+    return m_Book->CellText(at, step, start, end);
+  }
+  bool InsertTable(DocumentCore::TextPosition at, uint32_t rows, uint32_t columns,
+                   DocumentCore::TextPosition &caret, std::string &error) override {
+    return m_Book->InsertTable(at, rows, columns, caret, error);
+  }
+  bool EditTable(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                 DocumentCore::TableEdit what, DocumentCore::TextPosition &caret,
+                 std::string &error) override {
+    return m_Book->EditTable(from, to, what, caret, error);
+  }
+  bool SetCellShading(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                      std::optional<uint32_t> color, std::string &error) override {
+    return m_Book->SetCellShading(from, to, color, error);
+  }
+  bool InsertPicture(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                     const std::string &path, DocumentCore::TextPosition &caret,
+                     std::string &error) override {
+    return m_Book->InsertPicture(from, to, path, caret, error);
+  }
+  bool PictureAt(DocumentCore::TextPosition at, float &width, float &height) override {
+    return m_Book->PictureAt(at, width, height);
+  }
+  bool SetPictureSize(DocumentCore::TextPosition at, float width, float height,
+                      std::string &error) override {
+    return m_Book->SetPictureSize(at, width, height, error);
+  }
+  bool InsertNote(DocumentCore::TextPosition at, bool endnote, DocumentCore::TextPosition &caret,
+                  std::string &error) override {
+    return m_Book->InsertNote(at, endnote, caret, error);
+  }
+  bool GoToHeader(DocumentCore::TextPosition at, bool footer, DocumentCore::TextPosition &caret,
+                  std::string &error) override {
+    return m_Book->GoToHeader(at, footer, caret, error);
+  }
+  bool InsertField(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                   DocumentCore::FlowField what, DocumentCore::TextPosition &caret,
+                   std::string &error) override {
+    return m_Book->InsertField(from, to, what, caret, error);
+  }
+  bool InsertChart(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                   DocumentCore::ChartType type, DocumentCore::TextPosition &caret,
+                   std::string &error) override {
+    return m_Book->InsertChart(from, to, type, caret, error);
+  }
+  bool ChartAt(DocumentCore::TextPosition at, DocumentCore::ChartData &out) override {
+    return m_Book->ChartAt(at, out);
+  }
+  bool SetChartData(DocumentCore::TextPosition at, const DocumentCore::ChartData &data,
+                    std::string &error) override {
+    return m_Book->SetChartData(at, data, error);
+  }
+  bool LinkAt(DocumentCore::TextPosition at, std::string &target, DocumentCore::TextPosition &start,
+              DocumentCore::TextPosition &end) override {
+    return m_Book->LinkAt(at, target, start, end);
+  }
+  bool SetLink(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+               const std::string &target, std::string &error) override {
+    return m_Book->SetLink(from, to, target, error);
+  }
+  bool ReplaceAll(const std::string &find, const std::string &with, bool matchCase,
+                  uint32_t &count, std::string &error) override {
+    return m_Book->ReplaceAll(find, with, matchCase, count, error);
+  }
+  bool GetPageSetup(DocumentCore::TextPosition at, DocumentCore::PageSetup &out) override {
+    return m_Book->GetPageSetup(at, out);
+  }
+  bool SetPageSetup(DocumentCore::TextPosition from, DocumentCore::TextPosition to, bool everywhere,
+                    const DocumentCore::PageSetup &setup, std::string &error) override {
+    return m_Book->SetPageSetup(from, to, everywhere, setup, error);
   }
   bool StartChapter(DocumentCore::TextPosition, std::string &error) override {
     return Unsupported(error);

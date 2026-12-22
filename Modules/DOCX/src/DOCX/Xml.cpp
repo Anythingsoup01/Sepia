@@ -32,6 +32,8 @@ static Ns FromHref(const xmlChar *href) {
       {"http://purl.oclc.org/ooxml/officeDocument/math", Ns::M},
       {"http://schemas.microsoft.com/office/word/2010/wordprocessingShape", Ns::WPS},
       {"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", Ns::WPG},
+      {"http://schemas.openxmlformats.org/drawingml/2006/chart", Ns::C},
+      {"http://purl.oclc.org/ooxml/drawingml/chart", Ns::C},
   };
   for (const Known &k : known)
     if (std::strcmp(h, k.Href) == 0)
@@ -123,6 +125,24 @@ std::optional<long> Number(const std::optional<std::string> &text) {
   if (end == text->c_str())
     return std::nullopt;
   return static_cast<long>(v);
+}
+
+std::optional<long> Twips(const std::optional<std::string> &text) {
+  if (!text || text->empty())
+    return std::nullopt;
+  char *end = nullptr;
+  const double v = std::strtod(text->c_str(), &end);
+  if (end == text->c_str())
+    return std::nullopt;
+  // A universal measure ("510.30pt", "2.5cm"), or else twips.
+  const std::string unit(end);
+  const double twips = unit == "pt"                 ? v * 20.0
+                       : unit == "in"               ? v * 1440.0
+                       : unit == "cm"               ? v * 1440.0 / 2.54
+                       : unit == "mm"               ? v * 144.0 / 2.54
+                       : unit == "pc" || unit == "pi" ? v * 240.0
+                                                    : v;
+  return static_cast<long>(twips);
 }
 
 std::optional<double> Real(const std::optional<std::string> &text) {

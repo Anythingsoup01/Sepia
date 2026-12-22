@@ -29,6 +29,24 @@ enum EditFeature : uint32_t {
   // A book's tools for flowing text: chapters (IFlowText::StartChapter),
   // clean-ups (Clean) and its details (GetInfo, SetInfo).
   EditFeature_Book = 1 << 11,
+  // A word processor's formatting for flowing text: fonts, sizes, colours,
+  // styles, spacing, indents and breaks (IFlowText::SetTextFormat...).
+  EditFeature_RichText = 1 << 12,
+  // Tables in flowing text (IFlowText::InsertTable, EditTable...).
+  EditFeature_Tables = 1 << 13,
+  // Pictures in flowing text (IFlowText::InsertPicture, SetPictureSize).
+  EditFeature_Pictures = 1 << 14,
+  // A word processor's other stories: footnotes, endnotes, headers and
+  // footers, and page number fields (IFlowText::InsertNote, GoToHeader,
+  // InsertField).
+  EditFeature_Stories = 1 << 15,
+  // Page size, orientation and margins, and section breaks, in flowing text
+  // (IFlowText::GetPageSetup, SetPageSetup, FlowBreak::Section...).
+  EditFeature_PageSetup = 1 << 16,
+  // Links in flowing text (IFlowText::LinkAt, SetLink).
+  EditFeature_Links = 1 << 17,
+  // Charts in flowing text (IFlowText::InsertChart, ChartAt, SetChartData).
+  EditFeature_Charts = 1 << 18,
 };
 
 // Where each page went after a page edit: map[old index] is its new index,

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace DOCXEdit {
 
@@ -90,6 +91,72 @@ static xmlNode *NewRun(xmlNode *near, xmlNode *properties, const std::vector<xml
   return r;
 }
 
+// The next (or previous) element after n in document order, inside within.
+static xmlNode *Step(xmlNode *n, const xmlNode *within, bool forward) {
+  if (forward) {
+    if (xmlNode *c = Wml::FirstElement(n))
+      return c;
+    for (; n && n != within; n = n->parent)
+      if (xmlNode *next = Wml::NextElement(n))
+        return next;
+    return nullptr;
+  }
+  if (n == within)
+    return nullptr;
+  xmlNode *prev = n->prev;
+  while (prev && prev->type != XML_ELEMENT_NODE)
+    prev = prev->prev;
+  if (!prev)
+    return n->parent == within ? nullptr : n->parent;
+  while (xmlNode *last = prev->last) {
+    xmlNode *e = last;
+    while (e && e->type != XML_ELEMENT_NODE)
+      e = e->prev;
+    if (!e)
+      break;
+    prev = e;
+  }
+  return prev;
+}
+
+// If text t is a field's result (Word works it out again: what's typed into
+// it would go), where the field ends: its w:fldChar end, or its
+// w:fldSimple; its start, if start.
+static xmlNode *FieldAround(xmlNode *t, xmlNode *paragraph, bool start) {
+  for (xmlNode *a = t->parent; a && a != paragraph; a = a->parent)
+    if (Wml::Is(a, "fldSimple"))
+      return a;
+  // A result is after the field's separate mark, with no end before it.
+  bool inResult = false;
+  for (xmlNode *n = Step(t, paragraph, false); n; n = Step(n, paragraph, false)) {
+    if (!Wml::Is(n, "fldChar"))
+      continue;
+    const std::string type = Wml::Val(n, "fldCharType");
+    if (type == "end")
+      return nullptr;
+    if (type == "separate")
+      inResult = true;
+    if (type == "begin") {
+      if (inResult && start)
+        return n;
+      break;
+    }
+  }
+  if (!inResult)
+    return nullptr;
+  int depth = 0;
+  for (xmlNode *n = Step(t, paragraph, true); n; n = Step(n, paragraph, true)) {
+    if (!Wml::Is(n, "fldChar"))
+      continue;
+    const std::string type = Wml::Val(n, "fldCharType");
+    if (type == "begin")
+      ++depth;
+    if (type == "end" && depth-- == 0)
+      return start ? nullptr : n;
+  }
+  return nullptr;
+}
+
 void EditDocument::InsertAt(Paragraph &p, uint32_t offset, const std::string &text, bool before) {
   if (text.empty() || !p.Element)
     return;
@@ -108,6 +175,51 @@ void EditDocument::InsertAt(Paragraph &p, uint32_t offset, const std::string &te
   }
   if (!into)
     into = startOf;
+  // At the end of a link: after it, as in Word, out of its style.
+  if (into && offset == into->End && Wml::Is(into->Node, "t") && !Wml::NextElement(into->Node)) {
+    xmlNode *run = into->Node->parent;
+    xmlNode *link = Wml::Is(run, "r") ? run->parent : nullptr;
+    if (Wml::Is(link, "hyperlink") && !Wml::NextElement(run)) {
+      xmlNode *props = Wml::Child(run, "rPr");
+      props = props ? xmlDocCopyNode(props, props->doc, 1) : nullptr;
+      if (props)
+        if (xmlNode *style = Wml::Child(props, "rStyle")) {
+          std::string name = Wml::Val(style);
+          std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+          if (name.find("link") != std::string::npos)
+            Wml::Remove(style);
+        }
+      if (props && !props->children) {
+        xmlFreeNode(props);
+        props = nullptr;
+      }
+      Wml::InsertAfter(NewRun(p.Element, props, Nodes(p.Element, text)), link);
+      return;
+    }
+  }
+  // At the end (or start) of a field's result: after (or before) the field.
+  if (into && (offset == into->End || offset == into->Start))
+    if (xmlNode *edge = FieldAround(into->Node, p.Element, offset == into->Start)) {
+      xmlNode *run = into->Node->parent;
+      xmlNode *props = Wml::Is(run, "r") ? Wml::Child(run, "rPr") : nullptr;
+      props = props ? xmlDocCopyNode(props, props->doc, 1) : nullptr;
+      xmlNode *made = NewRun(p.Element, props, Nodes(p.Element, text));
+      xmlNode *place = Wml::Is(edge, "fldSimple") ? edge : edge->parent;
+      if (!Wml::Is(place, "r") && !Wml::Is(place, "fldSimple"))
+        place = edge;
+      if (offset == into->End) {
+        // After the end mark: its run split there if more follows in it.
+        if (Wml::Is(place, "r"))
+          if (xmlNode *next = Wml::NextElement(edge))
+            Wml::SplitElement(place, next);
+        Wml::InsertAfter(made, place);
+      } else {
+        if (Wml::Is(place, "r") && Wml::HasContentBefore(edge))
+          place = Wml::SplitElement(place, edge);
+        Wml::InsertBefore(made, place);
+      }
+      return;
+    }
   if (into) {
     xmlNode *t = into->Node;
     std::string content = Wml::TextOf(t);
@@ -407,15 +519,16 @@ bool EditDocument::Replace(TextPosition from, TextPosition to, const std::string
     error = "This document has no text to edit";
     return false;
   }
-  if (to < from)
-    std::swap(from, to);
-  from = Clamp(from);
-  to = Clamp(to);
+  Order(from, to);
   caret = from;
   if (from == to && text.empty())
     return true;
+  // Formatting chosen here, with nothing selected, is what's typed has.
+  std::optional<Pending> pending = std::exchange(m_Pending, std::nullopt);
+  if (pending && (from != to || pending->At != from))
+    pending.reset();
   Begin(typing, newStep);
-  Touch(MainPart());
+  TouchFor(from, to);
   for (xmlNode *e : ElementsIn(from, to))
     m_Changed.insert(e);
   const std::vector<std::string> lines = SplitOn(text, '\n');
@@ -451,6 +564,17 @@ bool EditDocument::Replace(TextPosition from, TextPosition to, const std::string
     caret = k < Count() ? Clamp({k, Para(k).Lead + static_cast<uint32_t>(lines.back().size())})
                         : Clamp({k, 0});
   }
+  if (pending && from < caret) {
+    // In the same step, now the text is there to format.
+    TouchFor(from, caret);
+    Wml::WatchRemoved(&m_Removed);
+    for (xmlNode *e : ElementsIn(from, caret))
+      m_Changed.insert(e);
+    ForEachRun(from, caret, [&](xmlNode *, xmlNode *props, const DOCX::Span &now) {
+      return ApplyFormat(props, now, pending->Format);
+    });
+    Refresh();
+  }
   return true;
 }
 
@@ -458,108 +582,13 @@ std::vector<xmlNode *> EditDocument::ElementsIn(TextPosition from, TextPosition 
   std::vector<xmlNode *> out;
   if (m_Editable.empty())
     return out;
-  if (to < from)
-    std::swap(from, to);
-  from = Clamp(from);
-  to = Clamp(to);
+  Order(from, to);
   for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k) {
     xmlNode *e = Para(k).Element;
     if (e && std::find(out.begin(), out.end(), e) == out.end())
       out.push_back(e);
   }
   return out;
-}
-
-bool EditDocument::SetEmphasis(TextPosition from, TextPosition to, const char *property, bool on,
-                               std::string &error) {
-  if (m_Editable.empty()) {
-    error = "This document has no text to edit";
-    return false;
-  }
-  if (to < from)
-    std::swap(from, to);
-  from = Clamp(from);
-  to = Clamp(to);
-  if (from == to)
-    return true;
-  bool newStep = false;
-  Begin(false, newStep);
-  Touch(MainPart());
-  for (xmlNode *e : ElementsIn(from, to))
-    m_Changed.insert(e);
-  const bool bold = !std::strcmp(property, "b");
-  bool changed = false;
-  for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k) {
-    Paragraph &p = Para(k);
-    const uint32_t a = k == from.Paragraph ? from.Offset : p.Lead;
-    const uint32_t b = k == to.Paragraph ? to.Offset : static_cast<uint32_t>(p.Text.size());
-    for (const Source &s : p.Sources) {
-      if (s.End <= a || s.Start >= b)
-        continue;
-      // What the text looks like now.
-      bool now = false;
-      for (const DOCX::Span &span : p.Spans)
-        if (span.Start <= std::max(a, s.Start) && std::max(a, s.Start) < span.End)
-          now = bold ? span.Bold : span.Italic;
-      xmlNode *node;
-      if (s.Kind == SourceKind::Text && !Wml::Is(s.Node, "t"))
-        continue; // An equation's text
-      if (s.Kind == SourceKind::Text) {
-        // Only the part of the w:t that's in the range.
-        const std::string content = Wml::TextOf(s.Node);
-        const size_t lo = std::min<size_t>(std::max(a, s.Start) - s.Start, content.size());
-        const size_t hi = std::min<size_t>(std::min(b, s.End) - s.Start, content.size());
-        if (lo >= hi)
-          continue;
-        node = s.Node;
-        if (hi < content.size()) {
-          xmlNode *after = xmlDocCopyNode(s.Node, s.Node->doc, 2);
-          Wml::SetText(after, content.substr(hi));
-          Wml::InsertAfter(after, s.Node);
-        }
-        if (lo > 0) {
-          xmlNode *middle = xmlDocCopyNode(s.Node, s.Node->doc, 2);
-          Wml::SetText(middle, content.substr(lo, hi - lo));
-          Wml::InsertAfter(middle, s.Node);
-          Wml::SetText(s.Node, content.substr(0, lo));
-          node = middle;
-        } else {
-          Wml::SetText(s.Node, content.substr(0, hi));
-        }
-      } else {
-        node = Wml::RunChildOf(s.Node, p.Element);
-      }
-      xmlNode *run = node->parent;
-      if (!Wml::Is(run, "r"))
-        continue;
-      // In a run of its own.
-      if (Wml::HasContentBefore(node))
-        run = Wml::SplitElement(run, node);
-      if (xmlNode *next = Wml::NextElement(node))
-        Wml::SplitElement(run, next);
-      xmlNode *props = Wml::Properties(run, true);
-      xmlNode *direct = Wml::Child(props, property);
-      const std::string val = Wml::Val(direct);
-      const bool directOn = direct && val != "0" && val != "false" && val != "off";
-      if (on) {
-        Wml::RemoveVal(Wml::Property(props, property));
-      } else if (directOn && !now) {
-        Wml::Remove(direct);
-      } else if (directOn) {
-        // Maybe from its style as well: turned off outright.
-        Wml::SetVal(direct, "0");
-      } else {
-        Wml::SetVal(Wml::Property(props, property), "0");
-      }
-      changed = true;
-    }
-  }
-  if (!changed) {
-    Abandon(newStep);
-    return true;
-  }
-  Commit(newStep);
-  return true;
 }
 
 bool EditDocument::SetAlignment(TextPosition from, TextPosition to, TextAlign align,
@@ -571,7 +600,7 @@ bool EditDocument::SetAlignment(TextPosition from, TextPosition to, TextAlign al
   }
   bool newStep = false;
   Begin(false, newStep);
-  Touch(MainPart());
+  TouchFor(from, to);
   m_Changed.insert(elements.begin(), elements.end());
   for (xmlNode *e : elements) {
     const bool strict = IsStrict(e);
@@ -596,7 +625,7 @@ bool EditDocument::SetParagraphKind(TextPosition from, TextPosition to, Paragrap
     return true;
   bool newStep = false;
   Begin(false, newStep);
-  Touch(MainPart());
+  TouchFor(from, to);
   m_Changed.insert(elements.begin(), elements.end());
   std::string style, list;
   const bool listKind = kind == ParagraphKind::Bullet || kind == ParagraphKind::Numbered;
@@ -722,8 +751,7 @@ static const char *StyleXml(ParagraphKind kind, const std::string &name) {
   }
 }
 
-std::string EditDocument::StyleNamed(const std::string &name, ParagraphKind kind,
-                                     std::string &error) {
+std::string EditDocument::StylesPart(std::string &error) {
   std::string part = m_Package.Related(MainPart(), "styles");
   xmlDoc *doc = Doc(part);
   if (!doc) {
@@ -747,6 +775,15 @@ std::string EditDocument::StyleNamed(const std::string &name, ParagraphKind kind
       Wml::Append(normal, top);
     }
   }
+  return part;
+}
+
+std::string EditDocument::StyleNamed(const std::string &name, ParagraphKind kind,
+                                     std::string &error) {
+  const std::string part = StylesPart(error);
+  if (part.empty())
+    return {};
+  xmlDoc *doc = Doc(part);
   xmlNode *root = xmlDocGetRootElement(doc);
   std::set<std::string> ids;
   for (xmlNode *s = Wml::FirstElement(root); s; s = Wml::NextElement(s)) {

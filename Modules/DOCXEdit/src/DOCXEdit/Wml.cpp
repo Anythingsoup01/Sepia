@@ -222,12 +222,21 @@ static bool IsProperties(const xmlNode *n) {
 }
 
 xmlNode *Properties(xmlNode *element, bool make) {
-  const char *name = Is(element, "p") ? "pPr" : "rPr";
+  const char *name = Is(element, "p")     ? "pPr"
+                     : Is(element, "tc")  ? "tcPr"
+                     : Is(element, "tr")  ? "trPr"
+                     : Is(element, "tbl") ? "tblPr"
+                                          : "rPr";
   if (xmlNode *pr = Child(element, name))
     return pr;
   if (!make)
     return nullptr;
   xmlNode *pr = New(element, name);
+  // A row's come after its table property exceptions.
+  if (xmlNode *exceptions = Child(element, "tblPrEx"); exceptions && !std::strcmp(name, "trPr")) {
+    InsertAfter(pr, exceptions);
+    return pr;
+  }
   if (xmlNode *first = element->children)
     InsertBefore(pr, first);
   else
@@ -255,6 +264,21 @@ static const char *ParagraphOrder[] = {
     "outlineLvl",   "divId",        "cnfStyle",      "rPr",             "sectPr",
     "pPrChange",    nullptr};
 
+static const char *CellOrder[] = {
+    "cnfStyle", "tcW",      "gridSpan",  "hMerge",   "vMerge",   "tcBorders",
+    "shd",      "noWrap",   "tcMar",     "textDirection", "tcFitText", "vAlign",
+    "hideMark", "headers",  "cellIns",   "cellDel",  "cellMerge", "tcPrChange", nullptr};
+static const char *TableOrder[] = {
+    "tblStyle", "tblpPr",   "tblOverlap", "bidiVisual", "tblStyleRowBandSize",
+    "tblStyleColBandSize",  "tblW",       "jc",         "tblCellSpacing", "tblInd",
+    "tblBorders", "shd",    "tblLayout",  "tblCellMar", "tblLook",  "tblCaption",
+    "tblDescription", "tblPrChange", nullptr};
+static const char *SectionOrder[] = {
+    "headerReference", "footerReference", "footnotePr", "endnotePr", "type",
+    "pgSz",     "pgMar",    "paperSrc",   "pgBorders",  "lnNumType", "pgNumType",
+    "cols",     "formProt", "vAlign",     "noEndnote",  "titlePg",  "textDirection",
+    "bidi",     "rtlGutter", "docGrid",   "printerSettings", "sectPrChange", nullptr};
+
 static int Rank(const char **order, const xmlNode *n) {
   if (!n || n->type != XML_ELEMENT_NODE || !IsWordNs(n->ns))
     return 1000; // Others (extensions) come after
@@ -267,7 +291,11 @@ static int Rank(const char **order, const xmlNode *n) {
 xmlNode *Property(xmlNode *properties, const char *name) {
   if (xmlNode *found = Child(properties, name))
     return found;
-  const char **order = Is(properties, "pPr") ? ParagraphOrder : RunOrder;
+  const char **order = Is(properties, "pPr")      ? ParagraphOrder
+                       : Is(properties, "tcPr")   ? CellOrder
+                       : Is(properties, "tblPr")  ? TableOrder
+                       : Is(properties, "sectPr") ? SectionOrder
+                                                  : RunOrder;
   int mine = 1000;
   for (int i = 0; order[i]; ++i)
     if (!std::strcmp(order[i], name))
@@ -359,6 +387,35 @@ std::string Serialize(xmlDoc *doc) {
   std::string out = buffer ? std::string(C(buffer), static_cast<size_t>(size)) : "";
   xmlFree(buffer);
   return out;
+}
+
+xmlNode *FindText(xmlNode *element, const std::string &text) {
+  for (xmlNode *c = element->children; c; c = c->next) {
+    if (c->type != XML_ELEMENT_NODE)
+      continue;
+    if (Is(c, "t") && TextOf(c).find(text) != std::string::npos)
+      return c;
+    if (xmlNode *found = FindText(c, text))
+      return found;
+  }
+  return nullptr;
+}
+
+bool ReplaceMarker(xmlNode *paragraph, xmlNode *node) {
+  xmlNode *t = FindText(paragraph, Marker());
+  if (!t)
+    return false;
+  const std::string content = TextOf(t);
+  const size_t at = content.find(Marker());
+  const std::string after = content.substr(at + Marker().size());
+  InsertAfter(node, t);
+  if (!after.empty())
+    InsertAfter(NewText(t, after), node);
+  if (at > 0)
+    SetText(t, content.substr(0, at));
+  else
+    Remove(t);
+  return true;
 }
 
 } // namespace DOCXEdit::Wml

@@ -6,7 +6,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -49,11 +51,74 @@ public:
   bool SetAlignment(TextPosition from, TextPosition to, DocumentCore::TextAlign align,
                     std::string &error);
   bool SetBold(TextPosition from, TextPosition to, bool bold, std::string &error) {
-    return SetEmphasis(from, to, "b", bold, error);
+    DocumentCore::TextFormat format;
+    format.Set = DocumentCore::TextFormat::SetBold;
+    format.Bold = bold;
+    return SetTextFormat(from, to, format, error);
   }
   bool SetItalic(TextPosition from, TextPosition to, bool italic, std::string &error) {
-    return SetEmphasis(from, to, "i", italic, error);
+    DocumentCore::TextFormat format;
+    format.Set = DocumentCore::TextFormat::SetItalic;
+    format.Italic = italic;
+    return SetTextFormat(from, to, format, error);
   }
+
+  // Formatting (EditFormat.cpp).
+  bool SetTextFormat(TextPosition from, TextPosition to, const DocumentCore::TextFormat &format,
+                     std::string &error);
+  bool ClearFormatting(TextPosition from, TextPosition to, std::string &error);
+  std::vector<std::string> ParagraphStyles();
+  bool SetParagraphStyle(TextPosition from, TextPosition to, const std::string &style,
+                         std::string &error);
+  bool SetParagraphFormat(TextPosition from, TextPosition to,
+                          const DocumentCore::ParagraphFormat &format, std::string &error);
+  bool ChangeIndent(TextPosition from, TextPosition to, int steps, std::string &error);
+  bool InsertBreak(TextPosition from, TextPosition to, DocumentCore::FlowBreak what,
+                   TextPosition &caret, std::string &error);
+
+  // Tables (EditTable.cpp).
+  bool TableAt(TextPosition at, DocumentCore::TableCell &out);
+  bool CellText(TextPosition at, int step, TextPosition &start, TextPosition &end);
+  bool InsertTable(TextPosition at, uint32_t rows, uint32_t columns, TextPosition &caret,
+                   std::string &error);
+  bool EditTable(TextPosition from, TextPosition to, DocumentCore::TableEdit what,
+                 TextPosition &caret, std::string &error);
+  bool SetCellShading(TextPosition from, TextPosition to, std::optional<uint32_t> color,
+                      std::string &error);
+
+  // Pictures (EditPicture.cpp).
+  bool InsertPicture(TextPosition from, TextPosition to, const std::string &path,
+                     TextPosition &caret, std::string &error);
+  bool PictureAt(TextPosition at, float &width, float &height);
+  bool SetPictureSize(TextPosition at, float width, float height, std::string &error);
+
+  // Notes, headers and footers, fields (EditNotes.cpp).
+  bool InsertNote(TextPosition at, bool endnote, TextPosition &caret, std::string &error);
+  bool GoToHeader(TextPosition at, bool footer, TextPosition &caret, std::string &error);
+  bool InsertField(TextPosition from, TextPosition to, DocumentCore::FlowField what,
+                   TextPosition &caret, std::string &error);
+  void ShowSection(uint32_t section);
+  // Charts (EditChart.cpp).
+  bool InsertChart(TextPosition from, TextPosition to, DocumentCore::ChartType type,
+                   TextPosition &caret, std::string &error);
+  bool ChartAt(TextPosition at, DocumentCore::ChartData &out);
+  bool SetChartData(TextPosition at, const DocumentCore::ChartData &data, std::string &error);
+  // The chart part the drawing at a position shows, or empty.
+  std::string ChartPartAt(TextPosition at);
+  long NextDrawingId(); // For a new drawing's wp:docPr
+  // Links and replacing (EditLinks.cpp).
+  bool LinkAt(TextPosition at, std::string &target, TextPosition &start, TextPosition &end);
+  bool SetLink(TextPosition from, TextPosition to, const std::string &target, std::string &error);
+  bool ReplaceAll(const std::string &find, const std::string &with, bool matchCase,
+                  uint32_t &count, std::string &error);
+  // Page setup and section breaks (EditSection.cpp).
+  bool GetPageSetup(TextPosition at, DocumentCore::PageSetup &out);
+  bool SetPageSetup(TextPosition from, TextPosition to, bool everywhere,
+                    const DocumentCore::PageSetup &setup, std::string &error);
+  bool InsertSectionBreak(TextPosition from, TextPosition to, bool continuous,
+                          TextPosition &caret, std::string &error);
+  // The body's w:sectPr elements, a section's each, in order.
+  std::vector<xmlNode *> SectionElements();
 
   uint64_t GetStepCount() const { return m_Steps; }
   bool CanUndo() const { return !m_Undo.empty(); }
@@ -85,6 +150,10 @@ private:
   // Starts a step, or carries on the last if it was typing too.
   Step &Begin(bool typing, bool &newStep);
   void Touch(const std::string &part); // Before changing a part
+  // Before changing the paragraphs from..to: the parts they're in.
+  void TouchFor(TextPosition from, TextPosition to);
+  // The part a paragraph's XML is in ("word/header1.xml").
+  std::string PartOf(const xmlNode *element) const;
   void Commit(bool newStep);
   void Abandon(bool newStep); // Undoes a step that failed or changed nothing
   void Exchange(Step &step);  // Swaps the step's parts with the document's
@@ -95,6 +164,14 @@ private:
   DOCX::Paragraph &Para(uint32_t k) { return m_Body.Paragraphs[m_Editable[k]]; }
   const DOCX::Paragraph &Para(uint32_t k) const { return m_Body.Paragraphs[m_Editable[k]]; }
   TextPosition Clamp(TextPosition at) const;
+  // A range in order and clamped, and inside one story: what's past the
+  // end of from's story is left out.
+  void Order(TextPosition &from, TextPosition &to) const;
+  // The stories edited: the main one, then headers, footers, notes and
+  // text boxes. The first and one past the last paragraph of k's.
+  uint32_t StoryStart(uint32_t k) const;
+  uint32_t StoryEnd(uint32_t k) const;
+  void FindEditable(); // m_Editable and m_Stories, after reading
   // Where a byte of an editable paragraph is on the pages.
   struct Where {
     uint32_t Page = 0;
@@ -122,10 +199,45 @@ private:
   // The run formatting a paragraph made here starts with.
   xmlNode *RunPropertiesAt(const DOCX::Paragraph &p, uint32_t offset);
   void JoinElements(xmlNode *first, xmlNode *second, bool takeSecond);
-  bool SetEmphasis(TextPosition from, TextPosition to, const char *property, bool on,
-                   std::string &error);
+  // Puts each piece of text from..to (its w:t, tab, break or object) in a
+  // run of its own, and calls change with the run's properties (made if it
+  // had none) and how the text looks now; true from change if it changed
+  // them. A paragraph covered to its end has its mark's properties passed
+  // too, with run null. Properties left empty are taken out. True if any
+  // changed. The step is the caller's.
+  using RunChange = std::function<bool(xmlNode *run, xmlNode *properties, const DOCX::Span &now)>;
+  bool ForEachRun(TextPosition from, TextPosition to, const RunChange &change);
+  static bool ApplyFormat(xmlNode *properties, const DOCX::Span &now,
+                          const DocumentCore::TextFormat &format);
+  // The name a style is shown by ("heading 1" is "Heading 1").
+  static std::string DisplayName(const std::string &name);
   // The paragraphs' elements from..to touch, once each, in order.
   std::vector<xmlNode *> ElementsIn(TextPosition from, TextPosition to);
+  // A relationship from a part to a target (relative to the part's folder)
+  // of a kind ("image", "hyperlink"); its id. The relationships part is
+  // made if there's none.
+  std::string AddRelationship(const std::string &part, const std::string &kind,
+                              const std::string &target, bool external = false);
+  // [Content_Types].xml says what files with an extension are.
+  void AddDefaultType(const std::string &extension, const std::string &contentType);
+  // The w:drawing (or mc:AlternateContent) the picture character at is.
+  xmlNode *PictureNode(TextPosition at);
+  // A style's id, by its name and type ("footnote text", "paragraph"); made
+  // from inner (its properties' XML) with the id given if it's missing.
+  std::string EnsureStyle(const std::string &name, const std::string &type,
+                          const std::string &id, const std::string &inner);
+  // The styles part, made (with "Normal") if the document has none.
+  std::string StylesPart(std::string &error);
+  // Word's "Table Grid" style's id, made if the document hasn't got it.
+  std::string TableGridStyle(std::string &error);
+  // Where the paragraph element (or the first paragraph in a cell or
+  // table) starts, or its last piece ends; {0, 0} if it isn't edited.
+  TextPosition StartOf(xmlNode *element);
+  TextPosition EndOf(xmlNode *element);
+  // The width text has at paragraph k (twips): its page's, or its cell's.
+  long TextWidth(uint32_t k);
+  // The width inside the cell n is in, or else paragraph k's page's.
+  long WidthAround(xmlNode *n, uint32_t k);
   // Styles and lists, made if the document hasn't got them.
   std::string StyleNamed(const std::string &name, DocumentCore::ParagraphKind kind,
                          std::string &error);
@@ -147,9 +259,17 @@ private:
   std::map<std::string, xmlDoc *> m_Docs; // Parts kept parsed (null: none such)
   std::set<std::string> m_Dirty;          // Parts to write
   std::vector<uint32_t> m_Editable;       // Each editable paragraph's index in m_Body
+  std::vector<uint32_t> m_Stories;        // Where each story starts in m_Editable
+  uint32_t m_HintPage = 0; // Last clicked: a header's caret is on it, of all its pages
   std::vector<Step> m_Undo, m_Redo;
   uint64_t m_NextId = 1, m_SavedId = 0;
   bool m_Typing = false; // The last step was typing, and nothing since
+  // Formatting chosen with nothing selected: what's typed there next has it.
+  struct Pending {
+    TextPosition At;
+    DocumentCore::TextFormat Format;
+  };
+  std::optional<Pending> m_Pending;
   uint64_t m_Steps = 0;
 };
 

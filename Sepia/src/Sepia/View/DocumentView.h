@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <array>
 #include <optional>
 #include <string>
 #include <utility>
@@ -26,7 +27,7 @@ class SignatureDialog;
 // The toolbar's sections, each with its own row of tools in edit mode.
 // (Comment comes after Pages in the enum only because the chosen one is
 // saved as a number; it's shown before Pages.)
-enum class ToolbarSection { Home, Insert, Pages, Comment, Redact };
+enum class ToolbarSection { Home, Insert, Layout, Table, Picture, Pages, Comment, Redact };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -492,7 +493,7 @@ private:
   void DrawRedactSection();
   void DrawFormattingBar(); // Font, size, styles, colours, alignment
   // A font combo; true when one was picked.
-  bool DrawFontList(std::string &font);
+  bool DrawFontList(std::string &font, float width = 12.0f); // Width in ems
 
   const VisiblePage *FindVisible(uint32_t page) const;
   std::optional<PagePoint> PageAt(ImVec2 screen, float scale) const;
@@ -577,6 +578,53 @@ private:
   void DrawFlow(ImDrawList *drawList, float scale);
   void DrawFlowToolbar();
   void DrawBookInfo();
+  // A word processor's formatting (EditFeature_RichText: a Word document):
+  // its own toolbar, and formatting the selection, or with none what's
+  // typed at the caret next.
+  bool HasRichText() const {
+    return (m_EditFeatures & DocumentCore::EditFeature_RichText) != 0;
+  }
+  void DrawRichToolbar();
+  void FlowFormat(const DocumentCore::TextFormat &format);
+  void FlowParagraphFormat(const DocumentCore::ParagraphFormat &format);
+  void FlowIndent(int steps);
+  void FlowBreak(DocumentCore::FlowBreak what);
+  uint32_t m_RichColor = 0xC00000;     // The font colour button's
+  uint32_t m_RichHighlight = 0xFFFF00; // The highlight button's
+  std::vector<std::string> m_ParagraphStyles; // The document's, for the list
+  // Tables (EditFeature_Tables): the cell the caret is in, the Insert
+  // section's table picker, and the Table section.
+  std::optional<DocumentCore::TableCell> m_FlowTable;
+  void DrawFlowInsertSection();
+  void DrawTableSection();
+  void FlowTableEdit(DocumentCore::TableEdit what);
+  bool FlowTableTab(bool back); // Tab in a table: false if not in one
+  uint32_t m_TableShading = 0xDEEAF6;
+  // Pictures (EditFeature_Pictures): the one selected (its size, points),
+  // and its section.
+  struct FlowPicture {
+    float Width = 0, Height = 0;
+  };
+  std::optional<FlowPicture> m_FlowPicture;
+  // The chart selected (the Picture section shows its tools too), and its
+  // data being edited in a table.
+  std::optional<DocumentCore::ChartData> m_FlowChart;
+  struct ChartEditor {
+    bool Requested = false;
+    std::vector<std::array<char, 64>> Series, Categories;
+    std::vector<std::vector<std::array<char, 32>>> Values; // [category][series]
+  } m_ChartEditor;
+  char m_ChartTitle[256] = {};
+  void DrawChartTools();
+  void DrawChartEditor();
+  void FlowSetChart(const DocumentCore::ChartData &data);
+  bool m_KeepProportions = true;
+  void DrawPictureSection();
+  // Page setup and breaks for a word processor's documents.
+  void DrawLayoutSection();
+  void FlowPageSetup(const DocumentCore::PageSetup &setup);
+  float m_CustomMargins[4] = {1, 1, 1, 1}; // Top, bottom, left, right, in inches
+  void FlowInsertPicture(const std::filesystem::path &file);
   // An edit of the flowing text, through EditDocument; annotations are put
   // back on the text after it. False (with the error shown) if it failed.
   using FlowFunction =
@@ -739,6 +787,18 @@ private:
   char m_FontFilter[64] = {};          // Typed in the font list
   // Adding a picture: where, and the dialog asking for the file
   bool m_PictureRequested = false;
+  // The link editor (Insert > Link, Ctrl+K): its address, and whether to
+  // open it next frame.
+  char m_LinkAddress[1024] = {};
+  bool m_LinkRequested = false;
+  void OpenLinkEditor();
+  void DrawLinkEditor();
+  // Replacing, from the find bar, in text that flows.
+  char m_ReplaceWith[256] = {};
+  bool FlowFindFrom(DocumentCore::TextPosition from); // The next match selected
+  void FlowReplaceOne();
+  void FlowReplaceAll();
+  std::string m_ReplaceMessage;
   uint32_t m_PicturePage = 0;
   ImVec2 m_PicturePoint;
   std::filesystem::path m_PictureFolder; // Where the last one came from

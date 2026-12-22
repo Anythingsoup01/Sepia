@@ -23,6 +23,7 @@ enum class Ns : uint8_t {
   M,   // Office Math
   WPS, // Word's shapes (wps:wsp), text boxes in them
   WPG, // Word's groups of shapes
+  C,   // Charts (DrawingML charts)
   Other,
 };
 
@@ -52,6 +53,8 @@ bool IsTrue(const std::string &value); // "1", "true", "on"
 
 // Numbers, in the units the file uses; nothing when there's no number.
 std::optional<long> Number(const std::optional<std::string> &text);
+// A length in twips: a number, or one with a unit (ST_TwipsMeasure).
+std::optional<long> Twips(const std::optional<std::string> &text);
 std::optional<double> Real(const std::optional<std::string> &text);
 // "FF0000" as 0xFF0000; nothing for "auto" or anything else.
 std::optional<uint32_t> Colour(const std::optional<std::string> &text);

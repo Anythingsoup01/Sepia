@@ -571,14 +571,18 @@ void DocumentView::DrawPictureDialog() {
   m_PictureRequested = false;
   std::string error;
   std::optional<std::filesystem::path> file = FileDialog::Open(
-      {{"Pictures", "png,jpg,jpeg"}},
+      {{"Pictures", m_Flow ? "png,jpg,jpeg,gif,bmp" : "png,jpg,jpeg"}},
       m_PictureFolder.empty() ? m_Editable->GetPath() : m_PictureFolder, error);
   if (!error.empty())
     m_EditError = error;
   if (!file)
     return;
   m_PictureFolder = file->parent_path();
-  AddPicture(*file);
+  // Flowing text: in the text at the caret; a page: where it was clicked.
+  if (m_Flow)
+    FlowInsertPicture(*file);
+  else
+    AddPicture(*file);
 }
 
 } // namespace Sepia

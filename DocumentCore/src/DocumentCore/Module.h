@@ -112,7 +112,11 @@ public:
 // 16: annotations kept by documents and anchored in flowing text, data
 //     folders, IFlowText (editing text that flows: e-books)
 // 17: EditFeature_Book: flowing text that isn't a book (Word documents)
-#define DOCUMENT_MODULE_API_VERSION 17
+// 18: EditFeature_RichText, _Tables, _Pictures, _Stories, _PageSetup, _Links
+//     and _Charts: a word processor's formatting, tables, pictures, notes,
+//     headers, page setup, links and charts in flowing text;
+//     IFlowText::ReplaceAll
+#define DOCUMENT_MODULE_API_VERSION 18
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

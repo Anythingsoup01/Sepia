@@ -26,6 +26,12 @@ chevron-up arrow-left printer book-open moon maximize presentation
 square circle slash move-up-right pencil spell-check-2 messages-square
 file-plus-corner file-output file-up scissors combine
 eraser square-dashed scan-text signature shield-check history
+list list-ordered list-indent-increase list-indent-decrease superscript
+subscript remove-formatting table chart-column wrap-text
+separator-horizontal paint-bucket image-plus link unlink table-cells-merge
+table-cells-split between-horizontal-end between-vertical-end
+between-horizontal-start between-vertical-start panel-top panel-bottom
+file-sliders replace list-tree hash text-quote pilcrow rectangle-vertical rectangle-horizontal
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

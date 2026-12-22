@@ -315,7 +315,11 @@ void DOCXDocument::DrawFloat(cairo_t *cr, const Float &f, DocumentCore::Rect box
     DrawPicture(cr, f.Part, box, f.CropLeft, f.CropTop, f.CropRight, f.CropBottom, f.Label);
     break;
   case FloatKind::Box:
-    DrawBox(cr, box.X0, box.Y0, box.Width(), box.Height(), f.Label);
+    if (f.Chart >= 0 && static_cast<size_t>(f.Chart) < m_Body.Charts.size())
+      DrawChart(cr, m_Context, m_Body.Charts[static_cast<size_t>(f.Chart)], box.X0, box.Y0,
+                box.Width(), box.Height());
+    else
+      DrawBox(cr, box.X0, box.Y0, box.Width(), box.Height(), f.Label);
     break;
   case FloatKind::Group:
     for (const Float &child : f.Children)

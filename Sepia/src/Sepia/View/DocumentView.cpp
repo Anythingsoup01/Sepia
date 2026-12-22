@@ -554,6 +554,8 @@ void DocumentView::Draw() {
   SaveKeptAnnotations();
   DrawInsertDialog();
   DrawPictureDialog();
+  DrawLinkEditor();
+  DrawChartEditor();
   DrawExtractDialog();
   DrawSplitDialog();
   DrawExportDialog();
@@ -746,6 +748,10 @@ void DocumentView::DrawPages() {
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar;
   if (io.KeyCtrl)
     flags |= ImGuiWindowFlags_NoScrollWithMouse; // The wheel zooms instead
+  // Typing: Home, End and the page keys move the caret, not the view (ImGui's
+  // keyboard navigation would scroll it as well).
+  if (WantsTextKeys())
+    flags |= ImGuiWindowFlags_NoNav;
   ImGui::BeginChild("##pages", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, flags);
   ImGui::PopStyleColor();
 
@@ -1040,13 +1046,20 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
     ReadDocumentState();
     ReadNavigation();
     const uint32_t count = m_Document->GetPageCount();
-    if (count != m_Layout.GetCount() && count > 0) {
-      // Text that flows was edited: the pages keep their size, but there
-      // are more or fewer of them.
-      std::vector<DocumentCore::PageSize> sizes;
-      sizes.reserve(count);
-      for (uint32_t i = 0; i < count; ++i)
-        sizes.push_back(m_Document->GetPageSize(i));
+    // Text that flows was edited: there can be more or fewer pages, and
+    // (a word processor's page setup) pages of other sizes.
+    std::vector<DocumentCore::PageSize> sizes;
+    bool resized = count != m_Layout.GetCount();
+    sizes.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      sizes.push_back(m_Document->GetPageSize(i));
+      if (!resized) {
+        const DocumentCore::PageSize was = m_Layout.GetSize(i);
+        resized = std::fabs(was.Width - sizes.back().Width) > 0.01f ||
+                  std::fabs(was.Height - sizes.back().Height) > 0.01f;
+      }
+    }
+    if (resized && count > 0) {
       m_ViewLayout.Build(sizes, m_TwoPages);
       m_Layout.Build(std::move(sizes));
       m_CurrentPage = std::min(m_CurrentPage, count - 1);
