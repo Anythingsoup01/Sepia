@@ -5,11 +5,13 @@ target_sources(DOCXEditModule PRIVATE
 src/DOCXEdit/DOCXEditModule.cpp
 src/DOCXEdit/DOCXTemplates.cpp
 src/DOCXEdit/EditChart.cpp
+src/DOCXEdit/EditContents.cpp
 src/DOCXEdit/EditDocument.cpp
 src/DOCXEdit/EditFormat.cpp
 src/DOCXEdit/EditLinks.cpp
 src/DOCXEdit/EditNotes.cpp
 src/DOCXEdit/EditPicture.cpp
+src/DOCXEdit/EditReview.cpp
 src/DOCXEdit/EditSection.cpp
 src/DOCXEdit/EditTable.cpp
 src/DOCXEdit/EditText.cpp

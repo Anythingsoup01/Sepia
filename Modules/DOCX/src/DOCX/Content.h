@@ -49,6 +49,10 @@ struct Span {
   // For an editor, as the document says it, not as it's drawn.
   int8_t VertAlign = 0;         // 1 superscript, -1 subscript
   bool AutoColour = true;       // The colour is Word's "automatic"
+  // A tracked change: 1 inserted, -1 deleted (shown in the author's
+  // colour, underlined or struck through).
+  int8_t Change = 0;
+  uint8_t ChangeAuthor = 0; // Into Body::Authors
 };
 
 // Something in the text standing in for one character (U+FFFC): a picture,
@@ -88,6 +92,23 @@ struct PageField {
   FieldKind Kind = FieldKind::Page;
 };
 
+// A tracked change in a paragraph: text inserted or deleted, formatting
+// changed, or the paragraph's mark (where it ends) inserted or deleted.
+enum class RevisionKind : uint8_t { Inserted, Deleted, Formatted, MarkInserted, MarkDeleted, ParagraphFormatted };
+struct Revision {
+  uint32_t Start = 0, End = 0;
+  RevisionKind Kind = RevisionKind::Inserted;
+  uint32_t Author = 0; // Into Body::Authors
+  std::string Date;
+  xmlNode *Node = nullptr; // For an editor: the w:ins, w:del or w:*Change
+};
+
+// Text a comment is on (Body::Comments).
+struct CommentRange {
+  uint32_t Start = 0, End = 0;
+  uint32_t Comment = 0;
+};
+
 struct Paragraph {
   std::string Text; // UTF-8; U+2028 breaks a line; U+FFFC is a picture
   std::vector<Span> Spans;
@@ -97,6 +118,8 @@ struct Paragraph {
   std::vector<NoteRef> Notes;
   std::vector<PageField> Fields;
   std::vector<uint32_t> Floats; // Drawings anchored here (Body::Floats)
+  std::vector<Revision> Changes;
+  std::vector<CommentRange> Comments;
 
   std::string Style; // Its paragraph style's id
   Align Alignment = Align::Start;
@@ -246,6 +269,15 @@ struct Section {
 
 enum HeaderKind { DefaultHeader = 0, FirstHeader = 1, EvenHeader = 2 };
 
+struct Comment {
+  std::string Id, Author, Initials, Date;
+  std::string Text; // Its paragraphs, a line each
+  // Where it is: from a paragraph (Body::Paragraphs) and offset, to one.
+  uint32_t FromPara = 0, FromOffset = 0, ToPara = 0, ToOffset = 0;
+  bool Placed = false;     // It's in the text read
+  xmlNode *Node = nullptr; // For an editor: its w:comment
+};
+
 struct Body {
   Blocks Main;
   std::vector<Paragraph> Paragraphs;
@@ -258,7 +290,15 @@ struct Body {
   float DefaultTab = 36.0f;      // Points between default tab stops
   bool EvenHeaders = false;      // Even pages have their own headers
   int Compatibility = 15;        // Word's version the layout follows (15 is 2013+)
+  std::vector<std::string> Authors; // Of tracked changes and comments
+  std::vector<Comment> Comments;
+  bool TrackChanges = false;     // Changes made are tracked (settings)
 };
+
+// The colour tracked changes and comments by an author are shown in.
+uint32_t AuthorColour(uint32_t author);
+// The same, as a light background for text a comment is on.
+uint32_t AuthorTint(uint32_t author);
 
 // Reads the document's main part and what it uses. False with a message if
 // it can't be read. sources: paragraphs say which elements their text came

@@ -96,6 +96,23 @@ void PageCache::Invalidate() {
   m_Worker.TakeResults(m_Client, SIZE_MAX, old);
 }
 
+void PageCache::RenderNow(uint32_t page) {
+  if (page >= m_Entries.size())
+    return;
+  Entry &entry = m_Entries[page];
+  if (!entry.Texture || !entry.Stale || entry.Scale <= 0.0f)
+    return;
+  DocumentCore::PageBitmap bitmap;
+  if (!m_Worker.RenderWhilePaused(page, entry.Scale, bitmap) || !bitmap.IsValid())
+    return;
+  entry.Texture->SetData(bitmap.Pixels.data(), bitmap.Width, bitmap.Height);
+  m_Bytes -= entry.Bytes;
+  entry.Bytes = bitmap.Pixels.size();
+  m_Bytes += entry.Bytes;
+  entry.Stale = false;
+  m_Worker.Recycle(std::move(bitmap));
+}
+
 void PageCache::EndFrame() {
   // The queue is rebuilt every frame from what is on screen now, so pages
   // scrolled past are never rendered and the order follows the view.

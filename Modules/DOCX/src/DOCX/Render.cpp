@@ -50,6 +50,8 @@ bool DOCXDocument::RenderPage(uint32_t index, float scale, DocumentCore::PageBit
   cairo_scale(cr, double(w) / section.Width, double(h) / section.Height);
   for (uint8_t layer = Behind; layer <= Front; ++layer)
     DrawLayer(cr, page, layer);
+  if (m_ShowBreaks)
+    DrawBreaks(cr, page);
   cairo_destroy(cr);
   cairo_surface_flush(surface);
   cairo_surface_destroy(surface);
@@ -173,6 +175,68 @@ bool DOCXDocument::WithFields(uint32_t para, const Page &page, Paragraph &out) c
   return true;
 }
 
+// Where the text breaks to a new page or section: under the paragraph (or
+// the piece of one) before it, a dashed line across the text saying so.
+void DOCXDocument::DrawBreaks(cairo_t *cr, const Page &page) {
+  // What follows each of the body's paragraphs, in order.
+  std::vector<const char *> after(m_Body.Paragraphs.size(), nullptr);
+  int64_t previous = -1;
+  auto follows = [&](uint32_t section, bool pageBreak, bool continued) {
+    if (previous < 0)
+      return;
+    const Paragraph &p = m_Body.Paragraphs[static_cast<size_t>(previous)];
+    if (section != p.Section && section < m_Body.Sections.size()) {
+      switch (m_Body.Sections[section].Begin) {
+      case Section::Start::Continuous: after[previous] = "Section Break (Continuous)"; break;
+      case Section::Start::OddPage: after[previous] = "Section Break (Odd Page)"; break;
+      case Section::Start::EvenPage: after[previous] = "Section Break (Even Page)"; break;
+      default: after[previous] = "Section Break (Next Page)"; break;
+      }
+    } else if (pageBreak && continued) {
+      after[previous] = "Page Break";
+    }
+  };
+  for (const Block &b : m_Body.Main) {
+    if (b.Kind == BlockKind::Paragraph) {
+      const Paragraph &p = m_Body.Paragraphs[b.Index];
+      follows(p.Section, p.PageBreakBefore, p.Continued);
+      previous = b.Index;
+    } else {
+      follows(m_Body.Tables[b.Index].Section, false, false);
+      previous = -1;
+    }
+  }
+  const Section &s = m_Body.Sections[page.Section];
+  for (const Placed &item : page.Content.Items) {
+    if (item.Para >= after.size() || !after[item.Para])
+      continue;
+    const Laid &laid = LaidFor(item);
+    if (item.Count == 0 || item.First + item.Count != laid.Lines.size())
+      continue;
+    const int last = static_cast<int>(item.First + item.Count) - 1;
+    const float y = LineTop(item, laid, last) + laid.Lines[static_cast<size_t>(last)].Height + 3.0f;
+    const float x0 = s.Left, x1 = s.Width - s.Right;
+    cairo_save(cr);
+    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 7.0);
+    cairo_text_extents_t ext;
+    cairo_text_extents(cr, after[item.Para], &ext);
+    const double mid = (x0 + x1) / 2.0, gap = ext.x_advance / 2.0 + 4.0;
+    cairo_set_source_rgb(cr, 0.35, 0.45, 0.65);
+    cairo_set_line_width(cr, 0.6);
+    const double dash[] = {2.0, 2.0};
+    cairo_set_dash(cr, dash, 2, 0);
+    cairo_move_to(cr, x0, y);
+    cairo_line_to(cr, mid - gap, y);
+    cairo_move_to(cr, mid + gap, y);
+    cairo_line_to(cr, x1, y);
+    cairo_stroke(cr);
+    cairo_move_to(cr, mid - ext.x_advance / 2.0, y + ext.height / 2.0);
+    cairo_show_text(cr, after[item.Para]);
+    cairo_restore(cr);
+  }
+}
+
 void DOCXDocument::DrawItem(cairo_t *cr, const Page &page, const Placed &item) {
   const Paragraph *p = &m_Body.Paragraphs[item.Para];
   const Laid *laid = &LaidFor(item);
@@ -214,6 +278,55 @@ void DOCXDocument::DrawItem(cairo_t *cr, const Page &page, const Placed &item) {
     cairo_move_to(cr, item.X + laid->X + line.X, top + line.Baseline);
     pango_cairo_show_layout_line(cr, pl);
     cairo_restore(cr);
+  }
+  // Lines with tracked changes have a bar in the left margin; a comment
+  // has a mark in the right one, beside the line it starts on.
+  if (!p->Changes.empty() || !p->Comments.empty()) {
+    const Section &section = m_Body.Sections[std::min<size_t>(page.Section, m_Body.Sections.size() - 1)];
+    for (uint32_t l = first; l < first + count && l < laid->Lines.size(); ++l) {
+      PangoLayoutLine *pl = pango_layout_get_line_readonly(layout, static_cast<int>(l));
+      if (!pl)
+        continue;
+      const uint32_t a = static_cast<uint32_t>(pl->start_index);
+      const uint32_t b = a + static_cast<uint32_t>(pl->length);
+      const bool last = l + 1 == laid->Lines.size();
+      const Line &line = laid->Lines[l];
+      const float top = lineTop(static_cast<int>(l));
+      bool changed = false;
+      for (const Revision &r : p->Changes)
+        changed = changed || (r.Start < b && r.End > a) || (r.Start == r.End && r.Start >= a && (r.Start < b || last));
+      if (changed) {
+        cairo_set_source_rgb(cr, 0.35, 0.35, 0.35);
+        cairo_set_line_width(cr, 0.75);
+        const float x = std::max(4.0f, section.Left - 10.0f);
+        cairo_move_to(cr, x, top);
+        cairo_line_to(cr, x, top + line.Height);
+        cairo_stroke(cr);
+      }
+      for (const CommentRange &c : p->Comments) {
+        if (c.Comment >= m_Body.Comments.size())
+          continue;
+        const Comment &comment = m_Body.Comments[c.Comment];
+        if (comment.FromPara != item.Para || c.Start != comment.FromOffset ||
+            !(c.Start >= a && (c.Start < b || last)))
+          continue;
+        const auto it = std::find(m_Body.Authors.begin(), m_Body.Authors.end(), comment.Author);
+        SetColour(cr, AuthorColour(static_cast<uint32_t>(it - m_Body.Authors.begin())));
+        // A speech bubble.
+        const float x = section.Width - section.Right + 8.0f, y = top + 1.0f;
+        const float w = 11.0f, h = 8.0f, r = 2.0f;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
+        cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
+        cairo_line_to(cr, x + 5.0f, y + h);
+        cairo_line_to(cr, x + 2.0f, y + h + 3.0f);
+        cairo_line_to(cr, x + 2.5f, y + h);
+        cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
+        cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI / 2);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+      }
+    }
   }
   for (size_t k = 0; k < p->Pictures.size() && k < laid->Pictures.size(); ++k) {
     const struct Picture &pic = p->Pictures[k];

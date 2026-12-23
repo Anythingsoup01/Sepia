@@ -151,11 +151,50 @@ struct ChartData {
   std::vector<std::vector<double>> Values;
 };
 
-// A section's pages: their size and margins, in points.
+// A tracked change: text inserted or deleted, its formatting changed, or
+// a paragraph made or joined.
+enum class ChangeKind : uint8_t { Insertion, Deletion, Formatting, Paragraph };
+struct FlowChange {
+  TextPosition From, To;
+  ChangeKind Kind = ChangeKind::Insertion;
+  std::string Author;
+  std::string Date; // ISO 8601, or empty
+};
+
+// A comment on text (From..To; the same for one on a point).
+struct FlowComment {
+  uint32_t Index = 0; // To change it by
+  std::string Author, Initials;
+  std::string Date; // ISO 8601, or empty
+  std::string Text; // A line for each of its paragraphs
+  TextPosition From, To;
+};
+
+// Where a document's page numbers are, how they read, and how they count.
+enum class PageNumberPlace : uint8_t { None, Header, Footer };
+enum class PageNumberText : uint8_t { Number, PageNumber, PageOfPages }; // "3", "Page 3", "Page 3 of 9"
+enum class PageNumberFormat : uint8_t { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter };
+
+// A section's pages: their size and margins, in points; and the document's
+// headers, footers and page numbers.
 struct PageSetup {
   float Width = 612, Height = 792;
   float Top = 72, Bottom = 72, Left = 72, Right = 72;
   bool FirstPageDifferent = false; // Its first page has its own header and footer
+  float HeaderDistance = 36, FooterDistance = 36; // From the page's top, and bottom
+  PageNumberFormat NumberFormat = PageNumberFormat::Decimal;
+  int NumberStart = 0; // Its pages are numbered from this; 0 carries on the count
+
+  // For the whole document: headers and footers on or off (off deletes
+  // them), and even pages' their own.
+  bool Header = false, Footer = false;
+  bool EvenOddDifferent = false;
+  // Page numbers, in every header (or footer): a paragraph of their own,
+  // made again when these change (one that's only a number is taken out).
+  PageNumberPlace Numbers = PageNumberPlace::None;
+  TextAlign NumbersAlign = TextAlign::Center;
+  PageNumberText NumbersText = PageNumberText::Number;
+  bool NumbersOnFirstPage = true; // Off: the first page has its own header, without
 };
 
 // Moving the caret.
@@ -349,6 +388,15 @@ public:
     (void)at, (void)endnote, (void)caret;
     return StoriesOnly(error);
   }
+  // Deletes the note whose mark is at the caret, or whose text the caret
+  // is in, with its mark (struck out, while changes are tracked); caret is
+  // where the mark was. onlyEmpty: only a note the caret's in with no text
+  // but its mark (Backspace there); false and no error if it isn't one.
+  virtual bool DeleteNote(TextPosition at, bool onlyEmpty, TextPosition &caret,
+                          std::string &error) {
+    (void)at, (void)onlyEmpty, (void)caret;
+    return StoriesOnly(error);
+  }
   // Where the header (or footer) of at's part of the document starts: one
   // made, empty, if it has none.
   virtual bool GoToHeader(TextPosition at, bool footer, TextPosition &caret,
@@ -435,15 +483,71 @@ public:
   }
 
   // Documents with EditFeature_PageSetup: the page setup of the section
-  // at a position, and setting it for the sections from..to (or all).
+  // at a position, and setting it for the sections from..to (or all); the
+  // document-wide settings change only where they differ from at's.
   virtual bool GetPageSetup(TextPosition at, PageSetup &out) {
     (void)at, (void)out;
     return false;
   }
+  // Page and section breaks drawn where they are (a dashed line saying
+  // which), for the view only: not in the document, printed or saved.
+  virtual void SetShowBreaks(bool on) { (void)on; }
   virtual bool SetPageSetup(TextPosition from, TextPosition to, bool everywhere,
                             const PageSetup &setup, std::string &error) {
     (void)from, (void)to, (void)everywhere, (void)setup;
     error = "This kind of document has no page setup to change";
+    return false;
+  }
+
+  // Tracked changes (EditFeature_Review): every change in document order;
+  // whether edits are tracked now (by author, who's named in them).
+  virtual bool GetChanges(std::vector<FlowChange> &out) {
+    (void)out;
+    return false;
+  }
+  virtual bool IsTrackingChanges() { return false; }
+  virtual bool SetTrackChanges(bool on, const std::string &author, std::string &error) {
+    (void)on, (void)author;
+    return ReviewOnly(error);
+  }
+  // Accepts (or rejects) the changes from..to touches (the one at the
+  // caret, if they're the same), or all of them; count says how many.
+  virtual bool ResolveChanges(TextPosition from, TextPosition to, bool accept, bool all,
+                              uint32_t &count, std::string &error) {
+    (void)from, (void)to, (void)accept, (void)all;
+    count = 0;
+    return ReviewOnly(error);
+  }
+  // Comments, in document order; one put on from..to; its text changed;
+  // taken away.
+  virtual bool GetComments(std::vector<FlowComment> &out) {
+    (void)out;
+    return false;
+  }
+  virtual bool AddComment(TextPosition from, TextPosition to, const std::string &text,
+                          const std::string &author, std::string &error) {
+    (void)from, (void)to, (void)text, (void)author;
+    return ReviewOnly(error);
+  }
+  virtual bool SetCommentText(uint32_t index, const std::string &text, std::string &error) {
+    (void)index, (void)text;
+    return ReviewOnly(error);
+  }
+  virtual bool DeleteComment(uint32_t index, std::string &error) {
+    (void)index;
+    return ReviewOnly(error);
+  }
+
+  // A table of contents (EditFeature_Contents) put in at at, made from the
+  // headings and the pages they're on; every one there is made again.
+  virtual bool InsertContents(TextPosition at, TextPosition &caret, std::string &error) {
+    (void)at, (void)caret;
+    error = "This kind of document can't have a table of contents";
+    return false;
+  }
+  virtual bool UpdateContents(uint32_t &count, std::string &error) {
+    count = 0;
+    error = "This kind of document has no table of contents to update";
     return false;
   }
 
@@ -453,6 +557,10 @@ public:
   virtual uint64_t GetStepCount() const = 0;
 
 protected:
+  static bool ReviewOnly(std::string &error) {
+    error = "This kind of document has no comments or tracked changes";
+    return false;
+  }
   static bool StoriesOnly(std::string &error) {
     error = "This kind of document has no notes, headers or footers to edit";
     return false;

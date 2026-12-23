@@ -27,7 +27,7 @@ class SignatureDialog;
 // The toolbar's sections, each with its own row of tools in edit mode.
 // (Comment comes after Pages in the enum only because the chosen one is
 // saved as a number; it's shown before Pages.)
-enum class ToolbarSection { Home, Insert, Layout, Table, Picture, Pages, Comment, Redact };
+enum class ToolbarSection { Home, Insert, Table, Picture, Review, Pages, Comment, Redact };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -621,9 +621,22 @@ private:
   bool m_KeepProportions = true;
   void DrawPictureSection();
   // Page setup and breaks for a word processor's documents.
-  void DrawLayoutSection();
-  void FlowPageSetup(const DocumentCore::PageSetup &setup);
-  float m_CustomMargins[4] = {1, 1, 1, 1}; // Top, bottom, left, right, in inches
+  bool m_ShowBreaks = false; // A word processor's page and section breaks drawn
+  // The page style dialog's settings, till applied.
+  struct PageStyleDialog {
+    bool Requested = false;
+    DocumentCore::PageSetup Setup;
+    DocumentCore::PageSetup Was; // As the document has it
+    bool Restart = false; // Numbering starts again, at Start
+    int Start = 1;
+    bool Everywhere = true;
+    uint64_t Version = 0; // GetChangeVersion() when it was read
+  };
+  PageStyleDialog m_PageStyle;
+  bool ReadPageStyle();
+  void ApplyShowBreaks();
+  void OpenPageStyle();
+  void DrawPageStyleDialog();
   void FlowInsertPicture(const std::filesystem::path &file);
   // An edit of the flowing text, through EditDocument; annotations are put
   // back on the text after it. False (with the error shown) if it failed.
@@ -799,6 +812,25 @@ private:
   void FlowReplaceOne();
   void FlowReplaceAll();
   std::string m_ReplaceMessage;
+  // Comments and tracked changes in a word processor's documents.
+  bool HasReview() const;
+  void DrawReviewSection();
+  void FlowGoToChange(bool next);
+  void FlowResolve(bool accept, bool all);
+  void DrawFlowComments(float width);
+  void DrawFlowCommentEditor();
+  void OpenFlowCommentEditor(int32_t index);
+  static std::string UserName(); // Who changes and comments are by
+  struct FlowCommentEditor {
+    bool Requested = false;
+    int32_t Index = -1; // The comment changed, or -1 for a new one
+    char Text[4096] = {};
+  } m_FlowCommentEditor;
+  std::vector<DocumentCore::FlowComment> m_FlowComments;
+  size_t m_FlowChangeCount = 0;
+  bool m_FlowTracking = false;
+  bool m_FlowAuthorSet = false;
+  std::string m_ReviewMessage;
   uint32_t m_PicturePage = 0;
   ImVec2 m_PicturePoint;
   std::filesystem::path m_PictureFolder; // Where the last one came from

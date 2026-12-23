@@ -236,6 +236,8 @@ protected:
   std::vector<Piece> Pieces(const Placed &item, const Laid &laid,
                             const std::vector<CharBox> &chars, size_t from, size_t to) const;
   float LineTop(const Placed &item, const Laid &laid, int line) const;
+  void DrawBreaks(cairo_t *cr, const Page &page);
+  bool m_ShowBreaks = false; // An editor's: page and section breaks drawn
   // The paragraph laid out as the item was.
   const Laid &LaidFor(const Placed &item) { return Lay(item.Para, item.Width); }
   // Where a byte of a paragraph is: its page and y there.

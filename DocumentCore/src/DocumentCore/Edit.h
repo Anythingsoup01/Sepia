@@ -47,6 +47,8 @@ enum EditFeature : uint32_t {
   EditFeature_Links = 1 << 17,
   // Charts in flowing text (IFlowText::InsertChart, ChartAt, SetChartData).
   EditFeature_Charts = 1 << 18,
+  EditFeature_Review = 1 << 19,   // Comments and tracked changes in flowing text
+  EditFeature_Contents = 1 << 20, // A table of contents in flowing text
 };
 
 // Where each page went after a page edit: map[old index] is its new index,

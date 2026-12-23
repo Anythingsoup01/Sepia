@@ -46,6 +46,7 @@ std::unique_ptr<EditDocument> EditDocument::Open(const std::filesystem::path &pa
     error = OpenError::InvalidFormat;
     return nullptr;
   }
+  doc->m_Tracking = doc->m_Body.TrackChanges;
   doc->Paginate();
   doc->FindEditable();
 #ifdef __GLIBC__
@@ -136,6 +137,7 @@ void EditDocument::Refresh() {
   std::vector<Laid> laid = std::move(m_Laid);
   m_Laid.clear();
   DOCX::ReadBody(m_Package, m_Body, message, true);
+  m_Tracking = m_Body.TrackChanges;
   if (!before.empty()) {
     m_Carried.assign(m_Body.Paragraphs.size(), Laid());
     std::map<xmlNode *, int> pieces;
@@ -257,7 +259,61 @@ void EditDocument::Commit(bool newStep) {
     FreeStep(m_Undo.front());
     m_Undo.erase(m_Undo.begin());
   }
+  DropOrphanNotes();
   Refresh();
+}
+
+// A note goes with its mark: one whose last mark in the text this step
+// deleted is taken out of its part (one the file had unreferenced stays).
+static void NoteMarks(xmlNode *n, std::set<std::string> &footnotes, std::set<std::string> &endnotes) {
+  for (; n; n = n->next) {
+    if (n->type != XML_ELEMENT_NODE)
+      continue;
+    if (Wml::Is(n, "footnoteReference"))
+      footnotes.insert(Wml::Val(n, "id"));
+    else if (Wml::Is(n, "endnoteReference"))
+      endnotes.insert(Wml::Val(n, "id"));
+    else
+      NoteMarks(n->children, footnotes, endnotes);
+  }
+}
+
+void EditDocument::DropOrphanNotes() {
+  if (m_Undo.empty())
+    return;
+  auto snapshot = m_Undo.back().Docs.find(MainPart());
+  if (snapshot == m_Undo.back().Docs.end() || !snapshot->second || !Doc(MainPart()))
+    return;
+  std::set<std::string> beforeF, beforeE, nowF, nowE;
+  NoteMarks(xmlDocGetRootElement(snapshot->second), beforeF, beforeE);
+  if (beforeF.empty() && beforeE.empty())
+    return;
+  NoteMarks(xmlDocGetRootElement(Doc(MainPart())), nowF, nowE);
+  for (const bool endnote : {false, true}) {
+    const std::set<std::string> &before = endnote ? beforeE : beforeF;
+    const std::set<std::string> &now = endnote ? nowE : nowF;
+    std::set<std::string> gone;
+    for (const std::string &id : before)
+      if (!now.count(id))
+        gone.insert(id);
+    if (gone.empty())
+      continue;
+    const char *kind = endnote ? "endnote" : "footnote";
+    const std::string part = m_Package.Related(MainPart(), std::string(kind) + "s");
+    xmlDoc *doc = Doc(part);
+    if (!doc)
+      continue;
+    std::vector<xmlNode *> drop;
+    for (xmlNode *n = Wml::FirstElement(xmlDocGetRootElement(doc)); n; n = Wml::NextElement(n))
+      if (Wml::Is(n, kind) && gone.count(Wml::Val(n, "id")))
+        drop.push_back(n);
+    if (drop.empty())
+      continue;
+    Touch(part);
+    for (xmlNode *n : drop)
+      Wml::Remove(n);
+    m_LayoutAll = true; // The notes after it are numbered back
+  }
 }
 
 void EditDocument::Abandon(bool newStep) {
@@ -411,16 +467,28 @@ bool EditDocument::Save(const std::filesystem::path &path, bool copy, std::strin
 // ---------------------------------------------------------------------------
 // Positions
 
+// A page number (put in as one, in a content control) that's around an
+// offset, not at its edge: one thing, that the caret goes past.
+static const DOCX::Source *WholeAround(const Paragraph &p, uint32_t offset) {
+  for (const DOCX::Source &s : p.Sources)
+    if (s.Kind == DOCX::SourceKind::Object && s.Start < offset && offset < s.End &&
+        Wml::Is(s.Node, "sdt"))
+      return &s;
+  return nullptr;
+}
+
 TextPosition EditDocument::Clamp(TextPosition at) const {
   if (m_Editable.empty())
     return {};
   at.Paragraph = std::min(at.Paragraph, Count() - 1);
   const Paragraph &p = Para(at.Paragraph);
   at.Offset = std::clamp<uint32_t>(at.Offset, p.Lead, static_cast<uint32_t>(p.Text.size()));
-  // Never inside a character.
+  // Never inside a character, or a page number.
   while (at.Offset > p.Lead && at.Offset < p.Text.size() &&
          (static_cast<unsigned char>(p.Text[at.Offset]) & 0xC0) == 0x80)
     --at.Offset;
+  if (const DOCX::Source *whole = WholeAround(p, at.Offset))
+    at.Offset = whole->End;
   return at;
 }
 
@@ -594,6 +662,15 @@ TextPosition EditDocument::Move(TextPosition from, CaretMove move, float x) {
   if (m_Editable.empty())
     return {};
   from = Clamp(from);
+  // Past a page number, whole, the way it goes.
+  const TextPosition to = MoveIn(from, move, x);
+  if (to.Paragraph < Count() && (move == CaretMove::Left || move == CaretMove::WordLeft))
+    if (const DOCX::Source *whole = WholeAround(Para(to.Paragraph), to.Offset))
+      return {to.Paragraph, whole->Start};
+  return Clamp(to);
+}
+
+TextPosition EditDocument::MoveIn(TextPosition from, CaretMove move, float x) {
   // Within its story: a header's text doesn't run on into the body's.
   const uint32_t k = from.Paragraph, first = StoryStart(k), count = StoryEnd(k);
   const Paragraph &p = Para(k);

@@ -56,6 +56,12 @@ public:
   // render again.
   void Invalidate(uint32_t pageCount);
 
+  // A page shown from before an Invalidate rendered again at once, at the
+  // scale it's shown at, rather than in turn on the worker: text just typed
+  // shows in the same frame as the caret, however long the next frame takes
+  // to come (a GPU waking from idle). Call while the worker is paused.
+  void RenderNow(uint32_t page);
+
   void SetBudget(size_t bytes) { m_Budget = bytes; }
   const PageCacheStats &GetStats() const { return m_Stats; }
 

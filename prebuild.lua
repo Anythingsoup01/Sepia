@@ -16,3 +16,4 @@ External = "Modules/DOCX"
 External = "Modules/DOCXEdit"
 External = { path = "vendor/nativefiledialog-extended", ignore_prebuild_files = true }
 External = "Sepia"
+External = "Tests/Stress"

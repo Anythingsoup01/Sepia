@@ -23,15 +23,19 @@ static std::string Lower(std::string s) {
 }
 
 // Office's palette (2013 on), for charts without a theme.
-static const uint32_t OfficePalette[] = {0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47};
+static const uint32_t OfficePalette[] = {0x4472C4, 0xED7D31, 0xA5A5A5,
+                                         0xFFC000, 0x5B9BD5, 0x70AD47};
 
 // ---------------------------------------------------------------------------
 // Reading
 
-static std::string ValOf(const xmlNode *n) { return Plain(n, "val").value_or(""); }
+static std::string ValOf(const xmlNode *n) {
+  return Plain(n, "val").value_or("");
+}
 
 // A c:strRef/c:numRef/c:strLit/c:numLit's points, by index.
-static std::vector<std::string> Points(const xmlNode *source, std::string *format = nullptr) {
+static std::vector<std::string> Points(const xmlNode *source,
+                                       std::string *format = nullptr) {
   std::vector<std::string> out;
   if (!source)
     return out;
@@ -57,8 +61,10 @@ static std::vector<std::string> Points(const xmlNode *source, std::string *forma
   size_t count = 0;
   if (auto n = Number(Plain(Child(cache, Ns::C, "ptCount"), "val")))
     count = static_cast<size_t>(std::clamp<long>(*n, 0, 100000));
-  for (const xmlNode *pt = Child(cache, Ns::C, "pt"); pt; pt = Next(pt, Ns::C, "pt")) {
-    const size_t idx = static_cast<size_t>(std::clamp<long>(Number(Plain(pt, "idx")).value_or(0), 0, 100000));
+  for (const xmlNode *pt = Child(cache, Ns::C, "pt"); pt;
+       pt = Next(pt, Ns::C, "pt")) {
+    const size_t idx = static_cast<size_t>(
+        std::clamp<long>(Number(Plain(pt, "idx")).value_or(0), 0, 100000));
     if (idx >= out.size())
       out.resize(idx + 1);
     out[idx] = TextOf(Child(pt, Ns::C, "v"));
@@ -68,7 +74,8 @@ static std::vector<std::string> Points(const xmlNode *source, std::string *forma
   return out;
 }
 
-static std::vector<double> Numbers(const xmlNode *source, std::string *format = nullptr) {
+static std::vector<double> Numbers(const xmlNode *source,
+                                   std::string *format = nullptr) {
   std::vector<double> out;
   for (const std::string &s : Points(source, format)) {
     char *end = nullptr;
@@ -123,7 +130,8 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
   const xmlNode *plotArea = chart ? Child(chart, Ns::C, "plotArea") : nullptr;
   if (!plotArea)
     return false;
-  for (const char *accent : {"accent1", "accent2", "accent3", "accent4", "accent5", "accent6"}) {
+  for (const char *accent :
+       {"accent1", "accent2", "accent3", "accent4", "accent5", "accent6"}) {
     auto it = theme.Colours.find(accent);
     out.Palette.push_back(it != theme.Colours.end()
                               ? it->second
@@ -149,7 +157,8 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
     ChartPlot plot;
     if (name == "barChart" || name == "bar3DChart")
       plot.Kind = ChartKind::Bar;
-    else if (name == "lineChart" || name == "line3DChart" || name == "stockChart")
+    else if (name == "lineChart" || name == "line3DChart" ||
+             name == "stockChart")
       plot.Kind = ChartKind::Line;
     else if (name == "areaChart" || name == "area3DChart")
       plot.Kind = ChartKind::Area;
@@ -165,14 +174,17 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
       continue;
     plot.Horizontal = ValOf(Child(n, Ns::C, "barDir")) == "bar";
     const std::string grouping = ValOf(Child(n, Ns::C, "grouping"));
-    plot.Grouping = grouping == "stacked"         ? ChartGrouping::Stacked
-                    : grouping == "percentStacked" ? ChartGrouping::PercentStacked
-                                                   : ChartGrouping::Clustered;
+    plot.Grouping = grouping == "stacked" ? ChartGrouping::Stacked
+                    : grouping == "percentStacked"
+                        ? ChartGrouping::PercentStacked
+                        : ChartGrouping::Clustered;
     plot.VaryColours = IsTrue(ValOf(Child(n, Ns::C, "varyColors")));
     if (auto gap = Number(Plain(Child(n, Ns::C, "gapWidth"), "val")))
-      plot.GapWidth = static_cast<float>(std::clamp<long>(*gap, 0, 500)) / 100.0f;
+      plot.GapWidth =
+          static_cast<float>(std::clamp<long>(*gap, 0, 500)) / 100.0f;
     if (auto overlap = Number(Plain(Child(n, Ns::C, "overlap"), "val")))
-      plot.Overlap = static_cast<float>(std::clamp<long>(*overlap, -100, 100)) / 100.0f;
+      plot.Overlap =
+          static_cast<float>(std::clamp<long>(*overlap, -100, 100)) / 100.0f;
     else if (plot.Grouping != ChartGrouping::Clustered)
       plot.Overlap = 1;
     if (auto first = Number(Plain(Child(n, Ns::C, "firstSliceAng"), "val")))
@@ -184,8 +196,10 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
       plot.ShowPercent = IsTrue(ValOf(Child(labels, Ns::C, "showPercent")));
     }
     const std::string scatterStyle = ValOf(Child(n, Ns::C, "scatterStyle"));
-    const bool lineMarkers = !Child(n, Ns::C, "marker") || IsTrue(ValOf(Child(n, Ns::C, "marker")));
-    for (const xmlNode *ser = Child(n, Ns::C, "ser"); ser; ser = Next(ser, Ns::C, "ser")) {
+    const bool lineMarkers =
+        !Child(n, Ns::C, "marker") || IsTrue(ValOf(Child(n, Ns::C, "marker")));
+    for (const xmlNode *ser = Child(n, Ns::C, "ser"); ser;
+         ser = Next(ser, Ns::C, "ser")) {
       ChartSeries s;
       const xmlNode *tx = Child(ser, Ns::C, "tx");
       if (tx) {
@@ -193,7 +207,8 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
         s.Name = !names.empty() ? names[0] : TextOf(Child(tx, Ns::C, "v"));
       }
       const xmlNode *spPr = Child(ser, Ns::C, "spPr");
-      s.Colour = plot.Kind == ChartKind::Line || plot.Kind == ChartKind::Scatter ||
+      s.Colour = plot.Kind == ChartKind::Line ||
+                         plot.Kind == ChartKind::Scatter ||
                          plot.Kind == ChartKind::Radar
                      ? LineOf(spPr, theme)
                      : FillOf(spPr, theme);
@@ -203,7 +218,9 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
       if (plot.Kind == ChartKind::Scatter) {
         s.X = Numbers(Child(ser, Ns::C, "xVal"));
         s.Values = Numbers(Child(ser, Ns::C, "yVal"), &format);
-        if (s.X.empty() || std::all_of(s.X.begin(), s.X.end(), [](double v) { return std::isnan(v); })) {
+        if (s.X.empty() || std::all_of(s.X.begin(), s.X.end(), [](double v) {
+              return std::isnan(v);
+            })) {
           s.X.clear();
           for (size_t i = 0; i < s.Values.size(); ++i)
             s.X.push_back(static_cast<double>(i + 1));
@@ -214,9 +231,11 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
           out.Categories = Points(Child(ser, Ns::C, "cat"));
           // Numbers as categories (dates, years) in their format.
           std::string catFormat;
-          std::vector<double> nums = Numbers(Child(ser, Ns::C, "cat"), &catFormat);
+          std::vector<double> nums =
+              Numbers(Child(ser, Ns::C, "cat"), &catFormat);
           if (!catFormat.empty() && catFormat != "General")
-            for (size_t i = 0; i < out.Categories.size() && i < nums.size(); ++i)
+            for (size_t i = 0; i < out.Categories.size() && i < nums.size();
+                 ++i)
               if (!std::isnan(nums[i]))
                 out.Categories[i] = FormatChartNumber(nums[i], catFormat);
         }
@@ -225,14 +244,19 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
         out.NumberFormat = format;
       const xmlNode *marker = Child(ser, Ns::C, "marker");
       const std::string symbol = ValOf(Child(marker, Ns::C, "symbol"));
-      s.Markers = symbol.empty() ? (plot.Kind == ChartKind::Scatter
-                                        ? scatterStyle.find("Marker") != std::string::npos ||
-                                              scatterStyle.empty() || scatterStyle == "marker"
-                                        : lineMarkers)
-                                 : symbol != "none";
+      s.Markers =
+          symbol.empty()
+              ? (plot.Kind == ChartKind::Scatter
+                     ? scatterStyle.find("Marker") != std::string::npos ||
+                           scatterStyle.empty() || scatterStyle == "marker"
+                     : lineMarkers)
+              : symbol != "none";
       s.Smooth = IsTrue(ValOf(Child(ser, Ns::C, "smooth")));
-      for (const xmlNode *dPt = Child(ser, Ns::C, "dPt"); dPt; dPt = Next(dPt, Ns::C, "dPt")) {
-        const size_t idx = static_cast<size_t>(std::clamp<long>(Number(Plain(Child(dPt, Ns::C, "idx"), "val")).value_or(0), 0, 10000));
+      for (const xmlNode *dPt = Child(ser, Ns::C, "dPt"); dPt;
+           dPt = Next(dPt, Ns::C, "dPt")) {
+        const size_t idx = static_cast<size_t>(std::clamp<long>(
+            Number(Plain(Child(dPt, Ns::C, "idx"), "val")).value_or(0), 0,
+            10000));
         if (idx >= s.PointColours.size())
           s.PointColours.resize(idx + 1, -1);
         s.PointColours[idx] = FillOf(Child(dPt, Ns::C, "spPr"), theme);
@@ -252,10 +276,12 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
   if (title && out.Title.empty()) {
     // A title with no text of its own: a pie's (or one series') name, or
     // Office's placeholder.
-    out.Title = series == 1 && !out.Plots[0].Series[0].Name.empty() ? out.Plots[0].Series[0].Name
-                                                                     : "Chart Title";
+    out.Title = series == 1 && !out.Plots[0].Series[0].Name.empty()
+                    ? out.Plots[0].Series[0].Name
+                    : "Chart Title";
   }
-  if (!title && !deleted && series == 1 && !out.Plots[0].Series[0].Name.empty()) {
+  if (!title && !deleted && series == 1 &&
+      !out.Plots[0].Series[0].Name.empty()) {
     out.HasTitle = true;
     out.Title = out.Plots[0].Series[0].Name;
   }
@@ -305,17 +331,21 @@ std::string FormatChartNumber(double value, const std::string &format) {
     const char c = f[i];
     if (c == '"') {
       const size_t end = f.find('"', i + 1);
-      (code.empty() ? prefix : suffix) += f.substr(i + 1, end == std::string::npos ? std::string::npos : end - i - 1);
+      (code.empty() ? prefix : suffix) += f.substr(
+          i + 1, end == std::string::npos ? std::string::npos : end - i - 1);
       i = end == std::string::npos ? f.size() : end;
     } else if (c == '[') {
       const size_t end = f.find(']', i);
-      const std::string inside = f.substr(i + 1, end == std::string::npos ? 0 : end - i - 1);
+      const std::string inside =
+          f.substr(i + 1, end == std::string::npos ? 0 : end - i - 1);
       if (inside.size() > 1 && inside[0] == '$') // [$€-x]: a currency sign
-        (code.empty() ? prefix : suffix) += inside.substr(1, inside.find('-') - 1);
+        (code.empty() ? prefix : suffix) +=
+            inside.substr(1, inside.find('-') - 1);
       i = end == std::string::npos ? f.size() : end;
     } else if (c == '\\' && i + 1 < f.size()) {
       (code.empty() ? prefix : suffix) += f[++i];
-    } else if (c == '0' || c == '#' || c == '.' || c == ',' || c == '%' || c == '?') {
+    } else if (c == '0' || c == '#' || c == '.' || c == ',' || c == '%' ||
+               c == '?') {
       code += c;
     } else if (c == '$' || c == ' ' || c == '-' || c == '(' || c == ')') {
       (code.empty() ? prefix : suffix) += c;
@@ -334,7 +364,8 @@ std::string FormatChartNumber(double value, const std::string &format) {
           break;
         continue;
       }
-      if (lower[i] == 'y' || lower[i] == 'd' || (lower[i] == 'm' && lower.find("am/pm") == std::string::npos))
+      if (lower[i] == 'y' || lower[i] == 'd' ||
+          (lower[i] == 'm' && lower.find("am/pm") == std::string::npos))
         date = true;
     }
     if (date && value >= 1 && value < 2958466) {
@@ -343,22 +374,29 @@ std::string FormatChartNumber(double value, const std::string &format) {
         --days; // The day that wasn't
       // 1900-01-01 is day 1: its Julian day number is 2415021.
       const long jd = days + 2415020;
-      long a2 = jd + 32044, b2 = (4 * a2 + 3) / 146097, c2 = a2 - 146097 * b2 / 4;
-      long d2 = (4 * c2 + 3) / 1461, e2 = c2 - 1461 * d2 / 4, m2 = (5 * e2 + 2) / 153;
+      long a2 = jd + 32044, b2 = (4 * a2 + 3) / 146097,
+           c2 = a2 - 146097 * b2 / 4;
+      long d2 = (4 * c2 + 3) / 1461, e2 = c2 - 1461 * d2 / 4,
+           m2 = (5 * e2 + 2) / 153;
       const int day = static_cast<int>(e2 - (153 * m2 + 2) / 5 + 1);
       const int month = static_cast<int>(m2 + 3 - 12 * (m2 / 10));
       const long year = 100 * b2 + d2 - 4800 + m2 / 10;
-      static const char *names[] = {"January", "February", "March",     "April",   "May",      "June",
-                                    "July",    "August",   "September", "October", "November", "December"};
+      static const char *names[] = {"January", "February", "March",
+                                    "April",   "May",      "June",
+                                    "July",    "August",   "September",
+                                    "October", "November", "December"};
       std::string outText;
       for (size_t i = 0; i < f.size();) {
-        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(f[i])));
+        const char c =
+            static_cast<char>(std::tolower(static_cast<unsigned char>(f[i])));
         size_t run = 1;
-        while (i + run < f.size() && std::tolower(static_cast<unsigned char>(f[i + run])) == c)
+        while (i + run < f.size() &&
+               std::tolower(static_cast<unsigned char>(f[i + run])) == c)
           ++run;
         char buf[32];
         if (c == 'y') {
-          std::snprintf(buf, sizeof buf, run <= 2 ? "%02ld" : "%04ld", run <= 2 ? year % 100 : year);
+          std::snprintf(buf, sizeof buf, run <= 2 ? "%02ld" : "%04ld",
+                        run <= 2 ? year % 100 : year);
           outText += buf;
         } else if (c == 'm') {
           if (run >= 4)
@@ -374,7 +412,9 @@ std::string FormatChartNumber(double value, const std::string &format) {
           outText += run >= 3 ? "" : buf;
         } else if (c == '"') {
           const size_t end = f.find('"', i + 1);
-          outText += f.substr(i + 1, end == std::string::npos ? std::string::npos : end - i - 1);
+          outText +=
+              f.substr(i + 1, end == std::string::npos ? std::string::npos
+                                                       : end - i - 1);
           run = (end == std::string::npos ? f.size() : end + 1) - i;
         } else if (c == '[') {
           const size_t end = f.find(']', i);
@@ -405,7 +445,8 @@ std::string FormatChartNumber(double value, const std::string &format) {
   const size_t dot = code.find('.');
   int decimals = 0;
   if (dot != std::string::npos)
-    for (size_t i = dot + 1; i < code.size() && (code[i] == '0' || code[i] == '#'); ++i)
+    for (size_t i = dot + 1;
+         i < code.size() && (code[i] == '0' || code[i] == '#'); ++i)
       ++decimals;
   const bool thousands = code.find(',') != std::string::npos &&
                          (dot == std::string::npos || code.find(',') < dot);
@@ -414,13 +455,15 @@ std::string FormatChartNumber(double value, const std::string &format) {
   std::string digits = buf;
   if (thousands) {
     const size_t point = digits.find('.');
-    std::string whole = digits.substr(0, point), rest = point == std::string::npos ? "" : digits.substr(point);
+    std::string whole = digits.substr(0, point),
+                rest = point == std::string::npos ? "" : digits.substr(point);
     for (int i = static_cast<int>(whole.size()) - 3; i > 0; i -= 3)
       whole.insert(static_cast<size_t>(i), ",");
     digits = whole + rest;
   }
   const bool negative = value < 0 && std::stod(buf) != 0;
-  return prefix + (negative ? "-" : "") + digits + (percent ? "%" : "") + suffix;
+  return prefix + (negative ? "-" : "") + digits + (percent ? "%" : "") +
+         suffix;
 }
 
 // ---------------------------------------------------------------------------
@@ -429,8 +472,9 @@ std::string FormatChartNumber(double value, const std::string &format) {
 namespace {
 
 void SetColour(cairo_t *cr, uint32_t rgb, double alpha = 1.0) {
-  cairo_set_source_rgba(cr, ((rgb >> 16) & 0xFF) / 255.0, ((rgb >> 8) & 0xFF) / 255.0,
-                        (rgb & 0xFF) / 255.0, alpha);
+  cairo_set_source_rgba(cr, ((rgb >> 16) & 0xFF) / 255.0,
+                        ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0,
+                        alpha);
 }
 
 // Office's text grey, and its gridlines'.
@@ -441,10 +485,12 @@ struct Text {
   double W = 0, H = 0;
   // With a width: wrapped to it (two lines at most) and placed in it as
   // align says; Show's x is then the width's left.
-  Text(PangoContext *context, const std::string &s, double size, bool bold = false,
-       double width = -1, PangoAlignment align = PANGO_ALIGN_CENTER) {
+  Text(PangoContext *context, const std::string &s, double size,
+       bool bold = false, double width = -1,
+       PangoAlignment align = PANGO_ALIGN_CENTER) {
     Layout = pango_layout_new(context);
-    PangoFontDescription *font = pango_font_description_from_string("Calibri, Carlito, Sans");
+    PangoFontDescription *font =
+        pango_font_description_from_string("Calibri, Carlito, Sans");
     pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
     if (bold)
       pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
@@ -533,20 +579,21 @@ uint32_t SeriesColour(const Chart &chart, const ChartSeries &s, size_t index) {
   return channel(16) | channel(8) | channel(0);
 }
 
-uint32_t PointColour(const Chart &chart, const ChartPlot &plot, const ChartSeries &s, size_t series,
-                     size_t point) {
+uint32_t PointColour(const Chart &chart, const ChartPlot &plot,
+                     const ChartSeries &s, size_t series, size_t point) {
   if (point < s.PointColours.size() && s.PointColours[point] >= 0)
     return static_cast<uint32_t>(s.PointColours[point]);
-  if (plot.VaryColours && (plot.Kind == ChartKind::Pie || plot.Kind == ChartKind::Doughnut ||
-                           plot.Series.size() == 1)) {
+  if (plot.VaryColours &&
+      (plot.Kind == ChartKind::Pie || plot.Kind == ChartKind::Doughnut ||
+       plot.Series.size() == 1)) {
     ChartSeries none;
     return SeriesColour(chart, none, point);
   }
   return SeriesColour(chart, s, series);
 }
 
-void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart, const ChartPlot &plot,
-             double x, double y, double w, double h) {
+void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart,
+             const ChartPlot &plot, double x, double y, double w, double h) {
   const ChartSeries &s = plot.Series.front();
   double total = 0;
   for (double v : s.Values)
@@ -578,12 +625,14 @@ void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart, const Chart
     cairo_stroke(cr);
     if (plot.ShowValues || plot.ShowPercent) {
       const double mid = angle + sweep / 2;
-      const double at = plot.Kind == ChartKind::Doughnut ? r * (1 + plot.Hole) / 2 : r * 0.65;
+      const double at =
+          plot.Kind == ChartKind::Doughnut ? r * (1 + plot.Hole) / 2 : r * 0.65;
       const std::string label = plot.ShowPercent
                                     ? FormatChartNumber(v / total, "0%")
                                     : FormatChartNumber(v, chart.NumberFormat);
       Text t(context, label, 9);
-      t.Show(cr, cx + std::cos(mid) * at - t.W / 2, cy + std::sin(mid) * at - t.H / 2, 0xFFFFFF);
+      t.Show(cr, cx + std::cos(mid) * at - t.W / 2,
+             cy + std::sin(mid) * at - t.H / 2, 0xFFFFFF);
     }
     angle += sweep;
   }
@@ -591,8 +640,8 @@ void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart, const Chart
 
 } // namespace
 
-void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x, double y,
-               double w, double h) {
+void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
+               double y, double w, double h) {
   cairo_save(cr);
   cairo_rectangle(cr, x, y, w, h);
   cairo_clip(cr);
@@ -605,7 +654,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   cairo_stroke(cr);
 
   const double pad = std::min(9.0, std::min(w, h) * 0.04);
-  double left = x + pad, top = y + pad, right = x + w - pad, bottom = y + h - pad;
+  double left = x + pad, top = y + pad, right = x + w - pad,
+         bottom = y + h - pad;
   if (chart.HasTitle && !chart.Title.empty()) {
     Text title(context, chart.Title, 14, false, right - left);
     title.Show(cr, left, top);
@@ -614,7 +664,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
 
   // The legend: each series (or a pie's each slice) and its colour.
   const ChartPlot &first = chart.Plots.front();
-  const bool pie = first.Kind == ChartKind::Pie || first.Kind == ChartKind::Doughnut;
+  const bool pie =
+      first.Kind == ChartKind::Pie || first.Kind == ChartKind::Doughnut;
   struct Entry {
     std::string Label;
     uint32_t Colour;
@@ -625,16 +676,18 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     if (pie) {
       const ChartSeries &s = first.Series.front();
       for (size_t i = 0; i < s.Values.size(); ++i)
-        entries.push_back({i < chart.Categories.size() ? chart.Categories[i] : std::to_string(i + 1),
+        entries.push_back({i < chart.Categories.size() ? chart.Categories[i]
+                                                       : std::to_string(i + 1),
                            PointColour(chart, first, s, 0, i), false});
     } else {
       size_t index = 0;
       for (const ChartPlot &p : chart.Plots)
         for (const ChartSeries &s : p.Series) {
-          entries.push_back({s.Name.empty() ? "Series" + std::to_string(index + 1) : s.Name,
-                             SeriesColour(chart, s, index),
-                             p.Kind == ChartKind::Line || p.Kind == ChartKind::Scatter ||
-                                 p.Kind == ChartKind::Radar});
+          entries.push_back(
+              {s.Name.empty() ? "Series" + std::to_string(index + 1) : s.Name,
+               SeriesColour(chart, s, index),
+               p.Kind == ChartKind::Line || p.Kind == ChartKind::Scatter ||
+                   p.Kind == ChartKind::Radar});
           ++index;
         }
     }
@@ -697,7 +750,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
         top += height + 4;
     } else {
       // A column, at the side, middle.
-      const double width = std::min(swatch + gap + widest, (right - left) * 0.4);
+      const double width =
+          std::min(swatch + gap + widest, (right - left) * 0.4);
       const double height = entries.size() * (lineH + 3);
       const double lx = chart.LegendAt == 'l' ? left : right - width;
       double ly = top + std::max(0.0, (bottom - top - height) / 2);
@@ -727,7 +781,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     size_t n = chart.Categories.size();
     for (const ChartPlot &p : chart.Plots)
       for (const ChartSeries &s : p.Series)
-        n = std::max(n, p.Kind == ChartKind::Scatter ? size_t(0) : s.Values.size());
+        n = std::max(n, p.Kind == ChartKind::Scatter ? size_t(0)
+                                                     : s.Values.size());
     return std::max<size_t>(n, 1);
   }();
   bool scatter = false;
@@ -782,26 +837,32 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     lo = chart.Min;
   if (chart.FixedMax)
     hi = chart.Max;
-  const bool horizontal = !scatter && chart.Plots.front().Kind == ChartKind::Bar &&
+  const bool horizontal = !scatter &&
+                          chart.Plots.front().Kind == ChartKind::Bar &&
                           chart.Plots.front().Horizontal;
   const bool radar = chart.Plots.front().Kind == ChartKind::Radar;
   const double valueLength = horizontal ? right - left : bottom - top;
-  const Scale scale = NiceScale(lo, hi, chart.FixedMin, chart.FixedMax,
-                                std::clamp(static_cast<int>(valueLength / 18), 3, 12));
+  const Scale scale =
+      NiceScale(lo, hi, chart.FixedMin, chart.FixedMax,
+                std::clamp(static_cast<int>(valueLength / 18), 3, 12));
   const std::string format = percent ? "0%" : chart.NumberFormat;
 
   if (radar) {
     // Spokes for the categories, rings for the values.
     const double cx = (left + right) / 2, cy = (top + bottom) / 2;
-    const double r = std::max(4.0, std::min(right - left, bottom - top) / 2 - 14);
-    auto spoke = [&](size_t c) { return -M_PI / 2 + 2 * M_PI * c / categories; };
+    const double r =
+        std::max(4.0, std::min(right - left, bottom - top) / 2 - 14);
+    auto spoke = [&](size_t c) {
+      return -M_PI / 2 + 2 * M_PI * c / categories;
+    };
     SetColour(cr, GridGrey);
     cairo_set_line_width(cr, 0.75);
     for (double v = scale.Lo; v <= scale.Hi + scale.Step / 2; v += scale.Step) {
       const double rr = r * (v - scale.Lo) / (scale.Hi - scale.Lo);
       for (size_t c = 0; c <= categories; ++c) {
         const double a = spoke(c % categories);
-        (c ? cairo_line_to : cairo_move_to)(cr, cx + std::cos(a) * rr, cy + std::sin(a) * rr);
+        (c ? cairo_line_to : cairo_move_to)(cr, cx + std::cos(a) * rr,
+                                            cy + std::sin(a) * rr);
       }
       cairo_stroke(cr);
     }
@@ -812,7 +873,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       cairo_stroke(cr);
       if (c < chart.Categories.size()) {
         Text t(context, chart.Categories[c], 9);
-        t.Show(cr, cx + std::cos(a) * (r + 8) - t.W / 2, cy + std::sin(a) * (r + 8) - t.H / 2);
+        t.Show(cr, cx + std::cos(a) * (r + 8) - t.W / 2,
+               cy + std::sin(a) * (r + 8) - t.H / 2);
       }
     }
     size_t index = 0;
@@ -826,8 +888,10 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
           if (std::isnan(v))
             continue;
           const double a = spoke(c % categories);
-          const double rr = r * std::clamp((v - scale.Lo) / (scale.Hi - scale.Lo), 0.0, 1.0);
-          (started ? cairo_line_to : cairo_move_to)(cr, cx + std::cos(a) * rr, cy + std::sin(a) * rr);
+          const double rr =
+              r * std::clamp((v - scale.Lo) / (scale.Hi - scale.Lo), 0.0, 1.0);
+          (started ? cairo_line_to : cairo_move_to)(cr, cx + std::cos(a) * rr,
+                                                    cy + std::sin(a) * rr);
           started = true;
         }
         cairo_stroke(cr);
@@ -839,7 +903,9 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   // Room for the axes' labels.
   double valueLabelW = 0, valueLabelH = 0;
   for (double v = scale.Lo; v <= scale.Hi + scale.Step / 2; v += scale.Step) {
-    Text t(context, FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format), 9);
+    Text t(context,
+           FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format),
+           9);
     valueLabelW = std::max(valueLabelW, t.W);
     valueLabelH = std::max(valueLabelH, t.H);
   }
@@ -849,14 +915,17 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       Text t(context, c, 9);
       categoryLabelW = std::max(categoryLabelW, t.W);
     }
-  double plotL = left, plotR = right, plotT = top + valueLabelH / 2, plotB = bottom;
+  double plotL = left, plotR = right, plotT = top + valueLabelH / 2,
+         plotB = bottom;
   Scale xscale;
   if (scatter) {
     if (!std::isfinite(xlo)) {
       xlo = 0;
       xhi = 1;
     }
-    xscale = NiceScale(xlo, xhi, false, false, std::clamp(static_cast<int>((right - left) / 60), 2, 10));
+    xscale =
+        NiceScale(xlo, xhi, false, false,
+                  std::clamp(static_cast<int>((right - left) / 60), 2, 10));
     plotL += valueLabelW + 6;
     plotB -= valueLabelH + 4;
   } else if (horizontal) {
@@ -882,9 +951,12 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
 
   auto valuePos = [&](double v) {
     const double f = (v - scale.Lo) / (scale.Hi - scale.Lo);
-    return horizontal ? plotL + f * (plotR - plotL) : plotB - f * (plotB - plotT);
+    return horizontal ? plotL + f * (plotR - plotL)
+                      : plotB - f * (plotB - plotT);
   };
-  auto xPos = [&](double v) { return plotL + (v - xscale.Lo) / (xscale.Hi - xscale.Lo) * (plotR - plotL); };
+  auto xPos = [&](double v) {
+    return plotL + (v - xscale.Lo) / (xscale.Hi - xscale.Lo) * (plotR - plotL);
+  };
 
   // Gridlines and value labels.
   cairo_set_line_width(cr, 0.75);
@@ -901,15 +973,21 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       }
       cairo_stroke(cr);
     }
-    Text t(context, FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format), 9);
+    Text t(context,
+           FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format),
+           9);
     if (horizontal)
       t.Show(cr, at - t.W / 2, plotB + 4);
     else
       t.Show(cr, plotL - 6 - t.W, at - t.H / 2);
   }
   if (scatter) {
-    for (double v = xscale.Lo; v <= xscale.Hi + xscale.Step / 2; v += xscale.Step) {
-      Text t(context, FormatChartNumber(std::fabs(v) < xscale.Step * 1e-9 ? 0 : v, "General"), 9);
+    for (double v = xscale.Lo; v <= xscale.Hi + xscale.Step / 2;
+         v += xscale.Step) {
+      Text t(context,
+             FormatChartNumber(std::fabs(v) < xscale.Step * 1e-9 ? 0 : v,
+                               "General"),
+             9);
       t.Show(cr, xPos(v) - t.W / 2, plotB + 4);
     }
   }
@@ -933,15 +1011,17 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   for (const ChartPlot &p : chart.Plots)
     between = between || p.Kind == ChartKind::Bar;
   auto categoryCentre = [&](size_t c) {
-    const double at = between || categories == 1 ? (c + 0.5) * slot
-                                                 : c * (length / std::max<double>(slots - 1, 1));
+    const double at = between || categories == 1
+                          ? (c + 0.5) * slot
+                          : c * (length / std::max<double>(slots - 1, 1));
     return horizontal ? plotB - at : plotL + at;
   };
   if (!scatter)
     for (size_t c = 0; c < chart.Categories.size() && c < categories; ++c) {
       if (horizontal) {
         const double width = std::max(plotL - left - 6, 10.0);
-        Text t(context, chart.Categories[c], 9, false, width, PANGO_ALIGN_RIGHT);
+        Text t(context, chart.Categories[c], 9, false, width,
+               PANGO_ALIGN_RIGHT);
         t.Show(cr, plotL - 6 - width, categoryCentre(c) - t.H / 2);
       } else {
         const double width = std::max(slot, 20.0);
@@ -952,17 +1032,22 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
 
   // The plots: areas first, then bars, then lines over them.
   size_t seriesIndex = 0;
-  std::vector<std::pair<const ChartPlot *, size_t>> order; // Plot, its first series' index
+  std::vector<std::pair<const ChartPlot *, size_t>>
+      order; // Plot, its first series' index
   for (const ChartPlot &p : chart.Plots) {
     order.push_back({&p, seriesIndex});
     seriesIndex += p.Series.size();
   }
-  std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
-    auto rank = [](ChartKind k) { return k == ChartKind::Area ? 0 : k == ChartKind::Bar ? 1 : 2; };
-    return rank(a.first->Kind) < rank(b.first->Kind);
-  });
+  std::stable_sort(
+      order.begin(), order.end(), [](const auto &a, const auto &b) {
+        auto rank = [](ChartKind k) {
+          return k == ChartKind::Area ? 0 : k == ChartKind::Bar ? 1 : 2;
+        };
+        return rank(a.first->Kind) < rank(b.first->Kind);
+      });
   cairo_save(cr);
-  cairo_rectangle(cr, plotL - 4, plotT - 4, plotR - plotL + 8, plotB - plotT + 8);
+  cairo_rectangle(cr, plotL - 4, plotT - 4, plotR - plotL + 8,
+                  plotB - plotT + 8);
   cairo_clip(cr);
   for (const auto &[plotPtr, firstIndex] : order) {
     const ChartPlot &p = *plotPtr;
@@ -1001,22 +1086,30 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
             acc += v;
             end = acc;
           }
-          const double centre = horizontal ? plotB - (c + 0.5) * slot : plotL + (c + 0.5) * slot;
+          const double centre =
+              horizontal ? plotB - (c + 0.5) * slot : plotL + (c + 0.5) * slot;
           const double offset = -groupWidth / 2 + si * step + (stacked ? 0 : 0);
           const double a = valuePos(std::clamp(base, scale.Lo, scale.Hi));
           const double b = valuePos(std::clamp(end, scale.Lo, scale.Hi));
           SetColour(cr, PointColour(chart, p, s, firstIndex + si, c));
           if (horizontal)
-            cairo_rectangle(cr, std::min(a, b), centre + offset, std::fabs(b - a), barWidth);
+            cairo_rectangle(cr, std::min(a, b), centre + offset,
+                            std::fabs(b - a), barWidth);
           else
-            cairo_rectangle(cr, centre + offset, std::min(a, b), barWidth, std::fabs(b - a));
+            cairo_rectangle(cr, centre + offset, std::min(a, b), barWidth,
+                            std::fabs(b - a));
           cairo_fill(cr);
           if (p.ShowValues) {
-            Text t(context, FormatChartNumber(c < s.Values.size() ? s.Values[c] : v, format), 8);
+            Text t(context,
+                   FormatChartNumber(c < s.Values.size() ? s.Values[c] : v,
+                                     format),
+                   8);
             if (horizontal)
-              t.Show(cr, std::max(a, b) + 2, centre + offset + (barWidth - t.H) / 2);
+              t.Show(cr, std::max(a, b) + 2,
+                     centre + offset + (barWidth - t.H) / 2);
             else
-              t.Show(cr, centre + offset + (barWidth - t.W) / 2, std::min(a, b) - t.H - 1);
+              t.Show(cr, centre + offset + (barWidth - t.W) / 2,
+                     std::min(a, b) - t.H - 1);
           }
         }
       }
@@ -1033,13 +1126,16 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
         }
         cairo_new_path(cr);
         for (size_t c = 0; c < categories; ++c)
-          (c ? cairo_line_to : cairo_move_to)(cr, categoryCentre(c),
-                                              valuePos(std::clamp(top[c], scale.Lo, scale.Hi)));
+          (c ? cairo_line_to
+             : cairo_move_to)(cr, categoryCentre(c),
+                              valuePos(std::clamp(top[c], scale.Lo, scale.Hi)));
         for (size_t c = categories; c-- > 0;)
           cairo_line_to(cr, categoryCentre(c),
-                        valuePos(std::clamp(stacked ? base[c] : 0.0, scale.Lo, scale.Hi)));
+                        valuePos(std::clamp(stacked ? base[c] : 0.0, scale.Lo,
+                                            scale.Hi)));
         cairo_close_path(cr);
-        SetColour(cr, SeriesColour(chart, s, firstIndex + si), stacked ? 1.0 : 0.85);
+        SetColour(cr, SeriesColour(chart, s, firstIndex + si),
+                  stacked ? 1.0 : 0.85);
         cairo_fill(cr);
         if (stacked)
           base = top;
@@ -1050,7 +1146,9 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
         const ChartSeries &s = p.Series[si];
         const uint32_t colour = SeriesColour(chart, s, firstIndex + si);
         std::vector<std::pair<double, double>> points;
-        for (size_t c = 0; c < (p.Kind == ChartKind::Scatter ? s.Values.size() : categories); ++c) {
+        for (size_t c = 0;
+             c < (p.Kind == ChartKind::Scatter ? s.Values.size() : categories);
+             ++c) {
           double v = valueOf(s, c);
           if (std::isnan(v)) {
             points.push_back({NaN, NaN});

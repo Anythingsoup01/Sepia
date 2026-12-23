@@ -73,6 +73,10 @@ public:
     return std::unique_lock<std::mutex>(m_DocumentMutex);
   }
 
+  // Renders a page here and now, as the worker would (night colours
+  // included). Only while paused (Pause held), so the document is free.
+  bool RenderWhilePaused(uint32_t page, float scale, DocumentCore::PageBitmap &out);
+
   // Queues a page's text. The caller asks once per page.
   void RequestText(uint32_t page);
   // Moves every finished text request into out.

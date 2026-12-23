@@ -330,7 +330,8 @@ bool IsEmpty(const xmlNode *element) {
 
 void RemoveEmptyAround(xmlNode *n, xmlNode *paragraph) {
   while (n && n != paragraph &&
-         (Is(n, "r") || Is(n, "hyperlink") || Is(n, "ins") || Is(n, "smartTag")) &&
+         (Is(n, "r") || Is(n, "hyperlink") || Is(n, "ins") || Is(n, "smartTag") || Is(n, "del") ||
+          Is(n, "moveTo") || Is(n, "moveFrom")) &&
          IsEmpty(n)) {
     xmlNode *parent = n->parent;
     Remove(n);

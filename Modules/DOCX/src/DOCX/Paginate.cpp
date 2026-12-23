@@ -325,7 +325,23 @@ void DOCXDocument::Paginate() {
             repeatHeaders(r);
             continue;
           }
-          // Split the row: what fits in each cell stays here.
+          // Split the row: what fits in each cell stays here. On a page
+          // with nothing else, a first line taller than it (a big picture)
+          // goes on anyway, over the bottom margin: or no page would take it.
+          float cut = avail;
+          if (bodyEmpty) {
+            float first = 1e9f;
+            for (size_t c = 0; c < row.Cells.size(); ++c) {
+              if (row.Cells[c].Rows < 1 || row.Cells[c].Content.Items.empty())
+                continue;
+              const Placed &head = row.Cells[c].Content.Items.front();
+              const Line &line = m_Laid[head.Para].Lines[head.First];
+              first = std::min(first, t.Rows[r].Cells[row.Cells[c].Cell].MarginTop + head.Y +
+                                          line.Height);
+            }
+            if (first < 1e8f && first > cut)
+              cut = first + 0.02f;
+          }
           std::vector<Frags> rest(row.Cells.size());
           bool anything = false;
           float restHeight = 1;
@@ -334,7 +350,7 @@ void DOCXDocument::Paginate() {
               continue;
             const Cell &cell = t.Rows[r].Cells[row.Cells[c].Cell];
             Frags head;
-            Split(row.Cells[c].Content, avail - cell.MarginTop, head, rest[c]);
+            Split(row.Cells[c].Content, cut - cell.MarginTop, head, rest[c]);
             anything = anything || !head.Items.empty();
             row.Cells[c].Content = std::move(head);
             restHeight = std::max(restHeight, rest[c].Height + cell.MarginBottom);
@@ -352,7 +368,7 @@ void DOCXDocument::Paginate() {
             repeatHeaders(r);
             continue;
           }
-          AddRow(added, item.B.Index, laid, r, s.Left, y, std::max(avail, 1.0f), true, false);
+          AddRow(added, item.B.Index, laid, r, s.Left, y, std::max(cut, 1.0f), true, false);
           rowNotes(added);
           m_Pages.back().Content.Add(added, 0, 0);
           placeFloats();

@@ -157,6 +157,28 @@ PangoLayout *DOCXDocument::MakeLayout(const Paragraph &p, const Laid &laid) cons
     if (sp.Spacing != 0)
       add(pango_attr_letter_spacing_new(ToUnits(sp.Spacing)), a, b);
   }
+  // Text comments are on, lightly in their author's colour; tracked
+  // changes in it, underlined if inserted, struck through if deleted.
+  for (const CommentRange &c : p.Comments)
+    if (c.End > c.Start && c.Comment < m_Body.Comments.size()) {
+      const auto &authors = m_Body.Authors;
+      const auto it = std::find(authors.begin(), authors.end(), m_Body.Comments[c.Comment].Author);
+      const uint32_t tint = AuthorTint(static_cast<uint32_t>(it - authors.begin()));
+      add(pango_attr_background_new(rgb16(tint, 16), rgb16(tint, 8), rgb16(tint, 0)), c.Start, c.End);
+    }
+  for (const Span &sp : p.Spans) {
+    if (sp.Change == 0)
+      continue;
+    const uint32_t c = AuthorColour(sp.ChangeAuthor);
+    add(pango_attr_foreground_new(rgb16(c, 16), rgb16(c, 8), rgb16(c, 0)), sp.Start, sp.End);
+    if (sp.Change > 0) {
+      add(pango_attr_underline_new(PANGO_UNDERLINE_SINGLE), sp.Start, sp.End);
+      add(pango_attr_underline_color_new(rgb16(c, 16), rgb16(c, 8), rgb16(c, 0)), sp.Start, sp.End);
+    } else {
+      add(pango_attr_strikethrough_new(TRUE), sp.Start, sp.End);
+      add(pango_attr_strikethrough_color_new(rgb16(c, 16), rgb16(c, 8), rgb16(c, 0)), sp.Start, sp.End);
+    }
+  }
   for (const struct Picture &pic : p.Pictures) {
     // The picture stands on the baseline, as tall as it is.
     PangoRectangle box{0, -ToUnits(pic.Height), ToUnits(pic.Width), ToUnits(pic.Height)};

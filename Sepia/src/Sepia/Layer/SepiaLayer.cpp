@@ -59,6 +59,9 @@ static void OnFilesDropped(GLFWwindow *, int count, const char **paths) {
   Sepia::Frames::Request();
 }
 
+// Around what menus, dialogs, pop-ups and tooltips hold.
+static const ImVec2 WindowPadding(16.0f, 12.0f);
+
 void SepiaLayer::OnAttach() {
   // Load a font before the first frame. Left to itself, ImGui picks its
   // pixel or scalable default font from the display scale on the first
@@ -86,6 +89,13 @@ void SepiaLayer::OnAttach() {
         13.0f /* As the text, which merging needs */,
         &icons);
   }
+
+  // Room around what menus, dialogs and tooltips hold, to read them by:
+  // ImGui's 8 pixels each side crowds the text against the edges.
+  ImGuiStyle &style = ImGui::GetStyle();
+  style.WindowPadding = WindowPadding;
+  style.PopupRounding = 4.0f;
+  style.WindowRounding = std::max(style.WindowRounding, 4.0f);
 
   std::string dialogError;
   if (!Sepia::FileDialog::Init(dialogError))
@@ -908,6 +918,10 @@ void SepiaLayer::SetEditMode(bool edit) {
 }
 
 void SepiaLayer::OnUIRender() {
+  // Ferret draws layers with no window padding; what this one opens
+  // (dialogs, pop-ups, tooltips) has its room back, and the document's
+  // window keeps none.
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, WindowPadding);
   // Presenting fills the screen, and leaves it as it found it.
   if (m_View->IsPresenting() != m_WasPresenting) {
     m_WasPresenting = m_View->IsPresenting();
@@ -977,8 +991,10 @@ void SepiaLayer::OnUIRender() {
   windowClass.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoTabBar;
   ImGui::SetNextWindowClass(&windowClass);
 
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
   ImGui::Begin("Document", nullptr,
                ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNavInputs);
+  ImGui::PopStyleVar();
   if (!m_LastError.empty())
     ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", m_LastError.c_str());
   else if (!m_Status.empty())
@@ -1060,6 +1076,7 @@ void SepiaLayer::OnUIRender() {
   if (m_ShowPerformance)
     DrawPerformance();
   RequestFrames();
+  ImGui::PopStyleVar(); // The padding pushed at the start
 }
 
 static constexpr double AutosaveIdle = 5.0;

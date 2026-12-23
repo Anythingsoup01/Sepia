@@ -157,13 +157,43 @@ static xmlNode *FieldAround(xmlNode *t, xmlNode *paragraph, bool start) {
   return nullptr;
 }
 
+// Text a tracked insertion is put in with, so it can be found and wrapped
+// in a w:ins wherever it went.
+static const std::string TrackOpen = "\xEE\x80\x90", TrackClose = "\xEE\x80\x91";
+
+// The w:del (or w:moveFrom) n is in, below paragraph.
+static xmlNode *DeletedAround(xmlNode *n, const xmlNode *paragraph) {
+  for (xmlNode *a = n ? n->parent : nullptr; a && a != paragraph; a = a->parent)
+    if (Wml::Is(a, "del") || Wml::Is(a, "moveFrom"))
+      return a;
+  return nullptr;
+}
+
 void EditDocument::InsertAt(Paragraph &p, uint32_t offset, const std::string &text, bool before) {
   if (text.empty() || !p.Element)
     return;
+  if (m_Tracking && !m_Plain) {
+    m_Plain = true;
+    InsertAt(p, offset, TrackOpen + text + TrackClose, before);
+    m_Plain = false;
+    WrapTracked(p.Element);
+    return;
+  }
   // Text continues the run before it, as in Word; at the start of a run
   // with nothing before it, that run.
   const Source *into = nullptr, *startOf = nullptr, *afterObject = nullptr, *beforeObject = nullptr;
+  const Source *deletedEnd = nullptr, *deletedStart = nullptr, *deletedIn = nullptr;
   for (const Source &s : p.Sources) {
+    // Deleted text isn't continued: what's typed goes beside it.
+    if (DeletedAround(s.Node, p.Element)) {
+      if (s.End == offset)
+        deletedEnd = &s;
+      if (s.Start == offset && !deletedStart)
+        deletedStart = &s;
+      if (s.Start < offset && offset < s.End)
+        deletedIn = &s;
+      continue;
+    }
     if (s.Kind == SourceKind::Text && s.Start < offset && offset <= s.End)
       into = &s;
     if (s.Kind == SourceKind::Text && s.Start == offset && !startOf && !before)
@@ -175,6 +205,56 @@ void EditDocument::InsertAt(Paragraph &p, uint32_t offset, const std::string &te
   }
   if (!into)
     into = startOf;
+  if (!into && !afterObject && (deletedEnd || deletedStart || deletedIn)) {
+    const Source *s = deletedIn ? deletedIn : deletedEnd ? deletedEnd : deletedStart;
+    xmlNode *child = Wml::RunChildOf(s->Node, p.Element);
+    xmlNode *run = child ? child->parent : nullptr;
+    xmlNode *props = Wml::Is(run, "r") ? Wml::Child(run, "rPr") : nullptr;
+    props = props ? xmlDocCopyNode(props, props->doc, 1) : nullptr;
+    xmlNode *made = NewRun(p.Element, props, Nodes(p.Element, text));
+    xmlNode *del = DeletedAround(s->Node, p.Element);
+    if (deletedIn && s->Kind == SourceKind::Text) {
+      const std::string content = Wml::TextOf(s->Node);
+      const size_t at = std::min<size_t>(offset - s->Start, content.size());
+      xmlNode *second = xmlDocCopyNode(s->Node, s->Node->doc, 2);
+      Wml::SetText(second, content.substr(at));
+      Wml::SetText(s->Node, content.substr(0, at));
+      Wml::InsertAfter(second, s->Node);
+      xmlNode *piece = Wml::SplitBefore(second, del->parent);
+      Stamp(piece, false);
+      Wml::InsertBefore(made, piece);
+    } else if (s == deletedEnd || deletedIn) {
+      Wml::InsertAfter(made, del);
+    } else {
+      Wml::InsertBefore(made, del);
+    }
+    return;
+  }
+  // Beside a page number (a content control, in the paragraph itself): a
+  // run of its own there, in the number's look to start with.
+  if (!into && ((afterObject && Wml::Is(afterObject->Node, "sdt")) ||
+                (beforeObject && Wml::Is(beforeObject->Node, "sdt")))) {
+    const bool after = afterObject && Wml::Is(afterObject->Node, "sdt");
+    xmlNode *sdt = after ? afterObject->Node : beforeObject->Node;
+    xmlNode *props = nullptr;
+    std::vector<xmlNode *> stack{Wml::Child(sdt, "sdtContent")};
+    while (!stack.empty() && !props) {
+      xmlNode *n = stack.back();
+      stack.pop_back();
+      for (xmlNode *c = n ? Wml::FirstElement(n) : nullptr; c && !props; c = Wml::NextElement(c))
+        if (Wml::Is(c, "r"))
+          props = Wml::Child(c, "rPr");
+        else
+          stack.push_back(c);
+    }
+    props = props ? xmlDocCopyNode(props, props->doc, 1) : nullptr;
+    xmlNode *made = NewRun(p.Element, props, Nodes(p.Element, text));
+    if (after)
+      Wml::InsertAfter(made, sdt);
+    else
+      Wml::InsertBefore(made, sdt);
+    return;
+  }
   // At the end of a link: after it, as in Word, out of its style.
   if (into && offset == into->End && Wml::Is(into->Node, "t") && !Wml::NextElement(into->Node)) {
     xmlNode *run = into->Node->parent;
@@ -307,6 +387,13 @@ static xmlNode *FirstRunContent(xmlNode *element) {
 void EditDocument::InsertAtStart(xmlNode *element, const std::string &text) {
   if (text.empty())
     return;
+  if (m_Tracking && !m_Plain) {
+    m_Plain = true;
+    InsertAtStart(element, TrackOpen + text + TrackClose);
+    m_Plain = false;
+    WrapTracked(element);
+    return;
+  }
   xmlNode *first = FirstRunContent(element);
   if (first && Wml::Is(first, "t") && text.find('\t') == std::string::npos) {
     Wml::SetText(first, text + Wml::TextOf(first));
@@ -326,6 +413,10 @@ void EditDocument::DeleteIn(Paragraph &p, uint32_t from, uint32_t to) {
   to = std::min<uint32_t>(to, static_cast<uint32_t>(p.Text.size()));
   if (from >= to || !p.Element)
     return;
+  if (m_Tracking && !m_Plain) {
+    MarkDeleted(p, from, to);
+    return;
+  }
   std::vector<xmlNode *> gone;
   for (const Source &s : p.Sources) {
     if (s.End <= from || s.Start >= to)
@@ -402,6 +493,20 @@ void EditDocument::JoinElements(xmlNode *first, xmlNode *second, bool takeSecond
 void EditDocument::DeleteRange(TextPosition from, TextPosition to) {
   if (!(from < to))
     return;
+  if (m_Tracking && !m_Plain) {
+    // Text marked deleted, and the marks of paragraphs it ends; nothing
+    // joined until the change is accepted.
+    for (uint32_t k = to.Paragraph + 1; k-- > from.Paragraph;) {
+      Paragraph &p = Para(k);
+      DeleteIn(p, k == from.Paragraph ? from.Offset : 0,
+               k == to.Paragraph ? to.Offset : static_cast<uint32_t>(p.Text.size()));
+      if (k > from.Paragraph && p.BreakBefore && p.Element == Para(k - 1).Element)
+        MarkDeletedNode(Wml::RunChildOf(p.BreakBefore, p.Element), p.Element);
+      if (k < to.Paragraph && p.Element && Para(k + 1).Element != p.Element)
+        MarkParagraph(p.Element, false);
+    }
+    return;
+  }
   if (from.Paragraph == to.Paragraph) {
     DeleteIn(Para(from.Paragraph), from.Offset, to.Offset);
     return;
@@ -527,6 +632,18 @@ bool EditDocument::Replace(TextPosition from, TextPosition to, const std::string
   std::optional<Pending> pending = std::exchange(m_Pending, std::nullopt);
   if (pending && (from != to || pending->At != from))
     pending.reset();
+  // Tracked, what's replaced stays (deleted) and the text goes after it;
+  // only this author's own insertions in it really go.
+  uint32_t ownRemoved = 0;
+  if (m_Tracking)
+    for (const DOCX::Revision &r : Para(to.Paragraph).Changes) {
+      const uint32_t lo = std::max(r.Start, from.Paragraph == to.Paragraph ? from.Offset : 0u);
+      const uint32_t hi = std::min(r.End, to.Offset);
+      if (r.Kind == DOCX::RevisionKind::Inserted && hi > lo && r.Author < m_Body.Authors.size() &&
+          m_Body.Authors[r.Author] == m_Author)
+        ownRemoved += hi - lo;
+    }
+  const TextPosition trackedAt = {to.Paragraph, to.Offset - std::min(ownRemoved, to.Offset)};
   Begin(typing, newStep);
   TouchFor(from, to);
   for (xmlNode *e : ElementsIn(from, to))
@@ -547,17 +664,32 @@ bool EditDocument::Replace(TextPosition from, TextPosition to, const std::string
       xmlNode *between = Wml::Shell(second);
       if (xmlNode *pPr = Wml::Child(between, "pPr"))
         Wml::RemoveProperty(pPr, "sectPr");
-      if (!lines[i].empty())
-        Wml::Append(NewRun(between, RunPropertiesAt(p, to.Offset), Nodes(between, lines[i])),
-                    between);
+      if (!lines[i].empty()) {
+        const std::string line = m_Tracking ? TrackOpen + lines[i] + TrackClose : lines[i];
+        Wml::Append(NewRun(between, RunPropertiesAt(p, to.Offset), Nodes(between, line)), between);
+      }
       Wml::InsertAfter(between, previous);
+      if (m_Tracking) {
+        WrapTracked(between);
+        MarkParagraph(between, true);
+      }
       previous = between;
     }
+    if (m_Tracking)
+      MarkParagraph(first, true);
     InsertAt(p, to.Offset, lines.front(), true);
   }
   DeleteRange(from, to);
   Commit(newStep);
-  if (lines.size() == 1) {
+  if (m_Tracking && from != to && !text.empty()) {
+    if (lines.size() == 1) {
+      caret = Clamp({trackedAt.Paragraph, trackedAt.Offset + static_cast<uint32_t>(lines.front().size())});
+    } else {
+      const uint32_t k = trackedAt.Paragraph + static_cast<uint32_t>(lines.size() - 1);
+      caret = k < Count() ? Clamp({k, Para(k).Lead + static_cast<uint32_t>(lines.back().size())})
+                          : Clamp({k, 0});
+    }
+  } else if (lines.size() == 1) {
     caret = Clamp({from.Paragraph, from.Offset + static_cast<uint32_t>(lines.front().size())});
   } else {
     const uint32_t k = from.Paragraph + static_cast<uint32_t>(lines.size() - 1);

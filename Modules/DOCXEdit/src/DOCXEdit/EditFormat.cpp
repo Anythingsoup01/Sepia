@@ -76,6 +76,25 @@ bool EditDocument::ForEachRun(TextPosition from, TextPosition to, const RunChang
         continue;
       if (s.Kind == SourceKind::Text && !Wml::Is(s.Node, "t"))
         continue; // An equation's text
+      if (Wml::Is(s.Node, "sdt")) {
+        // A page number: its runs, all, as one.
+        const DOCX::Span now = lookAt(s.Start);
+        std::vector<xmlNode *> runs, stack{Wml::Child(s.Node, "sdtContent")};
+        while (!stack.empty()) {
+          xmlNode *n = stack.back();
+          stack.pop_back();
+          for (xmlNode *c = n ? Wml::FirstElement(n) : nullptr; c; c = Wml::NextElement(c))
+            (Wml::Is(c, "r") ? runs : stack).push_back(c);
+        }
+        for (xmlNode *run : runs) {
+          xmlNode *props = Wml::Properties(run, true);
+          if (change(run, props, now))
+            changed = true;
+          if (!props->children)
+            Wml::Remove(props);
+        }
+        continue;
+      }
       const DOCX::Span now = lookAt(std::max(a, s.Start));
       xmlNode *node;
       if (s.Kind == SourceKind::Text) {

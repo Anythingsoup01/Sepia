@@ -49,6 +49,14 @@ void DocumentView::DrawToolbar() {
     ImGui::SameLine();
     if (Widgets::IconButton(Icons::Redo2, "Redo (Ctrl+Y)", false, CanRedo()))
       Redo();
+    // A word processor's pages: size, margins, headers, footers, numbers.
+    if (m_Flow && (m_EditFeatures & DocumentCore::EditFeature_PageSetup) && IsWriting()) {
+      ImGui::SameLine();
+      if (Widgets::IconButton(Icons::FileSliders,
+                              "Page Style: size and margins, headers and footers, page numbers "
+                              "and breaks"))
+        OpenPageStyle();
+    }
   }
   const float leftEnd = ImGui::GetItemRectMax().x;
 
@@ -61,11 +69,10 @@ void DocumentView::DrawToolbar() {
     const Section sections[] = {
         {ToolbarSection::Home, "Home", true},
         {ToolbarSection::Insert, "Insert", CanAddItems() || (m_Flow && HasRichText())},
-        {ToolbarSection::Layout, "Layout",
-         m_Flow && (m_EditFeatures & DocumentCore::EditFeature_PageSetup) != 0},
         {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
         {ToolbarSection::Picture, m_FlowChart ? "Chart" : "Picture",
          m_Flow && m_FlowPicture.has_value() && IsWriting()},
+        {ToolbarSection::Review, "Review", m_Flow && HasReview() && IsWriting()},
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
@@ -106,8 +113,7 @@ void DocumentView::DrawToolbar() {
   float editWidth = ImGui::GetFontSize() * Widgets::IconScale +
                     ImGui::CalcTextSize(editLabel).x +
                     ImGui::GetStyle().FramePadding.x * 2.0f + 6.0f;
-  float errorWidth =
-      error.empty() ? 0.0f : ImGui::CalcTextSize("Error").x + 12.0f;
+  float errorWidth = error.empty() ? 0.0f : ImGui::CalcTextSize("Error").x + 12.0f;
   Widgets::SameLineRightAligned(editWidth + errorWidth);
   if (!error.empty()) {
     ImGui::AlignTextToFramePadding();
@@ -138,14 +144,14 @@ void DocumentView::DrawToolbar() {
       else
         DrawInsertSection();
       break;
-    case ToolbarSection::Layout:
-      DrawLayoutSection();
-      break;
     case ToolbarSection::Table:
       DrawTableSection();
       break;
     case ToolbarSection::Picture:
       DrawPictureSection();
+      break;
+    case ToolbarSection::Review:
+      DrawReviewSection();
       break;
     case ToolbarSection::Pages:
       DrawPagesSection();
@@ -183,16 +189,21 @@ void DocumentView::DrawHomeSection() {
         {Icons::Highlighter, EditTool::Highlight, "Highlight: drag across text (H)"},
         {Icons::StickyNote, EditTool::Note, "Note: click to add one (N)"},
     };
+    // Writing alone (a Word document's case) needs no button: it's always on.
+    int shown = 0;
+    for (const auto &tool : tools)
+      shown += HasTool(tool.Value);
     bool first = true;
     for (const auto &tool : tools) {
-      if (!HasTool(tool.Value))
+      if (shown < 2 || !HasTool(tool.Value))
         continue;
       if (!std::exchange(first, false))
         ImGui::SameLine();
       if (Widgets::IconButton(tool.Icon, tool.Tooltip, m_Tool == tool.Value))
         SetTool(tool.Value);
     }
-    Widgets::Separator();
+    if (!first)
+      Widgets::Separator();
     DrawFlowToolbar();
     return;
   }

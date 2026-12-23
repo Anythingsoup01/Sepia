@@ -991,6 +991,10 @@ static std::string Lower(std::string text) {
 }
 
 void DocumentView::DrawCommentsList(float width) {
+  if (m_Flow && HasReview()) {
+    DrawFlowComments(width);
+    return;
+  }
   // The same child window as the page thumbnails, so every tab shares the
   // width the user drags it to.
   ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(40, 40, 44, 255));

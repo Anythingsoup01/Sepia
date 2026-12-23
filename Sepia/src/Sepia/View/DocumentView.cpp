@@ -105,6 +105,8 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_Annotations.Reset(annotations, annotates && loaded, error);
   m_KeptSaved = m_Annotations.GetRevision();
   m_Flow = m_Editable ? m_Editable->AsFlowText() : nullptr;
+  if (m_Flow)
+    m_Flow->SetShowBreaks(m_ShowBreaks); // Before any page is drawn
   // Text that flows is mostly there to be typed in.
   if (m_Flow)
     m_Tool = EditTool::Write;
@@ -499,8 +501,9 @@ void DocumentView::Draw() {
     // added).
     ImGui::BeginGroup();
     const bool contents = !m_Outline.empty();
-    const bool comments =
-        !m_Annotations.GetAll().empty() || m_Annotations.CanEdit();
+    const bool comments = (m_Flow && HasReview())
+                              ? !m_FlowComments.empty() || IsWriting()
+                              : !m_Annotations.GetAll().empty() || m_Annotations.CanEdit();
     if ((m_SidebarTab == SidebarTab::Contents && !contents) ||
         (m_SidebarTab == SidebarTab::Comments && !comments))
       m_SidebarTab = SidebarTab::Pages;
@@ -556,6 +559,8 @@ void DocumentView::Draw() {
   DrawPictureDialog();
   DrawLinkEditor();
   DrawChartEditor();
+  DrawFlowCommentEditor();
+  DrawPageStyleDialog();
   DrawExtractDialog();
   DrawSplitDialog();
   DrawExportDialog();
@@ -875,7 +880,9 @@ void DocumentView::DrawPages() {
 bool DocumentView::HasTool(EditTool tool) const {
   switch (tool) {
   case EditTool::Select:
-    return m_EditFeatures != 0;
+    // A word processor's document is only typed in: clicking a picture or
+    // chart there chooses it, and highlighting colours the text itself.
+    return m_EditFeatures != 0 && !(m_Flow && HasRichText());
   case EditTool::Highlight:
     return (m_EditFeatures & DocumentCore::EditFeature_Highlights) != 0;
   case EditTool::Note:

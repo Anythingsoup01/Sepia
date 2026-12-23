@@ -222,4 +222,13 @@ void RenderWorker::WorkerLoop() {
   }
 }
 
+bool RenderWorker::RenderWhilePaused(uint32_t page, float scale,
+                                     DocumentCore::PageBitmap &out) {
+  if (!m_Document.RenderPage(page, scale, out))
+    return false;
+  if (m_Night)
+    ToNight(out);
+  return true;
+}
+
 } // namespace Sepia

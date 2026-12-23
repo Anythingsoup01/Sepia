@@ -3,6 +3,8 @@
 #include "DOCX/Xml.h"
 
 #include <algorithm>
+#include <functional>
+#include <tuple>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -173,6 +175,7 @@ public:
     m_Styles.Read(package, m_Theme);
     m_Numbering.Read(package, m_Theme);
     ReadSettings();
+    ReadComments();
     m_Footnotes.Load(package, m_Main, "footnotes", "footnote");
     m_Endnotes.Load(package, m_Main, "endnotes", "endnote");
   }
@@ -228,6 +231,7 @@ private:
         if (*tab > 0)
           m_Body.DefaultTab = TwipsToPoints(*tab);
       m_Body.EvenHeaders = OnOff(root, "evenAndOddHeaders").value_or(false);
+      m_Body.TrackChanges = OnOff(root, "trackRevisions").value_or(false);
       // Documents from before Word 2013 say so; it changes where tables go.
       m_Body.Compatibility = 12;
       if (const xmlNode *compat = Child(root, Ns::W, "compat"))
@@ -236,6 +240,134 @@ private:
           if (Attr(c, Ns::W, "name").value_or("") == "compatibilityMode")
             m_Body.Compatibility = static_cast<int>(Number(Attr(c, Ns::W, "val")).value_or(12));
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Comments and tracked changes
+
+  // Who made a change or a comment, as an index into Body::Authors.
+  uint32_t AuthorOf(const xmlNode *n) {
+    const std::string name = Attr(n, Ns::W, "author").value_or("");
+    auto &authors = m_Body.Authors;
+    auto it = std::find(authors.begin(), authors.end(), name);
+    if (it != authors.end())
+      return static_cast<uint32_t>(it - authors.begin());
+    authors.push_back(name);
+    return static_cast<uint32_t>(authors.size() - 1);
+  }
+
+  void ReadComments() {
+    const std::string part = m_Package.Related(m_Main, "comments");
+    if (part.empty())
+      return;
+    ParsedPart parsed(m_Package, part);
+    xmlDoc *doc = parsed.Doc();
+    if (!doc)
+      return;
+    for (const xmlNode *c = Child(xmlDocGetRootElement(doc), Ns::W, "comment"); c;
+         c = Next(c, Ns::W, "comment")) {
+      Comment comment;
+      comment.Id = Attr(c, Ns::W, "id").value_or("");
+      comment.Author = Attr(c, Ns::W, "author").value_or("");
+      comment.Initials = Attr(c, Ns::W, "initials").value_or("");
+      comment.Date = Attr(c, Ns::W, "date").value_or("");
+      AuthorOf(c);
+      // Its text: each paragraph a line (tables' too).
+      std::vector<const xmlNode *> stack{c};
+      std::string line;
+      bool first = true;
+      std::function<void(const xmlNode *)> walk = [&](const xmlNode *n) {
+        for (const xmlNode *k = n->children; k; k = k->next) {
+          if (k->type != XML_ELEMENT_NODE)
+            continue;
+          if (Is(k, Ns::W, "p")) {
+            line.clear();
+            walk(k);
+            if (!first)
+              comment.Text += '\n';
+            comment.Text += line;
+            first = false;
+          } else if (Is(k, Ns::W, "t")) {
+            line += TextOf(k);
+          } else if (Is(k, Ns::W, "tab")) {
+            line += '\t';
+          } else if (!Is(k, Ns::W, "del") && !Is(k, Ns::W, "moveFrom") && !Is(k, Ns::W, "rPr") &&
+                     !Is(k, Ns::W, "pPr")) {
+            walk(k);
+          }
+        }
+      };
+      walk(c);
+      if (m_Package.KeepsParsed())
+        comment.Node = const_cast<xmlNode *>(c);
+      m_CommentIndex[comment.Id] = static_cast<uint32_t>(m_Body.Comments.size());
+      m_Body.Comments.push_back(std::move(comment));
+    }
+  }
+
+  void CommentStart(const xmlNode *n) {
+    if (!m_Current)
+      return;
+    const std::string id = Attr(n, Ns::W, "id").value_or("");
+    if (m_CommentIndex.count(id) && !m_CommentStart.count(id))
+      m_CommentStart[id] = {static_cast<uint32_t>(Here() - 1),
+                            static_cast<uint32_t>(m_Current->Text.size())};
+  }
+
+  // A comment's text ends here (or its mark is here, if it has no text).
+  void CommentEnd(const xmlNode *n) {
+    if (!m_Current)
+      return;
+    const std::string id = Attr(n, Ns::W, "id").value_or("");
+    auto it = m_CommentIndex.find(id);
+    if (it == m_CommentIndex.end())
+      return;
+    Comment &c = m_Body.Comments[it->second];
+    if (c.Placed)
+      return;
+    const uint32_t ep = static_cast<uint32_t>(Here() - 1);
+    const uint32_t eo = static_cast<uint32_t>(m_Current->Text.size());
+    uint32_t sp = ep, so = eo;
+    if (auto start = m_CommentStart.find(id); start != m_CommentStart.end())
+      std::tie(sp, so) = start->second;
+    if (sp > ep)
+      sp = ep, so = 0;
+    c.FromPara = sp;
+    c.FromOffset = so;
+    c.ToPara = ep;
+    c.ToOffset = eo;
+    c.Placed = true;
+    auto &paras = m_Body.Paragraphs;
+    if (sp == ep) {
+      paras[sp].Comments.push_back({so, eo, it->second});
+      return;
+    }
+    paras[sp].Comments.push_back({so, static_cast<uint32_t>(paras[sp].Text.size()), it->second});
+    // Paragraphs between in the same place (not a note's, read on the way).
+    for (uint32_t k = sp + 1; k < ep; ++k)
+      if (k < m_Container.size() && m_Container[k] == m_Container[sp])
+        paras[k].Comments.push_back({paras[k].Lead, static_cast<uint32_t>(paras[k].Text.size()),
+                                     it->second});
+    paras[ep].Comments.push_back({paras[ep].Lead, eo, it->second});
+  }
+
+  // Inserted (change 1) or deleted (-1) text in n, in its author's look.
+  void Revise(const xmlNode *n, int8_t change) {
+    const int8_t savedChange = m_Change;
+    const uint8_t savedAuthor = m_ChangeAuthor;
+    const uint32_t author = AuthorOf(n);
+    m_Change = change;
+    m_ChangeAuthor = static_cast<uint8_t>(std::min<uint32_t>(author, 255));
+    const size_t in = Here();
+    const uint32_t start = m_Current ? static_cast<uint32_t>(m_Current->Text.size()) : 0;
+    Inline(n);
+    m_Change = savedChange;
+    m_ChangeAuthor = savedAuthor;
+    if (m_Current && Here() == in && m_Current->Text.size() > start)
+      m_Current->Changes.push_back({start, static_cast<uint32_t>(m_Current->Text.size()),
+                                    change > 0 ? RevisionKind::Inserted : RevisionKind::Deleted,
+                                    author, Attr(n, Ns::W, "date").value_or(""),
+                                    const_cast<xmlNode *>(n)});
   }
 
   Section ReadSection(const xmlNode *sect) {
@@ -753,6 +885,8 @@ private:
 
     m_Body.Paragraphs.push_back(std::move(para));
     m_Current = &m_Body.Paragraphs.back();
+    m_Container.resize(m_Body.Paragraphs.size(), nullptr);
+    m_Container.back() = p->parent;
     const uint32_t index = static_cast<uint32_t>(m_Body.Paragraphs.size() - 1);
     m_Out->push_back({BlockKind::Paragraph, index});
     for (const std::string &name : m_PendingAnchors)
@@ -781,6 +915,24 @@ private:
     }
 
     Inline(p);
+
+    // Its mark inserted or deleted, its formatting changed.
+    if (pPr && m_Current) {
+      const uint32_t end = static_cast<uint32_t>(m_Current->Text.size());
+      if (const xmlNode *markProps = Child(pPr, Ns::W, "rPr"))
+        for (const char *kind : {"ins", "del", "moveTo", "moveFrom"})
+          if (const xmlNode *mark = Child(markProps, Ns::W, kind)) {
+            const bool inserted = kind[0] == 'i' || !std::strcmp(kind, "moveTo");
+            m_Current->Changes.push_back(
+                {end, end, inserted ? RevisionKind::MarkInserted : RevisionKind::MarkDeleted,
+                 AuthorOf(mark), Attr(mark, Ns::W, "date").value_or(""),
+                 const_cast<xmlNode *>(mark)});
+          }
+      if (const xmlNode *changed = Child(pPr, Ns::W, "pPrChange"))
+        m_Current->Changes.push_back({m_Current->Lead, end, RevisionKind::ParagraphFormatted,
+                                      AuthorOf(changed), Attr(changed, Ns::W, "date").value_or(""),
+                                      const_cast<xmlNode *>(changed)});
+    }
 
     if (pPr && m_InMain && m_TablePara.empty())
       if (const xmlNode *sect = Child(pPr, Ns::W, "sectPr")) {
@@ -829,6 +981,8 @@ private:
     m_Current->After = 0;
     m_Body.Paragraphs.push_back(std::move(next));
     m_Current = &m_Body.Paragraphs.back();
+    m_Container.resize(m_Body.Paragraphs.size(), nullptr);
+    m_Container.back() = m_Container[m_Container.size() - 2];
     m_Out->push_back({BlockKind::Paragraph, static_cast<uint32_t>(m_Body.Paragraphs.size() - 1)});
   }
 
@@ -867,18 +1021,35 @@ private:
           Inline(n);
           if (Here() == in)
             FieldDone(instr, target, start);
-        } else if (!std::strcmp(name, "ins") || !std::strcmp(name, "moveTo") ||
-                   !std::strcmp(name, "smartTag") || !std::strcmp(name, "customXml") ||
+        } else if (!std::strcmp(name, "ins") || !std::strcmp(name, "moveTo")) {
+          Revise(n, 1);
+        } else if (!std::strcmp(name, "del") || !std::strcmp(name, "moveFrom")) {
+          Revise(n, -1);
+        } else if (!std::strcmp(name, "commentRangeStart")) {
+          CommentStart(n);
+        } else if (!std::strcmp(name, "commentRangeEnd")) {
+          CommentEnd(n);
+        } else if (!std::strcmp(name, "smartTag") || !std::strcmp(name, "customXml") ||
                    !std::strcmp(name, "dir") || !std::strcmp(name, "bdo")) {
           Inline(n);
         } else if (!std::strcmp(name, "sdt")) {
-          if (const xmlNode *content = Child(n, Ns::W, "sdtContent"))
+          if (const xmlNode *content = Child(n, Ns::W, "sdtContent")) {
+            // A page number put in as one (Word's gallery's): for an
+            // editor, one thing, as a picture is.
+            const bool whole = m_Record && m_Current && PageNumberControl(n);
+            const uint32_t start = m_Current ? static_cast<uint32_t>(m_Current->Text.size()) : 0;
+            const size_t sources = m_Current ? m_Current->Sources.size() : 0;
+            const size_t in = Here();
             Inline(content);
+            if (whole && Here() == in && m_Current->Text.size() > start) {
+              m_Current->Sources.resize(sources);
+              m_Current->Sources.push_back({start, static_cast<uint32_t>(m_Current->Text.size()),
+                                            const_cast<xmlNode *>(n), SourceKind::Object});
+            }
+          }
         } else if (!std::strcmp(name, "bookmarkStart")) {
           Bookmark(n, false);
         }
-        // w:del and w:moveFrom are deleted text: the document is shown
-        // with its changes made.
       } else if (ns == Ns::MC && !std::strcmp(name, "AlternateContent")) {
         if (const xmlNode *chosen = Choose(n))
           Inline(chosen);
@@ -886,6 +1057,13 @@ private:
         Math(n);
       }
     }
+  }
+
+  static bool PageNumberControl(const xmlNode *sdt) {
+    const xmlNode *gallery =
+        Child(Child(Child(sdt, Ns::W, "sdtPr"), Ns::W, "docPartObj"), Ns::W, "docPartGallery");
+    const std::string value = gallery ? Attr(gallery, Ns::W, "val").value_or("") : "";
+    return value.rfind("Page Numbers", 0) == 0;
   }
 
   // A field's result has been read, from start to here: a link, or text
@@ -984,7 +1162,15 @@ private:
     if (auto charStyle = ChildVal(rPr, "rStyle"))
       rp.Apply(m_Styles.RunOf(*charStyle));
     rp.Apply(ReadRunProps(rPr, m_Theme));
+    const xmlNode *changed = Child(rPr, Ns::W, "rPrChange");
+    const size_t in = Here();
+    const uint32_t start = m_Current ? static_cast<uint32_t>(m_Current->Text.size()) : 0;
     RunContent(r, rp);
+    if (changed && m_Current && Here() == in && m_Current->Text.size() > start)
+      m_Current->Changes.push_back({start, static_cast<uint32_t>(m_Current->Text.size()),
+                                    RevisionKind::Formatted, AuthorOf(changed),
+                                    Attr(changed, Ns::W, "date").value_or(""),
+                                    const_cast<xmlNode *>(changed)});
   }
 
   void Note(const xmlNode *n, const RunProps &rp, bool endnote) {
@@ -1027,7 +1213,7 @@ private:
       }
       if (ns != Ns::W)
         continue;
-      if (!std::strcmp(name, "t")) {
+      if (!std::strcmp(name, "t") || !std::strcmp(name, "delText")) {
         AddText(TextOf(n), rp);
       } else if (!std::strcmp(name, "tab") || !std::strcmp(name, "ptab")) {
         AddText("\t", rp);
@@ -1077,7 +1263,9 @@ private:
           if (f.Separated && f.In && f.In == Here())
             FieldDone(f.Instr, f.Target, f.Start);
         }
-      } else if (!std::strcmp(name, "instrText")) {
+      } else if (!std::strcmp(name, "commentReference")) {
+        CommentEnd(n);
+      } else if (!std::strcmp(name, "instrText") || !std::strcmp(name, "delInstrText")) {
         if (!m_Fields.empty() && !m_Fields.back().Separated)
           m_Fields.back().Instr += TextOf(n);
       } else if (!std::strcmp(name, "drawing")) {
@@ -1149,7 +1337,7 @@ private:
            a.Caps == b.Caps && a.Under == b.Under && a.Colour == b.Colour &&
            a.Background == b.Background && a.UnderColour == b.UnderColour &&
            a.Rise == b.Rise && a.Spacing == b.Spacing && a.Scale == b.Scale &&
-           a.VertAlign == b.VertAlign &&
+           a.VertAlign == b.VertAlign && a.Change == b.Change && a.ChangeAuthor == b.ChangeAuthor &&
            a.AutoColour == b.AutoColour;
   }
 
@@ -1161,6 +1349,10 @@ private:
     if (!force && (!Visible() || rp.Hidden.value_or(false)))
       return;
     Span span = SpanOf(rp);
+    if (!force) {
+      span.Change = m_Change;
+      span.ChangeAuthor = m_ChangeAuthor;
+    }
     span.Start = static_cast<uint32_t>(m_Current->Text.size());
     m_Current->Text += text;
     span.End = static_cast<uint32_t>(m_Current->Text.size());
@@ -1168,7 +1360,7 @@ private:
       // Text made up for a field (a check box) isn't the field's.
       const char *name = reinterpret_cast<const char *>(m_Node->name);
       if (std::strcmp(name, "fldChar") != 0) {
-        const SourceKind kind = !std::strcmp(name, "t")                          ? SourceKind::Text
+        const SourceKind kind = !std::strcmp(name, "t") || !std::strcmp(name, "delText") ? SourceKind::Text
                                 : !std::strcmp(name, "tab") || !std::strcmp(name, "ptab") ? SourceKind::Tab
                                 : !std::strcmp(name, "br") || !std::strcmp(name, "cr")    ? SourceKind::Break
                                                                                           : SourceKind::Object;
@@ -1559,7 +1751,25 @@ private:
   uint32_t m_SectionIndex = 0;
   int m_FootnoteCount = 0, m_EndnoteCount = 0;
   std::string m_NoteMark;
+  // Tracked changes the text being read is in, and comments.
+  int8_t m_Change = 0;
+  uint8_t m_ChangeAuthor = 0;
+  std::map<std::string, uint32_t> m_CommentIndex;
+  std::map<std::string, std::pair<uint32_t, uint32_t>> m_CommentStart;
+  std::vector<const xmlNode *> m_Container; // Each paragraph's parent element
 };
+
+uint32_t AuthorColour(uint32_t author) {
+  static const uint32_t colours[] = {0xB5082E, 0x1F5FB0, 0x2E7D32, 0x7B2FBE,
+                                     0xC25E00, 0x00838F, 0xAD1457, 0x5D6B2F};
+  return colours[author % (sizeof colours / sizeof colours[0])];
+}
+
+uint32_t AuthorTint(uint32_t author) {
+  const uint32_t c = AuthorColour(author);
+  auto mix = [&](int shift) { return ((((c >> shift) & 0xFF) * 22 + 255 * 78) / 100) << shift; };
+  return mix(16) | mix(8) | mix(0);
+}
 
 bool ReadBody(const Package &package, Body &out, std::string &message, bool sources) {
   out = Body();

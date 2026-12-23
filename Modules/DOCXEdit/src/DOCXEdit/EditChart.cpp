@@ -671,6 +671,7 @@ bool EditDocument::InsertChart(TextPosition from, TextPosition to, ChartType typ
   Order(from, to);
   caret = from;
   Paragraph &p = Para(to.Paragraph);
+  const long room = TextWidth(to.Paragraph) * 635; // EMUs
   xmlNode *element = p.Element;
   xmlDoc *main = element ? element->doc : nullptr;
   xmlNode *mainRoot = main ? xmlDocGetRootElement(main) : nullptr;
@@ -725,9 +726,14 @@ bool EditDocument::InsertChart(TextPosition from, TextPosition to, ChartType typ
   }
   const std::string chartId = AddRelationship(textPart, "chart", part.substr(folder.size()));
 
-  // The drawing, in the text, as big as Word makes one.
+  // The drawing, in the text, as big as Word makes one: smaller, in its
+  // shape, where the text is narrower.
   const long id = NextDrawingId();
-  const long cx = 5486400, cy = 3200400;
+  long cx = 5486400, cy = 3200400;
+  if (room > 0 && room < cx) {
+    cy = cy * room / cx;
+    cx = room;
+  }
   const std::string wp = strict ? "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing"
                                 : "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
   const std::string drawingXml =

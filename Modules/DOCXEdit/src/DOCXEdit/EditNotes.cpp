@@ -37,7 +37,7 @@ static bool IsStrict(const xmlNode *n) {
 
 // Word XML (several elements, in a w:x) parsed with near's namespace; its
 // elements copied into near's document, not linked in yet.
-static std::vector<xmlNode *> Elements(xmlNode *near, const std::string &xml) {
+std::vector<xmlNode *> EditDocument::Elements(xmlNode *near, const std::string &xml) {
   std::vector<xmlNode *> out;
   xmlNode *root = xmlDocGetRootElement(near->doc);
   if (!root || !root->ns || !root->ns->href)
@@ -79,6 +79,11 @@ std::string EditDocument::EnsureStyle(const std::string &name, const std::string
                 "\"/><w:uiPriority w:val=\"99\"/><w:unhideWhenUsed/>" + inner + "</w:style>");
   if (style.empty())
     return {};
+  // In the order Word requires: what it's based on before its priority.
+  if (xmlNode *priority = Wml::Child(style.front(), "uiPriority"))
+    for (const char *name : {"basedOn", "next", "link", "autoRedefine", "hidden"})
+      if (xmlNode *n = Wml::Child(style.front(), name))
+        Wml::InsertBefore(n, priority);
   Touch(part);
   Wml::Append(style.front(), root);
   xmlReconciliateNs(doc, style.front());
@@ -193,6 +198,90 @@ bool EditDocument::InsertNote(TextPosition at, bool endnote, TextPosition &caret
   return true;
 }
 
+// The note whose mark is at the caret, or whose text the caret is in: its
+// mark is deleted as text is (struck out when tracking), and the note with
+// it (DropOrphanNotes).
+bool EditDocument::DeleteNote(TextPosition at, bool onlyEmpty, TextPosition &caret,
+                              std::string &error) {
+  caret = at;
+  if (m_Editable.empty()) {
+    error = "This document has no text to edit";
+    return false;
+  }
+  at = Clamp(at);
+  const uint32_t bodyEnd = m_Stories.size() > 1 ? m_Stories[1] : Count();
+  auto markEnd = [](const Paragraph &p, uint32_t start) -> uint32_t {
+    for (const DOCX::Source &s : p.Sources)
+      if (s.Start == start && s.Kind == DOCX::SourceKind::Object && s.End > start)
+        return s.End;
+    return start;
+  };
+  int64_t para = -1;
+  uint32_t from = 0, to = 0;
+  if (onlyEmpty && at.Paragraph < bodyEnd)
+    return false;
+  // A note with nothing in it but its own mark (and spaces).
+  auto empty = [&](uint32_t story) {
+    std::vector<uint32_t> paragraphs;
+    MainParagraphs(m_Body.Stories[story].Content, paragraphs);
+    for (uint32_t model : paragraphs)
+      for (const DOCX::Source &s : m_Body.Paragraphs[model].Sources) {
+        if (s.Kind == DOCX::SourceKind::Text) {
+          const std::string text = m_Body.Paragraphs[model].Text.substr(s.Start, s.End - s.Start);
+          if (text.find_first_not_of(" \t\xC2\xA0") != std::string::npos)
+            return false;
+        } else if (s.Kind == DOCX::SourceKind::Object &&
+                   !(Wml::Is(s.Node, "footnoteRef") || Wml::Is(s.Node, "endnoteRef"))) {
+          return false;
+        }
+      }
+    return true;
+  };
+  if (at.Paragraph < bodyEnd) {
+    // Touching the caret, or a character (a space) away: the nearest.
+    const Paragraph &p = Para(at.Paragraph);
+    uint32_t best = 2;
+    for (const DOCX::NoteRef &n : p.Notes) {
+      const uint32_t end = markEnd(p, n.At);
+      if (end <= n.At)
+        continue;
+      const uint32_t away = at.Offset < n.At ? n.At - at.Offset : at.Offset > end ? at.Offset - end : 0;
+      if (away < best)
+        best = away, para = at.Paragraph, from = n.At, to = end;
+    }
+  } else {
+    const uint32_t here = m_Editable[at.Paragraph];
+    for (uint32_t k = 0; k < bodyEnd && para < 0; ++k) {
+      const Paragraph &p = Para(k);
+      for (const DOCX::NoteRef &n : p.Notes) {
+        if (n.Story >= m_Body.Stories.size())
+          continue;
+        std::vector<uint32_t> paragraphs;
+        MainParagraphs(m_Body.Stories[n.Story].Content, paragraphs);
+        if (std::find(paragraphs.begin(), paragraphs.end(), here) == paragraphs.end())
+          continue;
+        if (onlyEmpty && !empty(n.Story))
+          return false;
+        const uint32_t end = markEnd(p, n.At);
+        if (end > n.At)
+          para = k, from = n.At, to = end;
+        break;
+      }
+    }
+  }
+  if (para < 0) {
+    if (onlyEmpty)
+      return false;
+    error = "There's no footnote or endnote at the caret";
+    return false;
+  }
+  bool newStep = false;
+  const TextPosition mark{static_cast<uint32_t>(para), from};
+  if (!Replace(mark, {mark.Paragraph, to}, "", false, caret, newStep, error))
+    return false;
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Headers and footers
 
@@ -231,43 +320,71 @@ bool EditDocument::GoToHeader(TextPosition at, bool footer, TextPosition &caret,
           return TextPosition{i, Para(i).Lead};
     return std::nullopt;
   };
+  // Which: the first page's, even pages' or the others', as the page the
+  // caret was last on (or the section's first) has.
+  ShowSection(section);
+  int kind = DOCX::DefaultHeader;
+  if (m_HintPage < m_Pages.size() && m_Pages[m_HintPage].Section == section) {
+    const bool first = m_HintPage == 0 || m_Pages[m_HintPage - 1].Section != section;
+    if (first && m_Body.Sections[section].TitlePage)
+      kind = DOCX::FirstHeader;
+    else if (m_Body.EvenHeaders && m_Pages[m_HintPage].Number % 2 == 0)
+      kind = DOCX::EvenHeader;
+  }
   // It has one (its own or the section before's): there.
-  if (auto start = storyStart(HeaderStory(section, DOCX::DefaultHeader, footer))) {
+  if (auto start = storyStart(HeaderStory(section, kind, footer))) {
     caret = *start;
-    ShowSection(section);
     return true;
   }
-
   // None: made, empty, as Word makes one.
+  bool newStep = false;
+  Begin(false, newStep);
+  xmlNode *p = MakeHeader(section, footer, kind, error);
+  if (!p) {
+    Abandon(newStep);
+    return false;
+  }
+  Commit(newStep);
+  caret = StartOf(p);
+  ShowSection(section);
+  return true;
+}
+
+// A header (or footer) part of the kind, with one empty paragraph in
+// Word's "Header" style, that the section refers to; in a step begun.
+xmlNode *EditDocument::MakeHeader(uint32_t section, bool footer, int kind, std::string &error,
+                                  const std::string &copyFrom) {
   xmlDoc *main = Doc(MainPart());
   xmlNode *mainRoot = main ? xmlDocGetRootElement(main) : nullptr;
   xmlNode *body = Wml::Child(mainRoot, "body");
-  if (!body) {
+  if (!body || !mainRoot->ns) {
     error = "This document can't have a header added";
-    return false;
+    return nullptr;
   }
-  // The section's w:sectPr: the section-th in the body's order.
-  const std::vector<xmlNode *> sections = SectionElements();
-  bool newStep = false;
-  Begin(false, newStep);
   Touch(MainPart());
+  // The section's w:sectPr: the section-th in the body's order.
+  std::vector<xmlNode *> sections = SectionElements();
+  if (sections.size() < m_Body.Sections.size()) {
+    xmlNode *made = Wml::New(body, "sectPr");
+    Wml::Append(made, body);
+    sections.push_back(made);
+  }
   xmlNode *sectPr = section < sections.size() ? sections[section] : nullptr;
   if (!sectPr) {
-    sectPr = Wml::New(body, "sectPr");
-    Wml::Append(sectPr, body);
+    error = "This document can't have a header added";
+    return nullptr;
   }
-  const char *kind = footer ? "footer" : "header";
+  const char *what = footer ? "footer" : "header";
   const size_t slash = MainPart().rfind('/');
   const std::string folder = slash == std::string::npos ? "" : MainPart().substr(0, slash + 1);
   std::string name;
   for (int i = 1; name.empty() || m_Package.Read(folder + name) || Doc(folder + name); ++i)
-    name = std::string(kind) + std::to_string(i) + ".xml";
+    name = std::string(what) + std::to_string(i) + ".xml";
   const std::string part = folder + name;
   const bool strict = IsStrict(mainRoot);
 
-  // The part, with one empty paragraph in Word's "Header" style.
   const std::string style = EnsureStyle(
-      kind, "paragraph", footer ? "Footer" : "Header",
+      what, "paragraph", footer ? "Footer" : "Header",
       "<w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"4680\"/><w:tab w:val=\"right\" "
       "w:pos=\"9360\"/></w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>");
   Touch(part);
@@ -278,14 +395,95 @@ bool EditDocument::GoToHeader(TextPosition at, bool footer, TextPosition &caret,
   xmlSetNs(top, xmlNewNs(top, mainRoot->ns->href, X("w")));
   xmlNewNs(top, X(RelationshipsNs(strict)), X("r"));
   m_Docs[part] = doc;
-  xmlNode *p = Wml::New(top, "p");
-  if (!style.empty()) {
-    xmlNode *pPr = Wml::Properties(p, true);
-    Wml::SetVal(Wml::Property(pPr, "pStyle"), style);
+  xmlNode *p = nullptr;
+  // Another's content to start with: copied whole, without what must be
+  // unique in a document (bookmarks, paragraph ids), and with its links,
+  // which point the same way from the same folder.
+  xmlDoc *source = copyFrom.empty() ? nullptr : Doc(copyFrom);
+  xmlNode *sourceRoot = source ? xmlDocGetRootElement(source) : nullptr;
+  if (sourceRoot && Wml::FirstElement(sourceRoot)) {
+    for (xmlNs *ns = sourceRoot->nsDef; ns; ns = ns->next)
+      if (ns->prefix && !xmlSearchNs(doc, top, ns->prefix))
+        xmlNewNs(top, ns->href, ns->prefix);
+    for (xmlAttr *a = sourceRoot->properties; a; a = a->next)
+      if (!xmlHasProp(top, a->name))
+        xmlCopyProp(top, a);
+    for (xmlNode *c = sourceRoot->children; c; c = c->next) {
+      xmlNode *copy = xmlDocCopyNode(c, doc, 1);
+      if (copy)
+        xmlAddChild(top, copy);
+    }
+    xmlReconciliateNs(doc, top);
+    // Copies carry the declarations they used; the root has them.
+    for (xmlNode *c = top->children; c; c = c->next)
+      for (xmlNs **ns = &c->nsDef; *ns;) {
+        xmlNs *same = (*ns)->prefix ? xmlSearchNs(doc, top, (*ns)->prefix) : nullptr;
+        if (same && xmlStrEqual(same->href, (*ns)->href)) {
+          // Point what used it at the root's, then drop it.
+          std::vector<xmlNode *> stack{c};
+          while (!stack.empty()) {
+            xmlNode *n = stack.back();
+            stack.pop_back();
+            if (n->type != XML_ELEMENT_NODE)
+              continue;
+            if (n->ns == *ns)
+              n->ns = same;
+            for (xmlAttr *a = n->properties; a; a = a->next)
+              if (a->ns == *ns)
+                a->ns = same;
+            for (xmlNode *k = n->children; k; k = k->next)
+              stack.push_back(k);
+          }
+          xmlNs *gone = *ns;
+          *ns = gone->next;
+          gone->next = nullptr;
+          xmlFreeNs(gone);
+        } else {
+          ns = &(*ns)->next;
+        }
+      }
+    std::vector<xmlNode *> stack{top}, drop;
+    while (!stack.empty()) {
+      xmlNode *n = stack.back();
+      stack.pop_back();
+      for (xmlNode *c = n->children; c; c = c->next) {
+        if (c->type != XML_ELEMENT_NODE)
+          continue;
+        if (Wml::Is(c, "bookmarkStart") || Wml::Is(c, "bookmarkEnd")) {
+          drop.push_back(c);
+          continue;
+        }
+        for (xmlAttr *a = c->properties; a;) {
+          xmlAttr *next = a->next;
+          const std::string name = reinterpret_cast<const char *>(a->name);
+          if (name == "paraId" || name == "textId")
+            xmlRemoveProp(a);
+          a = next;
+        }
+        stack.push_back(c);
+      }
+    }
+    for (xmlNode *n : drop)
+      Wml::Remove(n);
+    for (xmlNode *c = Wml::FirstElement(top); c && !p; c = Wml::NextElement(c))
+      if (Wml::Is(c, "p"))
+        p = c;
+    if (xmlDoc *links = Doc(DOCX::Package::RelsPath(copyFrom))) {
+      const std::string rels = DOCX::Package::RelsPath(part);
+      Touch(rels);
+      m_Docs[rels] = xmlCopyDoc(links, 1);
+    }
   }
-  Wml::Append(p, top);
+  if (!p) {
+    p = Wml::New(top, "p");
+    if (!style.empty()) {
+      xmlNode *pPr = Wml::Properties(p, true);
+      Wml::SetVal(Wml::Property(pPr, "pStyle"), style);
+    }
+    Wml::Append(p, top);
+  }
 
-  const std::string id = AddRelationship(MainPart(), kind, name);
+  const std::string id = AddRelationship(MainPart(), what, name);
   // Its type in [Content_Types].xml.
   if (xmlDoc *types = Doc("[Content_Types].xml")) {
     Touch("[Content_Types].xml");
@@ -293,26 +491,44 @@ bool EditDocument::GoToHeader(TextPosition at, bool footer, TextPosition &caret,
     xmlNode *o = xmlNewDocNode(types, typesRoot->ns, X("Override"), nullptr);
     const std::string partName = "/" + part;
     const std::string type = std::string("application/vnd.openxmlformats-officedocument."
-                                         "wordprocessingml.") + kind + "+xml";
+                                         "wordprocessingml.") + what + "+xml";
     xmlSetProp(o, X("PartName"), X(partName.c_str()));
     xmlSetProp(o, X("ContentType"), X(type.c_str()));
     Wml::Append(o, typesRoot);
   }
-  // The section refers to it, first among its properties.
-  xmlNode *reference = Wml::New(sectPr, footer ? "footerReference" : "headerReference");
-  Wml::SetVal(reference, "default", "type");
+  // The section refers to it, first among its properties (one of the kind
+  // it had goes).
+  const char *referenceName = footer ? "footerReference" : "headerReference";
+  const char *type = kind == DOCX::FirstHeader ? "first" : kind == DOCX::EvenHeader ? "even" : "default";
+  for (xmlNode *c = Wml::FirstElement(sectPr); c;) {
+    xmlNode *next = Wml::NextElement(c);
+    if (Wml::Is(c, referenceName) && Wml::Val(c, "type") == type)
+      Wml::Remove(c);
+    c = next;
+  }
+  xmlNode *reference = Wml::New(sectPr, referenceName);
+  Wml::SetVal(reference, type, "type");
   xmlNs *r = xmlSearchNsByHref(main, sectPr, X(RelationshipsNs(strict)));
   if (!r)
     r = xmlNewNs(reference, X(RelationshipsNs(strict)), X("r"));
   xmlSetNsProp(reference, r, X("id"), X(id.c_str()));
-  if (xmlNode *first = Wml::FirstElement(sectPr))
+  // Headers' references before footers', as Word writes them (LibreOffice
+  // misses a footer referred to before a header); all of them first.
+  xmlNode *lastHeader = nullptr, *lastReference = nullptr;
+  for (xmlNode *c = Wml::FirstElement(sectPr); c; c = Wml::NextElement(c)) {
+    if (Wml::Is(c, "headerReference"))
+      lastHeader = lastReference = c;
+    else if (Wml::Is(c, "footerReference"))
+      lastReference = c;
+  }
+  xmlNode *after = footer ? lastReference : lastHeader;
+  if (after)
+    Wml::InsertAfter(reference, after);
+  else if (xmlNode *first = Wml::FirstElement(sectPr))
     Wml::InsertBefore(reference, first);
   else
     Wml::Append(reference, sectPr);
-  Commit(newStep);
-  caret = StartOf(p);
-  ShowSection(section);
-  return true;
+  return p;
 }
 
 // ---------------------------------------------------------------------------

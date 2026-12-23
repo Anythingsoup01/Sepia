@@ -41,7 +41,8 @@ public:
     return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_RichText |
            DocumentCore::EditFeature_Tables | DocumentCore::EditFeature_Pictures |
            DocumentCore::EditFeature_Stories | DocumentCore::EditFeature_PageSetup |
-           DocumentCore::EditFeature_Links | DocumentCore::EditFeature_Charts;
+           DocumentCore::EditFeature_Links | DocumentCore::EditFeature_Charts |
+           DocumentCore::EditFeature_Review | DocumentCore::EditFeature_Contents;
   }
   bool DeletePages(const std::vector<uint32_t> &, DocumentCore::PageMap &,
                    std::string &error) override {
@@ -228,6 +229,11 @@ public:
                   std::string &error) override {
     return m_Book->InsertNote(at, endnote, caret, error);
   }
+  void SetShowBreaks(bool on) override { m_Book->ShowBreaks(on); }
+  bool DeleteNote(DocumentCore::TextPosition at, bool onlyEmpty, DocumentCore::TextPosition &caret,
+                  std::string &error) override {
+    return m_Book->DeleteNote(at, onlyEmpty, caret, error);
+  }
   bool GoToHeader(DocumentCore::TextPosition at, bool footer, DocumentCore::TextPosition &caret,
                   std::string &error) override {
     return m_Book->GoToHeader(at, footer, caret, error);
@@ -267,6 +273,38 @@ public:
   bool SetPageSetup(DocumentCore::TextPosition from, DocumentCore::TextPosition to, bool everywhere,
                     const DocumentCore::PageSetup &setup, std::string &error) override {
     return m_Book->SetPageSetup(from, to, everywhere, setup, error);
+  }
+  bool GetChanges(std::vector<DocumentCore::FlowChange> &out) override {
+    return m_Book->GetChanges(out);
+  }
+  bool IsTrackingChanges() override { return m_Book->IsTrackingChanges(); }
+  bool SetTrackChanges(bool on, const std::string &author, std::string &error) override {
+    return m_Book->SetTrackChanges(on, author, error);
+  }
+  bool ResolveChanges(DocumentCore::TextPosition from, DocumentCore::TextPosition to, bool accept,
+                      bool all, uint32_t &count, std::string &error) override {
+    return m_Book->ResolveChanges(from, to, accept, all, count, error);
+  }
+  bool GetComments(std::vector<DocumentCore::FlowComment> &out) override {
+    return m_Book->GetComments(out);
+  }
+  bool AddComment(DocumentCore::TextPosition from, DocumentCore::TextPosition to,
+                  const std::string &text, const std::string &author,
+                  std::string &error) override {
+    return m_Book->AddComment(from, to, text, author, error);
+  }
+  bool SetCommentText(uint32_t index, const std::string &text, std::string &error) override {
+    return m_Book->SetCommentText(index, text, error);
+  }
+  bool DeleteComment(uint32_t index, std::string &error) override {
+    return m_Book->DeleteComment(index, error);
+  }
+  bool InsertContents(DocumentCore::TextPosition at, DocumentCore::TextPosition &caret,
+                      std::string &error) override {
+    return m_Book->InsertContents(at, caret, error);
+  }
+  bool UpdateContents(uint32_t &count, std::string &error) override {
+    return m_Book->UpdateContents(count, error);
   }
   bool StartChapter(DocumentCore::TextPosition, std::string &error) override {
     return Unsupported(error);

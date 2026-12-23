@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cfloat>
 #include <cstring>
+#include <pwd.h>
+#include <unistd.h>
 
 namespace Sepia {
 
@@ -119,6 +121,18 @@ void DocumentView::FlowCaretChanged() {
   m_FlowTable.reset();
   m_FlowPicture.reset();
   m_FlowChart.reset();
+  if (m_Flow && m_Worker && HasReview()) {
+    std::unique_lock pause = m_Worker->Pause();
+    if (!std::exchange(m_FlowAuthorSet, true)) {
+      std::string error;
+      m_Flow->SetTrackChanges(m_Flow->IsTrackingChanges(), UserName(), error);
+    }
+    m_Flow->GetComments(m_FlowComments);
+    std::vector<DocumentCore::FlowChange> changes;
+    m_Flow->GetChanges(changes);
+    m_FlowChangeCount = changes.size();
+    m_FlowTracking = m_Flow->IsTrackingChanges();
+  }
   if (!m_FlowCursor || !m_Flow || !m_Worker)
     return;
   std::unique_lock pause = m_Worker->Pause();
@@ -131,6 +145,9 @@ void DocumentView::FlowCaretChanged() {
   clampTo(m_FlowCursor->Anchor);
   clampTo(m_FlowCursor->Caret);
   m_FlowCaretValid = m_Flow->CaretAt(m_FlowCursor->Caret, m_FlowCaretPage, m_FlowCaretRect);
+  // After an edit, the caret's page now, so what was typed shows with it.
+  if (m_FlowCaretValid && m_Cache)
+    m_Cache->RenderNow(m_FlowCaretPage);
   if (m_FlowCursor->Anchor != m_FlowCursor->Caret)
     m_Flow->RangeRects(m_FlowCursor->Anchor, m_FlowCursor->Caret, m_FlowRects);
   // The toolbar shows the style where the selection starts.
@@ -212,7 +229,28 @@ void DocumentView::HandleFlowInput(const std::optional<PagePoint> &under) {
   TextPosition at;
   if (under && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && positionAt(*under, at)) {
     m_Selected = 0;
-    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    // A double click in the top or bottom margin, where there's no header
+    // (or footer) to click in: one made there (as Word does), or the one
+    // there gone to.
+    bool inMargin = false, footer = false;
+    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+        (m_EditFeatures & DocumentCore::EditFeature_Stories)) {
+      std::unique_lock pause = m_Worker->Pause();
+      DocumentCore::PageSetup setup;
+      if (m_Flow->Move(at, CaretMove::Start, 0.0f).Paragraph == 0 &&
+          m_Flow->GetPageSetup(at, setup)) {
+        footer = under->Point.y > setup.Height - setup.Bottom;
+        inMargin = under->Point.y < setup.Top || footer;
+      }
+    }
+    if (inMargin) {
+      TextPosition caret = at;
+      if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+            return flow.GoToHeader(at, footer, caret, error);
+          }))
+        m_FlowCursor = FlowCursor{caret, caret};
+      FlowCaretChanged();
+    } else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
       // A word.
       std::unique_lock pause = m_Worker->Pause();
       TextPosition right = m_Flow->Move(at, CaretMove::WordRight, 0.0f);
@@ -517,6 +555,27 @@ void DocumentView::HandleFlowKeys() {
     if (!selection) {
       const bool back = ImGui::IsKeyPressed(ImGuiKey_Backspace, true);
       std::unique_lock pause = m_Worker->Pause();
+      // Backspace in a footnote or endnote with nothing left in it but its
+      // mark deletes it (and its mark in the text). Only a story's (not
+      // the body's) short paragraph can be one.
+      if (back && (m_EditFeatures & DocumentCore::EditFeature_Stories) &&
+          m_Flow->Move(cursor.Caret, CaretMove::Start, 0.0f).Paragraph != 0 &&
+          m_Flow->GetText({cursor.Caret.Paragraph, 0}, {cursor.Caret.Paragraph, 1u << 30}).size() <= 12) {
+        pause.unlock();
+        const TextPosition at = cursor.Caret;
+        TextPosition caret = at;
+        bool deleted = false;
+        FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+          deleted = flow.DeleteNote(at, true, caret, error);
+          return deleted;
+        });
+        if (deleted) {
+          m_FlowCursor = FlowCursor{caret, caret};
+          FlowCaretChanged();
+          return;
+        }
+        pause.lock();
+      }
       const TextPosition other = m_Flow->Move(
           cursor.Caret, back ? (ctrl ? CaretMove::WordLeft : CaretMove::Left)
                              : (ctrl ? CaretMove::WordRight : CaretMove::Right),
@@ -525,6 +584,25 @@ void DocumentView::HandleFlowKeys() {
       if (other == cursor.Caret)
         return;
       cursor.Anchor = other;
+      // Tracked, what's deleted stays (struck through): Delete goes past it.
+      if (!back && m_FlowTracking) {
+        pause.lock();
+        const std::string gone = m_Flow->GetText(cursor.Caret, other);
+        pause.unlock();
+        FlowReplace("", true);
+        if (m_FlowCursor) {
+          pause.lock();
+          const TextPosition at = m_FlowCursor->Caret;
+          const TextPosition past = m_Flow->Move(at, ctrl ? CaretMove::WordRight : CaretMove::Right, 0.0f);
+          const bool still = m_Flow->GetText(at, past) == gone;
+          pause.unlock();
+          if (still) {
+            m_FlowCursor = FlowCursor{past, past};
+            FlowCaretChanged();
+          }
+        }
+        return;
+      }
     }
     FlowReplace("", !selection);
     return;
@@ -1169,6 +1247,31 @@ void DocumentView::DrawFlowInsertSection() {
     ImGui::EndPopup();
   }
   ImGui::SameLine();
+  if (m_EditFeatures & DocumentCore::EditFeature_Contents) {
+    if (Widgets::IconLabelButton(Icons::ListTree, "Contents",
+                                 "A table of contents, from the headings"))
+      ImGui::OpenPopup("##contents-menu");
+    if (ImGui::BeginPopup("##contents-menu")) {
+      if (ImGui::MenuItem("Insert Table of Contents")) {
+        const TextPosition at = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+        TextPosition caret = at;
+        if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+              return flow.InsertContents(at, caret, error);
+            }))
+          m_FlowCursor = FlowCursor{caret, caret};
+        FlowCaretChanged();
+      }
+      if (ImGui::MenuItem("Update Table of Contents")) {
+        uint32_t count = 0;
+        FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+          return flow.UpdateContents(count, error);
+        });
+        FlowCaretChanged();
+      }
+      ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+  }
   if (Widgets::IconLabelButton(Icons::Link, "Link",
                                "Make the selected text a link to a web address (Ctrl+K)", false,
                                (m_EditFeatures & DocumentCore::EditFeature_Links) != 0))
@@ -1181,7 +1284,23 @@ void DocumentView::DrawFlowInsertSection() {
   if (Widgets::IconLabelButton(Icons::WrapText, "Line Break",
                                "A new line in the same paragraph (Shift+Enter)"))
     FlowBreak(DocumentCore::FlowBreak::Line);
-  // Notes, headers and footers, and page numbers.
+  if (m_EditFeatures & DocumentCore::EditFeature_PageSetup) {
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::SeparatorHorizontal, "Section Break",
+                                 "A new section: it can have its own page size, margins and "
+                                 "numbering"))
+      ImGui::OpenPopup("##section-breaks");
+    if (ImGui::BeginPopup("##section-breaks")) {
+      if (ImGui::MenuItem("Next Page"))
+        FlowBreak(DocumentCore::FlowBreak::SectionNextPage);
+      ImGui::SetItemTooltip("The new section starts on a new page");
+      if (ImGui::MenuItem("Continuous"))
+        FlowBreak(DocumentCore::FlowBreak::SectionContinuous);
+      ImGui::SetItemTooltip("The new section starts on the same page");
+      ImGui::EndPopup();
+    }
+  }
+  // Notes (headers, footers and page numbers are in Layout > Page Style).
   if (m_EditFeatures & DocumentCore::EditFeature_Stories) {
     Widgets::Separator();
     auto moveTo = [&](auto edit) {
@@ -1202,207 +1321,20 @@ void DocumentView::DrawFlowInsertSection() {
                                  "An endnote referred to at the caret, after the end of the text"))
       moveTo([](DocumentCore::IFlowText &flow, TextPosition at, TextPosition &caret,
                 std::string &error) { return flow.InsertNote(at, true, caret, error); });
-    ImGui::SameLine();
-    if (Widgets::IconLabelButton(Icons::PanelTop, "Header",
-                                 "Edit the header at the top of these pages (one is made if "
-                                 "there's none)"))
-      moveTo([](DocumentCore::IFlowText &flow, TextPosition at, TextPosition &caret,
-                std::string &error) { return flow.GoToHeader(at, false, caret, error); });
-    ImGui::SameLine();
-    if (Widgets::IconLabelButton(Icons::PanelBottom, "Footer",
-                                 "Edit the footer at the bottom of these pages (one is made if "
-                                 "there's none)"))
-      moveTo([](DocumentCore::IFlowText &flow, TextPosition at, TextPosition &caret,
-                std::string &error) { return flow.GoToHeader(at, true, caret, error); });
-    ImGui::SameLine();
-    if (Widgets::IconLabelButton(Icons::Hash, "Page Number",
-                                 "The page number, or the number of pages, kept up to date"))
-      ImGui::OpenPopup("##page-fields");
-    if (ImGui::BeginPopup("##page-fields")) {
-      auto field = [&](DocumentCore::FlowField what) {
-        TextPosition from = m_FlowCursor->Anchor, to = m_FlowCursor->Caret;
-        if (to < from)
-          std::swap(from, to);
-        TextPosition caret = from;
-        if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-              return flow.InsertField(from, to, what, caret, error);
-            }))
-          m_FlowCursor = FlowCursor{caret, caret};
-        FlowCaretChanged();
-      };
-      if (ImGui::MenuItem("Page Number"))
-        field(DocumentCore::FlowField::PageNumber);
-      if (ImGui::MenuItem("Number of Pages"))
-        field(DocumentCore::FlowField::PageCount);
-      if (ImGui::MenuItem("Page X of Y")) {
-        field(DocumentCore::FlowField::PageNumber);
-        TextPosition at = m_FlowCursor->Caret, caret = at;
-        if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &newStep, std::string &error) {
-              return flow.Replace(at, at, " of ", false, caret, newStep, error);
-            }))
-          m_FlowCursor = FlowCursor{caret, caret};
-        field(DocumentCore::FlowField::PageCount);
-      }
-      ImGui::EndPopup();
-    }
   }
   ImGui::EndDisabled();
 }
 
-void DocumentView::FlowPageSetup(const DocumentCore::PageSetup &setup) {
-  if (!m_FlowCursor)
-    return;
-  const TextPosition from = m_FlowCursor->Anchor, to = m_FlowCursor->Caret;
-  FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-    return flow.SetPageSetup(std::min(from, to), std::max(from, to), false, setup, error);
-  });
-  FlowCaretChanged();
-}
-
-void DocumentView::DrawLayoutSection() {
-  const bool ready = IsWriting() && m_FlowCursor.has_value();
-  DocumentCore::PageSetup setup;
-  if (ready) {
-    std::unique_lock pause = m_Worker->Pause();
-    m_Flow->GetPageSetup(m_FlowCursor->Caret, setup);
-  }
-  ImGui::BeginDisabled(!ready);
-  const bool landscape = setup.Width > setup.Height;
-  // Paper sizes, portrait, in points.
-  const struct {
-    const char *Name, *Detail;
-    float Width, Height;
-  } sizes[] = {
-      {"Letter", "8.5 \xc3\x97 11 in", 612, 792},     {"Legal", "8.5 \xc3\x97 14 in", 612, 1008},
-      {"Tabloid", "11 \xc3\x97 17 in", 792, 1224},    {"Executive", "7.25 \xc3\x97 10.5 in", 522, 756},
-      {"A3", "297 \xc3\x97 420 mm", 841.89f, 1190.55f}, {"A4", "210 \xc3\x97 297 mm", 595.28f, 841.89f},
-      {"A5", "148 \xc3\x97 210 mm", 419.53f, 595.28f},  {"B5", "176 \xc3\x97 250 mm", 498.9f, 708.66f},
-  };
-  const float shortSide = std::min(setup.Width, setup.Height);
-  const float longSide = std::max(setup.Width, setup.Height);
-  const char *current = "Custom";
-  for (const auto &size : sizes)
-    if (std::fabs(size.Width - shortSide) < 2 && std::fabs(size.Height - longSide) < 2)
-      current = size.Name;
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted("Size");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
-  if (ImGui::BeginCombo("##page-size", current)) {
-    for (const auto &size : sizes) {
-      const std::string label = std::string(size.Name) + "  (" + size.Detail + ")";
-      if (ImGui::Selectable(label.c_str(), !std::strcmp(current, size.Name))) {
-        DocumentCore::PageSetup changed = setup;
-        changed.Width = landscape ? size.Height : size.Width;
-        changed.Height = landscape ? size.Width : size.Height;
-        FlowPageSetup(changed);
-      }
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine();
-  if (Widgets::IconButton(Icons::RectangleVertical, "Portrait", !landscape) && landscape) {
-    DocumentCore::PageSetup changed = setup;
-    std::swap(changed.Width, changed.Height);
-    FlowPageSetup(changed);
-  }
-  ImGui::SameLine();
-  if (Widgets::IconButton(Icons::RectangleHorizontal, "Landscape", landscape) && !landscape) {
-    DocumentCore::PageSetup changed = setup;
-    std::swap(changed.Width, changed.Height);
-    FlowPageSetup(changed);
-  }
-  Widgets::Separator();
-  // Margins: Word's presets, or one's own.
-  const struct {
-    const char *Name;
-    float Top, Bottom, Left, Right; // Inches
-  } margins[] = {
-      {"Normal", 1, 1, 1, 1},
-      {"Narrow", 0.5f, 0.5f, 0.5f, 0.5f},
-      {"Moderate", 1, 1, 0.75f, 0.75f},
-      {"Wide", 1, 1, 2, 2},
-  };
-  const char *marginName = "Custom";
-  for (const auto &m : margins)
-    if (std::fabs(m.Top * 72 - setup.Top) < 1 && std::fabs(m.Bottom * 72 - setup.Bottom) < 1 &&
-        std::fabs(m.Left * 72 - setup.Left) < 1 && std::fabs(m.Right * 72 - setup.Right) < 1)
-      marginName = m.Name;
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextUnformatted("Margins");
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
-  if (ImGui::BeginCombo("##margins", marginName)) {
-    for (const auto &m : margins) {
-      char label[96];
-      std::snprintf(label, sizeof label, "%s  (%g\" top and bottom, %g\" sides)", m.Name, m.Top,
-                    m.Left);
-      if (ImGui::Selectable(label, !std::strcmp(marginName, m.Name))) {
-        DocumentCore::PageSetup changed = setup;
-        changed.Top = m.Top * 72;
-        changed.Bottom = m.Bottom * 72;
-        changed.Left = m.Left * 72;
-        changed.Right = m.Right * 72;
-        FlowPageSetup(changed);
-      }
-    }
-    ImGui::Separator();
-    if (ImGui::Selectable("Custom Margins...", false, ImGuiSelectableFlags_NoAutoClosePopups)) {
-      m_CustomMargins[0] = setup.Top / 72;
-      m_CustomMargins[1] = setup.Bottom / 72;
-      m_CustomMargins[2] = setup.Left / 72;
-      m_CustomMargins[3] = setup.Right / 72;
-      ImGui::OpenPopup("##custom-margins");
-    }
-    if (ImGui::BeginPopup("##custom-margins")) {
-      const char *names[] = {"Top", "Bottom", "Left", "Right"};
-      for (int i = 0; i < 4; ++i) {
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
-        ImGui::InputFloat(names[i], &m_CustomMargins[i], 0.1f, 0.5f, "%.2f in");
-        m_CustomMargins[i] = std::clamp(m_CustomMargins[i], 0.0f, 10.0f);
-      }
-      if (ImGui::Button("Apply")) {
-        DocumentCore::PageSetup changed = setup;
-        changed.Top = m_CustomMargins[0] * 72;
-        changed.Bottom = m_CustomMargins[1] * 72;
-        changed.Left = m_CustomMargins[2] * 72;
-        changed.Right = m_CustomMargins[3] * 72;
-        FlowPageSetup(changed);
-        ImGui::CloseCurrentPopup();
-      }
-      ImGui::EndPopup();
-    }
-    ImGui::EndCombo();
-  }
-  ImGui::SameLine();
-  bool firstDifferent = setup.FirstPageDifferent;
-  if (ImGui::Checkbox("Different first page", &firstDifferent)) {
-    DocumentCore::PageSetup changed = setup;
-    changed.FirstPageDifferent = firstDifferent;
-    FlowPageSetup(changed);
-  }
-  ImGui::SetItemTooltip("The first page has a header and footer of its own (or none)");
-  Widgets::Separator();
-  // Breaks.
-  if (Widgets::IconLabelButton(Icons::SeparatorHorizontal, "Breaks", "Page and section breaks"))
-    ImGui::OpenPopup("##breaks");
-  if (ImGui::BeginPopup("##breaks")) {
-    if (ImGui::MenuItem("Page Break", "Ctrl+Enter"))
-      FlowBreak(DocumentCore::FlowBreak::Page);
-    if (ImGui::MenuItem("Line Break", "Shift+Enter"))
-      FlowBreak(DocumentCore::FlowBreak::Line);
-    ImGui::Separator();
-    ImGui::TextDisabled("Section breaks");
-    if (ImGui::MenuItem("Next Page"))
-      FlowBreak(DocumentCore::FlowBreak::SectionNextPage);
-    ImGui::SetItemTooltip("A new section on a new page: it can have its own page setup and headers");
-    if (ImGui::MenuItem("Continuous"))
-      FlowBreak(DocumentCore::FlowBreak::SectionContinuous);
-    ImGui::SetItemTooltip("A new section on the same page");
-    ImGui::EndPopup();
-  }
-  ImGui::EndDisabled();
-}
+// Paper sizes, portrait, in points.
+static const struct PaperSize {
+  const char *Name, *Detail;
+  float Width, Height;
+} PaperSizes[] = {
+    {"Letter", "8.5 \xc3\x97 11 in", 612, 792},     {"Legal", "8.5 \xc3\x97 14 in", 612, 1008},
+    {"Tabloid", "11 \xc3\x97 17 in", 792, 1224},    {"Executive", "7.25 \xc3\x97 10.5 in", 522, 756},
+    {"A3", "297 \xc3\x97 420 mm", 841.89f, 1190.55f}, {"A4", "210 \xc3\x97 297 mm", 595.28f, 841.89f},
+    {"A5", "148 \xc3\x97 210 mm", 419.53f, 595.28f},  {"B5", "176 \xc3\x97 250 mm", 498.9f, 708.66f},
+};
 
 void DocumentView::DrawTableSection() {
   using DocumentCore::TableEdit;
@@ -1919,6 +1851,494 @@ void DocumentView::DrawChartEditor() {
     FlowSetChart(data);
     ImGui::CloseCurrentPopup();
   }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+
+// ---------------------------------------------------------------------------
+// Comments and tracked changes
+
+bool DocumentView::HasReview() const {
+  return (m_EditFeatures & DocumentCore::EditFeature_Review) != 0;
+}
+
+std::string DocumentView::UserName() {
+  // The account's full name, as the system has it; else its login.
+  if (const passwd *pw = getpwuid(getuid())) {
+    std::string gecos = pw->pw_gecos ? pw->pw_gecos : "";
+    gecos = gecos.substr(0, gecos.find(','));
+    if (!gecos.empty())
+      return gecos;
+    if (pw->pw_name && *pw->pw_name)
+      return pw->pw_name;
+  }
+  if (const char *user = std::getenv("USER"); user && *user)
+    return user;
+  return "Sepia";
+}
+
+void DocumentView::FlowGoToChange(bool next) {
+  if (!m_FlowCursor || !m_Flow || !m_Worker)
+    return;
+  std::vector<DocumentCore::FlowChange> changes;
+  {
+    std::unique_lock pause = m_Worker->Pause();
+    m_Flow->GetChanges(changes);
+  }
+  if (changes.empty()) {
+    m_ReviewMessage = "No tracked changes";
+    return;
+  }
+  const TextPosition lo = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+  const TextPosition hi = std::max(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+  const DocumentCore::FlowChange *found = nullptr;
+  if (next) {
+    // After what's selected; at the caret, one starting there too.
+    for (const auto &c : changes)
+      if (lo < c.From || (lo == hi && c.From == lo)) {
+        found = &c;
+        break;
+      }
+    if (!found)
+      found = &changes.front(); // Round to the first
+  } else {
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+      if (it->From < lo) {
+        found = &*it;
+        break;
+      }
+    if (!found)
+      found = &changes.back();
+  }
+  m_ReviewMessage.clear();
+  m_FlowCursor = FlowCursor{found->From, found->To};
+  FlowCaretChanged();
+}
+
+void DocumentView::FlowResolve(bool accept, bool all) {
+  if (!m_FlowCursor)
+    return;
+  const TextPosition from = m_FlowCursor->Anchor, to = m_FlowCursor->Caret;
+  uint32_t count = 0;
+  std::string message;
+  const bool done = FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+    const bool ok = flow.ResolveChanges(from, to, accept, all, count, error);
+    if (!ok)
+      message = error;
+    return ok;
+  });
+  if (done) {
+    const TextPosition at = std::min(from, to);
+    m_FlowCursor = FlowCursor{at, at};
+    m_ReviewMessage.clear();
+  } else {
+    m_ReviewMessage = message;
+  }
+  FlowCaretChanged();
+  // On to the next one, as Word does.
+  if (done && !all && m_FlowChangeCount > 0)
+    FlowGoToChange(true);
+}
+
+void DocumentView::DrawReviewSection() {
+  if (Widgets::IconLabelButton(Icons::FileDiff, "Track Changes",
+                               m_FlowTracking ? "Changes are tracked: click to stop"
+                                              : "Track the changes made, to accept or reject later",
+                               m_FlowTracking)) {
+    const bool on = !m_FlowTracking;
+    const std::string author = UserName();
+    FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+      return flow.SetTrackChanges(on, author, error);
+    });
+    FlowCaretChanged();
+  }
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::MessageSquarePlus, "New Comment",
+                               "A comment on the selection, or at the caret"))
+    OpenFlowCommentEditor(-1);
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::ChevronUp, "Previous", "The tracked change before this",
+                               false, m_FlowChangeCount > 0))
+    FlowGoToChange(false);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::ChevronDown, "Next", "The next tracked change", false,
+                               m_FlowChangeCount > 0))
+    FlowGoToChange(true);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Check, "Accept", "Keep the change here (or those selected)",
+                               false, m_FlowChangeCount > 0))
+    FlowResolve(true, false);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::X, "Reject", "Undo the change here (or those selected)",
+                               false, m_FlowChangeCount > 0))
+    FlowResolve(false, false);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::CheckCheck, "Accept All", "Keep every tracked change",
+                               false, m_FlowChangeCount > 0))
+    FlowResolve(true, true);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Trash2, "Reject All", "Undo every tracked change", false,
+                               m_FlowChangeCount > 0))
+    FlowResolve(false, true);
+  Widgets::Separator();
+  ImGui::AlignTextToFramePadding();
+  if (!m_ReviewMessage.empty())
+    ImGui::TextDisabled("%s", m_ReviewMessage.c_str());
+  else if (m_FlowChangeCount > 0)
+    ImGui::TextDisabled("%zu change%s", m_FlowChangeCount, m_FlowChangeCount == 1 ? "" : "s");
+  else
+    ImGui::TextDisabled("No changes");
+}
+
+void DocumentView::OpenFlowCommentEditor(int32_t index) {
+  FlowCommentEditor &e = m_FlowCommentEditor;
+  e.Requested = true;
+  e.Index = index;
+  e.Text[0] = '\0';
+  for (const auto &c : m_FlowComments)
+    if (static_cast<int32_t>(c.Index) == index)
+      std::snprintf(e.Text, sizeof e.Text, "%s", c.Text.c_str());
+}
+
+void DocumentView::DrawFlowComments(float width) {
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(40, 40, 44, 255));
+  ImGui::BeginChild("##sidebar", ImVec2(width, 0.0f), ImGuiChildFlags_ResizeX);
+  ImGui::PopStyleColor();
+  if (IsWriting()) {
+    if (ImGui::Button("New Comment", ImVec2(-FLT_MIN, 0.0f)))
+      OpenFlowCommentEditor(-1);
+    ImGui::Spacing();
+  }
+  if (m_FlowComments.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("No comments. Select some text and choose New Comment to add one.");
+    ImGui::PopTextWrapPos();
+  }
+  std::optional<uint32_t> remove;
+  for (size_t i = 0; i < m_FlowComments.size(); ++i) {
+    const DocumentCore::FlowComment &c = m_FlowComments[i];
+    ImGui::PushID(static_cast<int>(c.Index));
+    ImGui::Separator();
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    ImGui::BeginGroup();
+    ImGui::TextUnformatted(c.Author.empty() ? "Unknown" : c.Author.c_str());
+    if (c.Date.size() >= 10) {
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", c.Date.substr(0, 10).c_str());
+    }
+    std::string quote;
+    if (m_Worker && c.From < c.To) {
+      std::unique_lock pause = m_Worker->Pause();
+      quote = m_Flow->GetText(c.From, c.To);
+    }
+    if (quote.size() > 80)
+      quote = quote.substr(0, 77) + "...";
+    for (char &ch : quote)
+      if (ch == '\n' || ch == '\t')
+        ch = ' ';
+    ImGui::PushTextWrapPos(0.0f);
+    if (!quote.empty())
+      ImGui::TextDisabled("\"%s\"", quote.c_str());
+    ImGui::TextUnformatted(c.Text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    // The whole entry goes to the comment's text.
+    const ImVec2 end = ImGui::GetItemRectMax();
+    ImGui::SetCursorScreenPos(start);
+    if (ImGui::InvisibleButton("##go", ImVec2(std::max(1.0f, end.x - start.x), std::max(1.0f, end.y - start.y)))) {
+      m_FlowCursor = FlowCursor{c.From, c.To};
+      FlowCaretChanged();
+    }
+    if (IsWriting()) {
+      if (ImGui::SmallButton("Edit"))
+        OpenFlowCommentEditor(static_cast<int32_t>(c.Index));
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Delete"))
+        remove = c.Index;
+    }
+    ImGui::PopID();
+  }
+  ImGui::EndChild();
+  if (remove) {
+    const uint32_t index = *remove;
+    FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+      return flow.DeleteComment(index, error);
+    });
+    FlowCaretChanged();
+  }
+}
+
+void DocumentView::DrawFlowCommentEditor() {
+  FlowCommentEditor &e = m_FlowCommentEditor;
+  if (e.Requested) {
+    e.Requested = false;
+    ImGui::OpenPopup("Comment##flow");
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal("Comment##flow", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    return;
+  if (!m_FlowCursor || !IsWriting()) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  const float font = ImGui::GetFontSize();
+  ImGui::TextDisabled(e.Index < 0 ? "A comment by %s" : "Changing a comment", UserName().c_str());
+  if (ImGui::IsWindowAppearing())
+    ImGui::SetKeyboardFocusHere();
+  ImGui::InputTextMultiline("##comment-text", e.Text, sizeof e.Text, ImVec2(font * 24.0f, font * 7.0f));
+  const bool empty = e.Text[0] == '\0';
+  ImGui::BeginDisabled(empty);
+  const bool ok = ImGui::Button(e.Index < 0 ? "Add Comment" : "Change");
+  ImGui::EndDisabled();
+  if (ok) {
+    const std::string text = e.Text, author = UserName();
+    const TextPosition from = m_FlowCursor->Anchor, to = m_FlowCursor->Caret;
+    const int32_t index = e.Index;
+    FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+      return index < 0 ? flow.AddComment(from, to, text, author, error)
+                       : flow.SetCommentText(static_cast<uint32_t>(index), text, error);
+    });
+    FlowCaretChanged();
+    if (index < 0)
+      m_SidebarTab = SidebarTab::Comments;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+
+// ---------------------------------------------------------------------------
+// Page style: LibreOffice's dialog, for the caret's section (or all).
+
+// Breaks shown (or not): the pages drawn again.
+void DocumentView::ApplyShowBreaks() {
+  if (!m_Flow || !m_Worker)
+    return;
+  {
+    std::unique_lock pause = m_Worker->Pause();
+    m_Flow->SetShowBreaks(m_ShowBreaks);
+  }
+  m_Cache->Invalidate();
+  m_Sidebar.InvalidatePages();
+}
+
+// The dialog's settings, as the document has them now.
+bool DocumentView::ReadPageStyle() {
+  if (!m_Flow || !IsWriting())
+    return false;
+  if (!m_FlowCursor)
+    m_FlowCursor = FlowCursor{};
+  DocumentCore::PageSetup setup;
+  {
+    std::unique_lock pause = m_Worker->Pause();
+    if (!m_Flow->GetPageSetup(m_FlowCursor->Caret, setup))
+      return false;
+  }
+  m_PageStyle.Setup = m_PageStyle.Was = setup;
+  m_PageStyle.Restart = setup.NumberStart > 0;
+  m_PageStyle.Start = std::max(setup.NumberStart, 1);
+  m_PageStyle.Version = GetChangeVersion();
+  return true;
+}
+
+void DocumentView::OpenPageStyle() {
+  if (ReadPageStyle())
+    m_PageStyle.Requested = true;
+}
+
+void DocumentView::DrawPageStyleDialog() {
+  using DocumentCore::PageNumberFormat;
+  using DocumentCore::PageNumberPlace;
+  using DocumentCore::PageNumberText;
+  using DocumentCore::TextAlign;
+  PageStyleDialog &d = m_PageStyle;
+  if (d.Requested) {
+    d.Requested = false;
+    ImGui::OpenPopup("Page Style##flow");
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                          ImVec2(0.5f, 0.5f));
+  if (!ImGui::BeginPopupModal("Page Style##flow", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    return;
+  if (!m_FlowCursor || !IsWriting()) {
+    ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return;
+  }
+  // The document changed under it (undone, say): what it shows is read again.
+  if (d.Version != GetChangeVersion())
+    ReadPageStyle();
+  DocumentCore::PageSetup &s = d.Setup;
+  const float font = ImGui::GetFontSize();
+  const float field = font * 9.0f;
+  // Inches, shown; points, kept.
+  auto inches = [&](const char *label, float &points, float most) {
+    float value = points / 72.0f;
+    ImGui::SetNextItemWidth(field);
+    if (ImGui::InputFloat(label, &value, 0.1f, 0.5f, "%.2f in"))
+      points = std::clamp(value, 0.0f, most) * 72.0f;
+  };
+  ImGui::BeginChild("##page-style-tabs", ImVec2(font * 36.0f, font * 21.0f));
+  if (ImGui::BeginTabBar("##page-style")) {
+    if (ImGui::BeginTabItem("Page")) {
+      const bool landscape = s.Width > s.Height;
+      const float shortSide = std::min(s.Width, s.Height), longSide = std::max(s.Width, s.Height);
+      const char *current = "Custom";
+      for (const PaperSize &size : PaperSizes)
+        if (std::fabs(size.Width - shortSide) < 2 && std::fabs(size.Height - longSide) < 2)
+          current = size.Name;
+      ImGui::SeparatorText("Paper");
+      ImGui::SetNextItemWidth(field);
+      if (ImGui::BeginCombo("Format", current)) {
+        for (const PaperSize &size : PaperSizes) {
+          const std::string label = std::string(size.Name) + "  (" + size.Detail + ")";
+          if (ImGui::Selectable(label.c_str(), !std::strcmp(current, size.Name))) {
+            s.Width = landscape ? size.Height : size.Width;
+            s.Height = landscape ? size.Width : size.Height;
+          }
+        }
+        ImGui::EndCombo();
+      }
+      inches("Width", s.Width, 44.0f);
+      inches("Height", s.Height, 44.0f);
+      bool portrait = !landscape;
+      if (ImGui::RadioButton("Portrait", portrait) && landscape)
+        std::swap(s.Width, s.Height);
+      ImGui::SameLine();
+      if (ImGui::RadioButton("Landscape", !portrait) && !landscape)
+        std::swap(s.Width, s.Height);
+      ImGui::SeparatorText("Margins");
+      const float column = ImGui::GetCursorPosX() + field + font * 6.0f;
+      inches("Top", s.Top, 10.0f);
+      ImGui::SameLine(column);
+      inches("Bottom", s.Bottom, 10.0f);
+      inches("Left", s.Left, 10.0f);
+      ImGui::SameLine(column);
+      inches("Right", s.Right, 10.0f);
+      ImGui::SeparatorText("Breaks");
+      if (ImGui::Checkbox("Show page and section breaks", &m_ShowBreaks))
+        ApplyShowBreaks();
+      ImGui::SetItemTooltip("A dashed line where each break is, on screen only (added from "
+                            "Insert > Page Break or Section Break)");
+      ImGui::EndTabItem();
+    }
+    // A header's and footer's tabs: the same, but for which.
+    auto headerTab = [&](bool footer) {
+      bool &on = footer ? s.Footer : s.Header;
+      ImGui::Checkbox(footer ? "Footer on" : "Header on", &on);
+      ImGui::SetItemTooltip(footer ? "Turning it off deletes every page's footer"
+                                   : "Turning it off deletes every page's header");
+      ImGui::BeginDisabled(!on);
+      bool sameSides = !s.EvenOddDifferent;
+      if (ImGui::Checkbox("Same content on left and right pages", &sameSides))
+        s.EvenOddDifferent = !sameSides;
+      ImGui::SetItemTooltip("Off: even pages have a header and footer of their own");
+      bool sameFirst = !s.FirstPageDifferent;
+      if (ImGui::Checkbox("Same content on first page", &sameFirst))
+        s.FirstPageDifferent = !sameFirst;
+      ImGui::SetItemTooltip("Off: the first page has a header and footer of its own");
+      inches(footer ? "From the bottom edge" : "From the top edge",
+             footer ? s.FooterDistance : s.HeaderDistance, 10.0f);
+      ImGui::EndDisabled();
+      ImGui::Spacing();
+      ImGui::TextDisabled("Pages on both sides, and the first page,\nare set for headers and footers together.");
+      ImGui::TextDisabled("Double click a page's top or bottom margin\nto type in its header or footer.");
+    };
+    if (ImGui::BeginTabItem("Header")) {
+      headerTab(false);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Footer")) {
+      headerTab(true);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Page Numbers")) {
+      ImGui::SeparatorText("Position");
+      int place = static_cast<int>(s.Numbers);
+      ImGui::RadioButton("None", &place, 0);
+      ImGui::SameLine();
+      ImGui::RadioButton("In the header", &place, 1);
+      ImGui::SameLine();
+      ImGui::RadioButton("In the footer", &place, 2);
+      s.Numbers = static_cast<PageNumberPlace>(place);
+      ImGui::BeginDisabled(s.Numbers == PageNumberPlace::None);
+      int align = s.NumbersAlign == TextAlign::Left ? 0 : s.NumbersAlign == TextAlign::Right ? 2 : 1;
+      ImGui::RadioButton("Left", &align, 0);
+      ImGui::SameLine();
+      ImGui::RadioButton("Centre", &align, 1);
+      ImGui::SameLine();
+      ImGui::RadioButton("Right", &align, 2);
+      s.NumbersAlign = align == 0 ? TextAlign::Left : align == 2 ? TextAlign::Right : TextAlign::Center;
+      const char *texts[] = {"1", "Page 1", "Page 1 of 9"};
+      int text = static_cast<int>(s.NumbersText);
+      ImGui::SetNextItemWidth(field);
+      if (ImGui::Combo("Text", &text, texts, 3))
+        s.NumbersText = static_cast<PageNumberText>(text);
+      ImGui::Checkbox("Show on first page", &s.NumbersOnFirstPage);
+      ImGui::EndDisabled();
+      ImGui::SeparatorText("Numbering");
+      const char *formats[] = {"1, 2, 3", "i, ii, iii", "I, II, III", "a, b, c", "A, B, C"};
+      int format = static_cast<int>(s.NumberFormat);
+      ImGui::SetNextItemWidth(field);
+      if (ImGui::Combo("Format", &format, formats, 5))
+        s.NumberFormat = static_cast<PageNumberFormat>(format);
+      ImGui::Checkbox("Start at", &d.Restart);
+      ImGui::SameLine();
+      ImGui::BeginDisabled(!d.Restart);
+      ImGui::SetNextItemWidth(field);
+      ImGui::InputInt("##start", &d.Start);
+      d.Start = std::clamp(d.Start, 1, 100000);
+      ImGui::EndDisabled();
+      ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+  }
+  ImGui::EndChild();
+  ImGui::Separator();
+  ImGui::Checkbox("Whole document", &d.Everywhere);
+  ImGui::SetItemTooltip("Off: only this section's page size, margins and numbering change "
+                        "(headers, footers and page numbers are the whole document's)");
+  auto apply = [&]() {
+    DocumentCore::PageSetup setup = s;
+    setup.NumberStart = d.Restart ? d.Start : 0;
+    const TextPosition from = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+    const TextPosition to = std::max(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+    const bool everywhere = d.Everywhere;
+    const bool ok = FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+      return flow.SetPageSetup(from, to, everywhere, setup, error);
+    });
+    FlowCaretChanged();
+    // A header (or footer) turned on is empty: the caret goes in it, to
+    // type there.
+    if (ok && ((s.Header && !d.Was.Header) || (s.Footer && !d.Was.Footer))) {
+      const bool footer = !(s.Header && !d.Was.Header);
+      const TextPosition at = m_FlowCursor ? m_FlowCursor->Caret : TextPosition{};
+      TextPosition caret = at;
+      if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+            return flow.GoToHeader(at, footer, caret, error);
+          }))
+        m_FlowCursor = FlowCursor{caret, caret};
+      FlowCaretChanged();
+    }
+    // What it is now (a header turned on for numbers, say).
+    std::unique_lock pause = m_Worker->Pause();
+    if (m_FlowCursor)
+      m_Flow->GetPageSetup(m_FlowCursor->Caret, s);
+    d.Was = s;
+    d.Version = GetChangeVersion();
+    return ok;
+  };
+  if (ImGui::Button("OK") && apply())
+    ImGui::CloseCurrentPopup();
+  ImGui::SameLine();
+  if (ImGui::Button("Apply"))
+    apply();
   ImGui::SameLine();
   if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
     ImGui::CloseCurrentPopup();

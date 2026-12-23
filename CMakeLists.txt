@@ -36,3 +36,5 @@ add_subdirectory(vendor/nativefiledialog-extended)
 
 add_subdirectory(Sepia)
 
+add_subdirectory(Tests/Stress)
+

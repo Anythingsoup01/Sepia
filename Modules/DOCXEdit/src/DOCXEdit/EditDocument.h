@@ -94,6 +94,8 @@ public:
 
   // Notes, headers and footers, fields (EditNotes.cpp).
   bool InsertNote(TextPosition at, bool endnote, TextPosition &caret, std::string &error);
+  bool DeleteNote(TextPosition at, bool onlyEmpty, TextPosition &caret, std::string &error);
+  void ShowBreaks(bool on) { m_ShowBreaks = on; }
   bool GoToHeader(TextPosition at, bool footer, TextPosition &caret, std::string &error);
   bool InsertField(TextPosition from, TextPosition to, DocumentCore::FlowField what,
                    TextPosition &caret, std::string &error);
@@ -119,6 +121,55 @@ public:
                           TextPosition &caret, std::string &error);
   // The body's w:sectPr elements, a section's each, in order.
   std::vector<xmlNode *> SectionElements();
+  // copyFrom: a header (or footer) part whose content (and pictures' links)
+  // the new one starts with; empty for one empty paragraph.
+  xmlNode *MakeHeader(uint32_t section, bool footer, int kind, std::string &error,
+                      const std::string &copyFrom = {});
+  std::vector<uint32_t> StoryParagraphs(int32_t story) const;
+  void PageNumbersOf(uint32_t section, DocumentCore::PageSetup &out) const;
+  void AddPageNumber(xmlNode *root, bool footer, DocumentCore::TextAlign align,
+                     DocumentCore::PageNumberText text);
+  bool SetSetting(const char *name, bool on, std::string &error);
+  void FillPageNumber(xmlNode *sdt, DocumentCore::PageNumberText text);
+
+  // Comments and tracked changes (EditReview.cpp).
+public:
+  bool GetChanges(std::vector<DocumentCore::FlowChange> &out);
+  bool IsTrackingChanges() const { return m_Tracking; }
+  bool SetTrackChanges(bool on, const std::string &author, std::string &error);
+  bool ResolveChanges(TextPosition from, TextPosition to, bool accept, bool all, uint32_t &count,
+                      std::string &error);
+  bool GetComments(std::vector<DocumentCore::FlowComment> &out);
+  bool AddComment(TextPosition from, TextPosition to, const std::string &text,
+                  const std::string &author, std::string &error);
+  bool SetCommentText(uint32_t index, const std::string &text, std::string &error);
+  bool DeleteComment(uint32_t index, std::string &error);
+  // Tables of contents (EditContents.cpp).
+  bool InsertContents(TextPosition at, TextPosition &caret, std::string &error);
+  bool UpdateContents(uint32_t &count, std::string &error);
+
+private:
+  // A new w:id (and, for a change, its author and date) on n.
+  void Stamp(xmlNode *n, bool change = true);
+  long NextId();
+  std::string Now() const;
+  // Text put in between TrackOpen and TrackClose wrapped in a w:ins.
+  void WrapTracked(xmlNode *paragraph);
+  void MarkDeleted(DOCX::Paragraph &p, uint32_t from, uint32_t to);
+  void MarkDeletedNode(xmlNode *child, xmlNode *paragraph); // A run's child
+  void MarkParagraph(xmlNode *paragraph, bool inserted);    // Its mark
+  bool Resolve(xmlNode *n, bool accept);
+  std::vector<int64_t> EditableOf(); // Each body paragraph's in m_Editable, or -1
+  // Each TOC field's result made again; numbers: the pages it shows.
+  bool BuildContents(uint32_t &count, std::string &numbers, std::string &error);
+  void SettleContents(std::string numbers);
+  std::map<uint32_t, std::string> PageNumbers(); // Body paragraph to its page, as shown
+  static std::vector<xmlNode *> Elements(xmlNode *near, const std::string &xml);
+  bool m_Tracking = false; // Edits are tracked changes
+  bool m_Plain = false;    // Inside an edit that's being tracked: made plainly
+  std::string m_Author = "Sepia";
+  long m_NextMarkId = 0;
+public:
 
   uint64_t GetStepCount() const { return m_Steps; }
   bool CanUndo() const { return !m_Undo.empty(); }
@@ -155,6 +206,7 @@ private:
   // The part a paragraph's XML is in ("word/header1.xml").
   std::string PartOf(const xmlNode *element) const;
   void Commit(bool newStep);
+  void DropOrphanNotes(); // Notes whose marks this step deleted
   void Abandon(bool newStep); // Undoes a step that failed or changed nothing
   void Exchange(Step &step);  // Swaps the step's parts with the document's
   static void FreeStep(Step &step);
@@ -172,6 +224,7 @@ private:
   uint32_t StoryStart(uint32_t k) const;
   uint32_t StoryEnd(uint32_t k) const;
   void FindEditable(); // m_Editable and m_Stories, after reading
+  TextPosition MoveIn(TextPosition from, DocumentCore::CaretMove move, float x); // Move's, before page numbers
   // Where a byte of an editable paragraph is on the pages.
   struct Where {
     uint32_t Page = 0;
