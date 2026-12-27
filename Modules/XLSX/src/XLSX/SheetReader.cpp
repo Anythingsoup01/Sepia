@@ -5,6 +5,7 @@
 #include "XLSX/Workbook.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,12 @@ std::string Decoded(std::string_view s) {
   std::string out;
   out.reserve(s.size());
   for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '<' && s.compare(i, 9, "<![CDATA[") == 0) { // As it is
+      const size_t end = std::min(s.find("]]>", i), s.size());
+      out.append(s.substr(i + 9, end - i - 9));
+      i = end + 2;
+      continue;
+    }
     if (s[i] == '\r') {
       if (i + 1 >= s.size() || s[i + 1] != '\n')
         out += '\n';
@@ -329,13 +336,16 @@ void Workbook::ReadSettings(Sheet &sheet, const xmlNode *root) {
         w.Width = static_cast<float>(pixels(*width) * 0.75);
       if (Flag(c, "customWidth", false) || Flag(c, "hidden", false))
         sheet.FixedColumns.emplace_back(w.First, w.Last);
-      if (Flag(c, "hidden", false))
+      if (Flag(c, "hidden", false)) {
+        sheet.Unseen.push_back({w.First, w.Last, w.Width > 0 ? w.Width : sheet.DefaultWidth});
         w.Width = 0;
+      }
       widths.push_back(w);
       if (const auto look = Whole(c, "style"); look && *look > 0)
         sheet.Columns.push_back({w.First, w.Last, static_cast<int32_t>(*look)});
     }
   std::sort(widths.begin(), widths.end(), [](const Wide &a, const Wide &b) { return a.First < b.First; });
+  std::sort(sheet.Unseen.begin(), sheet.Unseen.end(), [](const HiddenColumns &a, const HiddenColumns &b) { return a.First < b.First; });
   std::sort(sheet.Columns.begin(), sheet.Columns.end(),
             [](const ColumnLook &a, const ColumnLook &b) { return a.First < b.First; });
   uint32_t next = 0;
@@ -351,12 +361,7 @@ void Workbook::ReadSettings(Sheet &sheet, const xmlNode *root) {
   for (const xmlNode *m = Sub(Sub(root, "mergeCells"), "mergeCell"); m; m = After(m, "mergeCell"))
     if (const auto r = DocumentCore::ReadCellName(Text(m, "ref").value_or("")); r && (r->Row0 != r->Row1 || r->Column0 != r->Column1))
       sheet.Merged.push_back(*r);
-  for (uint32_t i = 0; i < sheet.Merged.size(); ++i) {
-    sheet.MergedByRow.push_back(i);
-    sheet.TallestMerge = std::max(sheet.TallestMerge, sheet.Merged[i].Row1 - sheet.Merged[i].Row0);
-  }
-  std::stable_sort(sheet.MergedByRow.begin(), sheet.MergedByRow.end(),
-                   [&](uint32_t a, uint32_t b) { return sheet.Merged[a].Row0 < sheet.Merged[b].Row0; });
+  sheet.IndexMerged();
 
   // Printing.
   PageSetup &page = sheet.Page;
@@ -453,22 +458,35 @@ void Workbook::ReadRules(Sheet &sheet, const xmlNode *root) {
   }
 }
 
-std::optional<std::string> Workbook::SheetXml(const Sheet &sheet) const {
-  auto bytes = Package.Read(sheet.Part);
-  if (!bytes)
-    return bytes;
-  // Another encoding: made this one's first.
-  if (bytes->size() > 1 && (static_cast<unsigned char>((*bytes)[0]) >= 0xFE || (*bytes)[1] == 0)) {
-    if (xmlDoc *doc = DOCX::Parse(*bytes)) {
-      xmlChar *out = nullptr;
-      int size = 0;
-      xmlDocDumpMemoryEnc(doc, &out, &size, "UTF-8");
-      if (out)
-        bytes->assign(reinterpret_cast<const char *>(out), static_cast<size_t>(size));
-      xmlFree(out);
-      xmlFreeDoc(doc);
+void MakeUtf8(std::string &xml) {
+  if (xml.size() < 2)
+    return;
+  bool other = static_cast<unsigned char>(xml[0]) >= 0xFE || xml[1] == 0;
+  // Said at its start: <?xml version="1.0" encoding="ISO-8859-1"?>
+  if (const size_t end = xml.compare(0, 5, "<?xml") == 0 ? xml.find("?>") : std::string::npos; end != std::string::npos) {
+    if (size_t at = xml.find("encoding", 5); at < end && (at = xml.find_first_of("\"'", at)) < end) {
+      std::string name = xml.substr(at + 1, xml.find(xml[at], at + 1) - at - 1);
+      std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      other |= name != "UTF-8" && name != "UTF8" && name != "US-ASCII";
     }
   }
+  if (!other)
+    return;
+  if (xmlDoc *doc = DOCX::Parse(xml)) {
+    xmlChar *out = nullptr;
+    int size = 0;
+    xmlDocDumpMemoryEnc(doc, &out, &size, "UTF-8");
+    if (out)
+      xml.assign(reinterpret_cast<const char *>(out), static_cast<size_t>(size));
+    xmlFree(out);
+    xmlFreeDoc(doc);
+  }
+}
+
+std::optional<std::string> Workbook::SheetXml(const Sheet &sheet) const {
+  auto bytes = Package.Read(sheet.Part);
+  if (bytes)
+    MakeUtf8(*bytes);
   return bytes;
 }
 
@@ -497,9 +515,7 @@ void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
     ReadRules(sheet, root);
     ReadValidations(sheet, root);
     sheet.Protected = Flag(Sub(root, "sheetProtection"), "sheet", false);
-    if (const xmlNode *filter = Sub(root, "autoFilter"); Sub(filter, "filterColumn"))
-      if (const auto where = DocumentCore::ReadCellName(Text(filter, "ref").value_or("")))
-        sheet.Filtered.push_back(*where);
+    ReadFilter(sheet, Sub(root, "autoFilter"));
     Measure(sheet, measured);
     for (const xmlNode *l = Sub(Sub(root, "hyperlinks"), "hyperlink"); l; l = After(l, "hyperlink")) {
       const auto where = DocumentCore::ReadCellName(Text(l, "ref").value_or(""));
@@ -602,6 +618,31 @@ void Workbook::PlaceRows(Sheet &sheet) {
     }
   }
   sheet.Down.SizeFrom(next, sheet.DefaultHeight);
+}
+
+void Workbook::ReadFilter(Sheet &sheet, const xmlNode *filter) {
+  const auto where = DocumentCore::ReadCellName(Text(filter, "ref").value_or(""));
+  if (!where || !Sub(filter, "filterColumn"))
+    return;
+  FilteredRows rows{*where, {}};
+  for (const xmlNode *f = Sub(filter, "filterColumn"); f; f = After(f, "filterColumn"))
+    rows.Columns.push_back(where->Column0 + static_cast<uint32_t>(std::max(0l, Whole(f, "colId").value_or(0))));
+  sheet.Filtered.push_back(std::move(rows));
+}
+
+void Workbook::PlaceAll(Sheet &sheet) {
+  sheet.UsedRows = sheet.UsedColumns = 0;
+  PlaceRows(sheet);
+  for (const Table &t : sheet.Tables) {
+    sheet.UsedRows = std::max(sheet.UsedRows, t.Where.Row1 + 1);
+    sheet.UsedColumns = std::max(sheet.UsedColumns, t.Where.Column1 + 1);
+  }
+  sheet.Objects.clear();
+  for (const auto &[id, rel] : Package.RelationshipsOf(sheet.Part))
+    if (rel.Type == "drawing" && !rel.External) {
+      ReadDrawing(sheet, rel.Target);
+      break;
+    }
 }
 
 // Where the rows are, those with no height of their own as tall as what's

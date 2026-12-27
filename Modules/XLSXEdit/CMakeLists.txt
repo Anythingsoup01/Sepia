@@ -2,19 +2,27 @@ add_library(XLSXEditModule SHARED)
 
 set_property(TARGET XLSXEditModule PROPERTY CXX_STANDARD 20)
 target_sources(XLSXEditModule PRIVATE
+src/XLSXEdit/Arrange.cpp
 src/XLSXEdit/BookWriter.cpp
 src/XLSXEdit/CellEdit.cpp
+src/XLSXEdit/Format.cpp
+src/XLSXEdit/Moves.cpp
+src/XLSXEdit/Parts.cpp
+src/XLSXEdit/Reshape.cpp
 src/XLSXEdit/SheetWriter.cpp
 src/XLSXEdit/XLSXEditModule.cpp
 src/XLSXEdit/XLSXTemplates.cpp
 src/XLSXEdit/BookWriter.h
 src/XLSXEdit/CellEdit.h
+src/XLSXEdit/Moves.h
+src/XLSXEdit/Parts.h
 src/XLSXEdit/SheetWriter.h
 src/XLSXEdit/XLSXEditDocument.h
 src/XLSXEdit/XLSXTemplates.h
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/Calculate.cpp
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/Dates.cpp
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/FormulaParse.cpp
+${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/FunctionList.cpp
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/Functions.cpp
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/Input.cpp
 ${PROJECT_SOURCE_DIR}/Modules/XLSX/src/XLSX/Looks.cpp

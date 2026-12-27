@@ -48,6 +48,8 @@ public:
   // A row as tall as what's in it asks for, unless someone chose; grown
   // only, or shrunk too. True if it changed (PlaceRows is to be called).
   bool FitRow(uint32_t sheet, uint32_t row, bool shrink);
+  // A sheet that was added, read from its part.
+  void ReadSheet(Sheet &sheet) { m_Book.ReadSheet(sheet, m_Measuring); }
   // How wide (in points) a column has to be to show a cell's number.
   double WidthFor(uint32_t sheet, const Cell &cell);
   // Formulas the file had no values for: worked out when it was opened.

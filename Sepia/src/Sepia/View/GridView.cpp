@@ -61,6 +61,10 @@ void GridView::Detach() {
   m_Hovered.reset();
   m_Dragging = false;
   m_Typing.reset();
+  m_Sizing.reset();
+  m_Filling.reset();
+  m_Naming.reset();
+  m_DraggedTab.reset();
   m_Message.clear();
 }
 
@@ -126,7 +130,7 @@ void GridView::Selected() {
   m_Choices.clear();
   m_HasList = false;
   if (m_Edit)
-    m_Choices = m_Edit->GetChoices(m_Sheet, s.Anchor, m_HasList);
+    m_Choices = m_Edit->GetChoices(m_Sheet, s.Anchor, m_HasList), m_Style = m_Edit->GetStyle(m_Sheet, s.Anchor);
   m_Totals = one || (merged && *merged == s.Range) ? DocumentCore::GridTotals{} : m_Grid.GetTotals(m_Sheet, s.Range);
 }
 
@@ -440,8 +444,23 @@ void GridView::DrawChosen(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, i
     draw->AddRectFilled(ImVec2(a.x, c.y), ImVec2(c.x, d.y), ChosenFill);
     draw->AddRectFilled(ImVec2(d.x, c.y), ImVec2(b.x, d.y), ChosenFill);
   }
+  if (m_Copied && m_Copied->Sheet == s.Info.Id) {
+    ImVec2 c, d;
+    box(m_Copied->Range, c, d);
+    DrawDashed(draw, c, d, IM_COL32(60, 120, 215, 255));
+  }
+  if (m_Filling) {
+    ImVec2 c, d;
+    box(*m_Filling, c, d);
+    draw->AddRect(c, d, IM_COL32(33, 135, 80, 170), 0, 0, 2.0f);
+  }
   // Inside the edge where the part begins, so it isn't cut off there.
   draw->AddRect(ImVec2(std::max(a.x - 1, min.x), std::max(a.y - 1, min.y)), b, ChosenEdge, 0, 0, 2.0f);
+  // To fill others from them: a square at their corner.
+  if (m_Edit && !m_Typing && s.Range.Row1 + 1 < s.Info.Rows.GetCount() && s.Range.Column1 + 1 < s.Info.Columns.GetCount()) {
+    draw->AddRectFilled(ImVec2(b.x - 5, b.y - 5), ImVec2(b.x + 3, b.y + 3), IM_COL32_WHITE);
+    draw->AddRectFilled(ImVec2(b.x - 4, b.y - 4), ImVec2(b.x + 2, b.y + 2), ChosenEdge);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -471,6 +490,7 @@ void GridView::Draw(float &zoom, float unitsPerPoint) {
   const float tabs = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
   DrawCells(zoom, unitsPerPoint, ImGui::GetContentRegionAvail().y - tabs);
   DrawTabs();
+  DrawSort();
 }
 
 // Which cell it is, to type another in, and what's in it.
@@ -507,6 +527,18 @@ void GridView::DrawBar() {
   ImGui::SetItemTooltip("Type a cell to go to, such as B12 or A1:D8");
   ImGui::SameLine();
   if (m_Edit) {
+    // To leave what's typed, to put it in, and to look for a function.
+    const bool typing = m_Typing.has_value();
+    if (Widgets::IconButton(Icons::X, "Leave the cell as it was (Esc)", false, typing))
+      CancelTyping();
+    ImGui::SameLine(0.0f, 0.0f);
+    if (Widgets::IconButton(Icons::Check, "Put it in the cell (Enter)", false, typing))
+      CommitTyping();
+    ImGui::SameLine(0.0f, 0.0f);
+    if (Widgets::IconButton(Icons::SquareFunction, "Look for a function, and put it in"))
+      OpenFunctions();
+    DrawFunctions(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f));
+    ImGui::SameLine();
     // To type in as well as the cell. On a line of its own, one that has
     // more than one is typed in its cell.
     const bool here = m_Typing && (m_Typing->InBar || m_Typing->Sheet != m_Sheet);
@@ -662,6 +694,81 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   const bool overButton = m_HasList && !m_Typing && overCells && mouse.x >= cellMax.x && mouse.x < cellMax.x + button &&
                           mouse.y >= cellMax.y - button - 1 && mouse.y < cellMax.y;
   bool pressed = inside && !overButton && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  // A heading's edge sizes its row or column: twice, to what's in it.
+  if (m_Edit && !m_Typing && !m_Dragging && !m_Filling && !m_Sizing && overColumns != overRows) {
+    const CellRef at = cellAt(mouse);
+    if (const auto edge = EdgeUnder(overRows, mouse, overRows ? at.Row : at.Column)) {
+      ImGui::SetMouseCursor(overRows ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+      if (std::exchange(pressed, false)) {
+        ImGui::SetWindowFocus();
+        const GridAxis &axis = overRows ? info.Rows : info.Columns;
+        m_Sizing = Sizing{overRows, *edge, (overRows ? mouse.y : mouse.x) - LineAt(overRows, *edge + 1), axis.SizeOf(*edge)};
+        m_Press = mouse;
+      }
+    }
+  }
+  // All of those chosen, if it's one of several whole ones that are.
+  auto sized = [&](bool rows, uint32_t index) {
+    const bool whole = rows ? s.Range.Column0 == 0 && s.Range.Column1 == lastC : s.Range.Row0 == 0 && s.Range.Row1 == lastR;
+    const uint32_t first = rows ? s.Range.Row0 : s.Range.Column0, last = rows ? s.Range.Row1 : s.Range.Column1;
+    return whole && index >= first && index <= last ? std::pair(first, last) : std::pair(index, index);
+  };
+  if (m_Sizing) {
+    Sizing &z = *m_Sizing;
+    ImGui::SetMouseCursor(z.Rows ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
+    const float at = (z.Rows ? mouse.y : mouse.x) - z.Grab, moved = z.Rows ? mouse.y - m_Press.y : mouse.x - m_Press.x;
+    if (std::fabs(moved) >= 2)
+      z.Size = std::max(0.0f, (at - LineAt(z.Rows, z.Index)) / m_Scale);
+    const Sizing now = z;
+    const auto [first, last] = sized(now.Rows, now.Index);
+    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      m_Sizing.reset();
+      SizeLines(now.Rows, first, last, 0);
+    } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      m_Sizing.reset();
+      const float before = (now.Rows ? info.Rows : info.Columns).SizeOf(now.Index);
+      if (now.Size < 1 && before >= 1)
+        Make([&](DocumentCore::IGridEdit &edit, std::string &why) { return edit.ShowLines(m_Sheet, now.Rows, first, last, false, why); });
+      else if (std::fabs(now.Size - before) * m_Scale >= 1)
+        SizeLines(now.Rows, first, last, now.Size);
+    }
+  }
+  // The square at the chosen cells' corner fills others from them.
+  const ImVec2 corner(LineAt(false, s.Range.Column1 + 1), LineAt(true, s.Range.Row1 + 1));
+  const bool overHandle = m_Edit && !m_Typing && !m_Dragging && !m_Sizing && !overButton && overCells && s.Range.Row1 < lastR && s.Range.Column1 < lastC &&
+                          std::fabs(mouse.x - corner.x + 1) <= 5 && std::fabs(mouse.y - corner.y + 1) <= 5;
+  if (overHandle || m_Filling)
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  if (overHandle && pressed) {
+    pressed = false;
+    ImGui::SetWindowFocus();
+    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+      FillDown();
+    else
+      m_Filling = s.Range, m_Press = mouse;
+  }
+  if (m_Filling) {
+    auto past = [](float at, float low, float high) { return at < low ? at - low : at > high ? at - high : 0.0f; };
+    s.X = std::max(0.0, s.X + past(mouse.x, m_Press.x >= m_CellsMin.x ? m_CellsMin.x : -1e9f, m_CellsMax.x) * io.DeltaTime * 10.0f / m_Scale);
+    s.Y = std::max(0.0, s.Y + past(mouse.y, m_Press.y >= m_CellsMin.y ? m_CellsMin.y : -1e9f, m_CellsMax.y) * io.DeltaTime * 10.0f / m_Scale);
+    const CellRef at = cellAt(ImVec2(std::min(mouse.x, m_CellsMax.x - 1), std::min(mouse.y, m_CellsMax.y - 1)));
+    // One way only: the one it's been dragged farther.
+    const CellRange &from = s.Range;
+    const float down = at.Row > from.Row1 ? mouse.y - corner.y : at.Row < from.Row0 ? LineAt(true, from.Row0) - mouse.y : 0.0f;
+    const float along = at.Column > from.Column1 ? mouse.x - corner.x : at.Column < from.Column0 ? LineAt(false, from.Column0) - mouse.x : 0.0f;
+    CellRange to = from;
+    if (down > 0 && down >= along)
+      to.Row0 = std::min(to.Row0, at.Row), to.Row1 = std::max(to.Row1, at.Row);
+    else if (along > 0)
+      to.Column0 = std::min(to.Column0, at.Column), to.Column1 = std::max(to.Column1, at.Column);
+    m_Filling = to;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      m_Filling.reset();
+    } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+      m_Filling.reset();
+      FillTo(to, !io.KeyCtrl); // (Ctrl: only copies)
+    }
+  }
   if (inside && overButton && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
     m_OpenList = true;
   const bool pointing = pressed && m_Typing && CanPoint();
@@ -800,14 +907,24 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     draw->AddLine(ImVec2(min.x, m_GridMin.y - 0.5f), ImVec2(m_CellsMax.x, m_GridMin.y - 0.5f), HeadingLine);
     draw->AddLine(ImVec2(m_GridMin.x - 0.5f, min.y), ImVec2(m_GridMin.x - 0.5f, m_CellsMax.y), HeadingLine);
   }
+  if (m_Sizing) {
+    // Where the edge would be, and how far that is.
+    const float at = std::floor(LineAt(m_Sizing->Rows, m_Sizing->Index) + m_Sizing->Size * m_Scale) - 0.5f;
+    const ImU32 colour = IM_COL32(33, 135, 80, 255);
+    if (m_Sizing->Rows)
+      draw->AddLine(ImVec2(min.x, at), ImVec2(m_CellsMax.x, at), colour, 1.5f);
+    else
+      draw->AddLine(ImVec2(at, min.y), ImVec2(at, m_CellsMax.y), colour, 1.5f);
+    ImGui::SetTooltip("%s: %.0f pixels", m_Sizing->Rows ? "Height" : "Width", m_Sizing->Size / 0.75f);
+  }
   FinishTiles();
-  if (m_Typing && !m_Typing->InBar && m_Typing->Sheet == m_Sheet)
+  if (m_Typing && m_Typing->Sheet == m_Sheet)
     DrawTypingInCell(m_GridMin, m_CellsMax);
   else if (!m_Typing)
     DrawChoices(m_GridMin, m_CellsMax);
 
   // A comment, or where a link goes, beside the cell.
-  if (overCells && !m_Dragging && !m_Typing && !overButton) {
+  if (overCells && !m_Dragging && !m_Typing && !overButton && !m_Filling && !m_Sizing && !overHandle) {
     const CellRef at = cellAt(mouse);
     if (!m_Hovered || !(*m_Hovered == at)) {
       m_Hovered = at;
@@ -838,27 +955,25 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
 
   if (inside && !m_Typing && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     const CellRef at = cellAt(mouse);
-    if (overCells && !s.Range.Contains(at))
-      Select(at, at, false);
-    ImGui::OpenPopup("##cells");
+    if (overCells) {
+      if (!s.Range.Contains(at))
+        Select(at, at, false);
+      ImGui::OpenPopup("##cells");
+    } else if (overColumns != overRows) {
+      if (overRows && !(s.Range.Column0 == 0 && s.Range.Column1 == lastC && at.Row >= s.Range.Row0 && at.Row <= s.Range.Row1))
+        Select({at.Row, 0}, {at.Row, lastC}, false);
+      else if (overColumns && !(s.Range.Row0 == 0 && s.Range.Row1 == lastR && at.Column >= s.Range.Column0 && at.Column <= s.Range.Column1))
+        Select({0, at.Column}, {lastR, at.Column}, false);
+      m_MenuRows = overRows;
+      ImGui::OpenPopup("##lines");
+    }
+  }
+  if (ImGui::BeginPopup("##lines")) {
+    DrawCellMenu(m_MenuRows);
+    ImGui::EndPopup();
   }
   if (ImGui::BeginPopup("##cells")) {
-    if (m_Edit && ImGui::MenuItem("Cut", "Ctrl+X")) {
-      ImGui::SetClipboardText(GetSelectedText().c_str());
-      ClearCells();
-    }
-    if (ImGui::MenuItem("Copy", "Ctrl+C"))
-      ImGui::SetClipboardText(GetSelectedText().c_str());
-    if (m_Edit) {
-      const char *held = ImGui::GetClipboardText();
-      if (ImGui::MenuItem("Paste", "Ctrl+V", false, held && *held))
-        Paste(held);
-      if (ImGui::MenuItem("Clear", "Del"))
-        ClearCells();
-      ImGui::Separator();
-    }
-    if (ImGui::MenuItem("Select All", "Ctrl+A"))
-      SelectAll();
+    DrawCellMenu(std::nullopt);
     if (!m_Current.Uri.empty() || m_Current.Target) {
       ImGui::Separator();
       if (ImGui::MenuItem("Open Link"))
@@ -937,66 +1052,6 @@ void GridView::HandleKeys() {
   }
 }
 
-// The sheets, as tabs under the cells.
-void GridView::DrawTabs() {
-  const ImGuiStyle &style = ImGui::GetStyle();
-  if (Widgets::IconButton(Icons::List, "All sheets"))
-    ImGui::OpenPopup("##sheets");
-  std::optional<uint32_t> chosenInMenu;
-  if (ImGui::BeginPopup("##sheets")) {
-    for (uint32_t i = 0; i < m_Sheets.size(); ++i) {
-      if (m_Sheets[i].Info.Hidden)
-        continue;
-      ImGui::PushID(static_cast<int>(i));
-      if (ImGui::MenuItem(m_Sheets[i].Info.Name.c_str(), nullptr, i == m_Sheet))
-        chosenInMenu = i;
-      ImGui::PopID();
-    }
-    ImGui::EndPopup();
-  }
-  ImGui::SameLine();
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-  ImGui::BeginChild("##tabs", ImVec2(-Widgets::EdgePadding, ImGui::GetFrameHeight()), ImGuiChildFlags_None,
-                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_HorizontalScrollbar |
-                        ImGuiWindowFlags_NoNav);
-  ImGui::PopStyleVar();
-  // The wheel goes along them, when there are more than fit.
-  if (ImGui::IsWindowHovered())
-    if (const float wheel = ImGui::GetIO().MouseWheel + ImGui::GetIO().MouseWheelH; wheel != 0.0f)
-      ImGui::SetScrollX(ImGui::GetScrollX() - wheel * ImGui::GetFontSize() * 4.0f);
-  ImDrawList *draw = ImGui::GetWindowDrawList();
-  bool first = true;
-  uint32_t chosen = chosenInMenu.value_or(m_Sheet);
-  for (uint32_t i = 0; i < m_Sheets.size(); ++i) {
-    const DocumentCore::GridSheet &info = m_Sheets[i].Info;
-    if (info.Hidden)
-      continue;
-    if (!std::exchange(first, false))
-      ImGui::SameLine(0.0f, 2.0f);
-    ImGui::PushID(static_cast<int>(i));
-    const ImVec2 text = ImGui::CalcTextSize(info.Name.c_str());
-    const ImVec2 size(text.x + ImGui::GetFontSize() * 1.6f, ImGui::GetFrameHeight());
-    const ImVec2 min = ImGui::GetCursorScreenPos(), max(min.x + size.x, min.y + size.y);
-    if (ImGui::InvisibleButton("##tab", size))
-      chosen = i;
-    const bool now = i == m_Sheet, hovered = ImGui::IsItemHovered();
-    if (now || hovered)
-      draw->AddRectFilled(min, max, ImGui::GetColorU32(now ? ImGuiCol_FrameBgActive : ImGuiCol_FrameBgHovered), 3.0f);
-    draw->AddText(ImVec2(min.x + (size.x - text.x) / 2, min.y + style.FramePadding.y),
-                  ImGui::GetColorU32(now ? ImGuiCol_Text : ImGuiCol_TextDisabled, now || !hovered ? 1.0f : 1.4f), info.Name.c_str());
-    if (info.TabColour >= 0)
-      draw->AddRectFilled(ImVec2(min.x + 3, max.y - 3), ImVec2(max.x - 3, max.y), Widgets::ToImColor(static_cast<uint32_t>(info.TabColour)));
-    else if (now)
-      draw->AddRectFilled(ImVec2(min.x + 3, max.y - 2), ImVec2(max.x - 3, max.y), ChosenEdge);
-    if (now && std::exchange(m_TabFollow, false))
-      ImGui::SetScrollHereX(0.5f);
-    ImGui::PopID();
-  }
-  ImGui::EndChild();
-  if (chosen != m_Sheet && m_Typing && !CanPoint() && !CommitTyping())
-    return;
-  ShowSheet(chosen);
-}
 
 void GridView::DrawTotals() {
   ImGui::AlignTextToFramePadding();

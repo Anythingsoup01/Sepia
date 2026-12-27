@@ -68,6 +68,7 @@ void DocumentView::DrawToolbar() {
     };
     const Section sections[] = {
         {ToolbarSection::Home, "Home", true},
+        {ToolbarSection::Data, "Data", m_Grid != nullptr},
         {ToolbarSection::Insert, "Insert",
          CanAddItems() || (m_Flow && (HasRichText() || HasSlides()))},
         {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
@@ -147,6 +148,9 @@ void DocumentView::DrawToolbar() {
         DrawFlowInsertSection();
       else
         DrawInsertSection();
+      break;
+    case ToolbarSection::Data:
+      DrawDataSection();
       break;
     case ToolbarSection::Table:
       DrawTableSection();
@@ -251,37 +255,116 @@ void DocumentView::DrawHomeSection() {
   DrawFormattingBar();
 }
 
-// A spreadsheet's: what's put in cells.
+// A spreadsheet's: the text tools every document has, then what's cells' own.
 void DocumentView::DrawGridSection() {
-  if (Widgets::IconLabelButton(Icons::Hash, "Sum",
+  using DocumentCore::GridFormat;
+  const DocumentCore::GridStyle style = m_Grid->GetStyle();
+  auto format = [&](auto fill) {
+    GridFormat f;
+    fill(f);
+    m_Grid->Format(f);
+  };
+  ImGui::BeginDisabled(!m_Grid->CanEdit());
+  DrawTextTools({style.Text, [&](const DocumentCore::TextFormat &t) { format([&](GridFormat &f) { f.Text = t; }); },
+                 [&] { format([&](GridFormat &f) { f.Clear = true; }); }, "Clear formatting: plain cells, what's in them kept", true});
+  Widgets::Separator();
+  const std::optional<TextAlign> now = style.Usual ? std::nullopt : std::optional(style.Text.Align);
+  DrawAlignTools(now, [&](TextAlign align) {
+    // (Again, and it's as what's in the cell usually is.)
+    format([&](GridFormat &f) { now == align ? void(f.AlignUsual = true) : void(f.Align = align); });
+  });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::ListIndentDecrease, "Decrease indent"))
+    format([&](GridFormat &f) { f.Indent = -1; });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::ListIndentIncrease, "Increase indent"))
+    format([&](GridFormat &f) { f.Indent = 1; });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::WrapText, "Wrap text: onto as many lines as it takes", style.Wrap))
+    format([&](GridFormat &f) { f.Wrap = !style.Wrap; });
+
+  // What numbers look like.
+  Widgets::Separator();
+  static constexpr struct {
+    const char *Name, *Code, *Example;
+  } numbers[] = {{"General", "General", "1234.5"},
+                 {"Number", "#,##0.00", "1,234.50"},
+                 {"Currency", "\"$\"#,##0.00", "$1,234.50"},
+                 {"Accounting", "_(\"$\"* #,##0.00_);_(\"$\"* (#,##0.00);_(\"$\"* \"-\"?\?_);_(@_)", "$ 1,234.50"},
+                 {"Percent", "0.00%", "12.50%"},
+                 {"Fraction", "# ?/?", "1/2"},
+                 {"Scientific", "0.00E+00", "1.23E+03"},
+                 {"Date", "m/d/yyyy", "3/14/2026"},
+                 {"Long Date", "[$-409]dddd, mmmm d, yyyy", "Saturday, March 14, 2026"},
+                 {"Time", "h:mm AM/PM", "1:30 PM"},
+                 {"Text", "@", "As it's typed"}};
+  const char *name = "Custom";
+  for (const auto &n : numbers)
+    if (style.Number == n.Code)
+      name = n.Name;
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.5f);
+  if (ImGui::BeginCombo("##number-format", name, ImGuiComboFlags_HeightLargest)) {
+    for (const auto &n : numbers) {
+      if (ImGui::Selectable(n.Name, name == n.Name, 0, ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f)))
+        format([&](GridFormat &f) { f.Number = n.Code; });
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s", n.Example);
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("What numbers and dates look like: %s", style.Number.c_str());
+  ImGui::SameLine(0.0f, 4.0f);
+  if (Widgets::IconButton(Icons::DollarSign, "Currency"))
+    format([&](GridFormat &f) { f.Number = "\"$\"#,##0.00"; });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::Percent, "Percent"))
+    format([&](GridFormat &f) { f.Number = "0%"; });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::DecimalsArrowLeft, "Fewer digits after the point"))
+    format([&](GridFormat &f) { f.Decimals = -1; });
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::DecimalsArrowRight, "More digits after the point"))
+    format([&](GridFormat &f) { f.Decimals = 1; });
+  ImGui::EndDisabled();
+}
+
+// What's worked out, sorted, put in and taken out.
+void DocumentView::DrawDataSection() {
+  ImGui::BeginDisabled(!m_Grid->CanEdit());
+  if (Widgets::IconLabelButton(Icons::Sigma, "Sum",
                                "Add up the numbers above the cell, or left of it; with several rows chosen, "
                                "each column under them"))
     m_Grid->InsertSum();
   ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::List, "Function", "Put a function in a formula"))
-    ImGui::OpenPopup("##functions");
-  if (ImGui::BeginPopup("##functions")) {
-    const auto &functions = m_Grid->GetFunctions();
-    for (size_t i = 0; i < functions.size();) {
-      const std::string &group = functions[i].Group;
-      size_t end = i;
-      while (end < functions.size() && functions[end].Group == group)
-        ++end;
-      if (ImGui::BeginMenu(group.c_str())) {
-        for (size_t k = i; k < end; ++k) {
-          if (ImGui::MenuItem(functions[k].Name.c_str()))
-            m_Grid->InsertFunction(functions[k].Name);
-          ImGui::SetItemTooltip("%s\n%s", functions[k].Use.c_str(), functions[k].About.c_str());
-        }
-        ImGui::EndMenu();
-      }
-      i = end;
+  if (Widgets::IconLabelButton(Icons::SquareFunction, "Function", "Look for a function, and put it in the cell"))
+    m_Grid->OpenFunctions();
+  Widgets::Separator();
+  if (Widgets::IconButton(Icons::ArrowDownAZ, "Sort the rows by this column, A to Z, smallest first"))
+    m_Grid->Sort(false);
+  ImGui::SameLine();
+  if (Widgets::IconButton(Icons::ArrowDownZA, "Sort the rows by this column, Z to A, largest first"))
+    m_Grid->Sort(true);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::ArrowDownUp, "Sort", "Sort by up to three columns"))
+    m_Grid->OpenSort();
+  Widgets::Separator();
+  for (const bool rows : {true, false}) {
+    const char *menu = rows ? "##row-menu" : "##column-menu";
+    if (Widgets::IconLabelButton(rows ? Icons::Rows3 : Icons::Columns3, rows ? "Rows" : "Columns",
+                                 rows ? "Put rows in, take them out, hide them" : "Put columns in, take them out, hide them"))
+      ImGui::OpenPopup(menu);
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopup(menu)) {
+      m_Grid->DrawLinesMenu(rows);
+      ImGui::EndPopup();
     }
-    ImGui::EndPopup();
+    if (rows)
+      ImGui::SameLine();
   }
   Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::Eraser, "Clear", "Empty the chosen cells (Delete)", false, !m_Grid->IsTyping()))
     m_Grid->ClearCells();
+  ImGui::EndDisabled();
 }
 
 // Insert: things put on pages. Tables and forms will join them.

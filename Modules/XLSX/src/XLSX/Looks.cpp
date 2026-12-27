@@ -99,30 +99,81 @@ Font Workbook::FontOf(const xmlNode *n) const {
   return f;
 }
 
-uint16_t Workbook::LookLike(uint16_t base, std::optional<uint32_t> format, bool wrap) {
+void LookEdit::Apply(Font &f) const {
+  f.Bold = Bold.value_or(f.Bold);
+  f.Italic = Italic.value_or(f.Italic);
+  f.Strike = Strike.value_or(f.Strike);
+  f.Underline = Underline.value_or(f.Underline);
+  f.Script = Script.value_or(f.Script);
+  f.Family = Family.value_or(f.Family);
+  f.Size = Size.value_or(f.Size);
+  f.Colour = Colour.value_or(f.Colour);
+}
+
+uint16_t Workbook::LookLike(uint16_t base, const LookEdit &change) {
   const size_t own = Looks.size() - MadeLooks.size();
-  MadeLook wanted{base, format, wrap};
+  MadeLook wanted{base, change};
   if (base >= own) {
+    // What was made of the same one, and this.
     wanted = MadeLooks[base - own];
-    if (format)
-      wanted.Format = format;
-    wanted.Wrap |= wrap;
+    LookEdit &is = wanted.Is;
+    auto take = [](auto &to, const auto &from) {
+      if (from)
+        to = from;
+    };
+    take(is.Format, change.Format), take(is.Wrap, change.Wrap), take(is.Bold, change.Bold), take(is.Italic, change.Italic);
+    take(is.Strike, change.Strike), take(is.Underline, change.Underline), take(is.Indent, change.Indent), take(is.Script, change.Script);
+    take(is.Family, change.Family), take(is.Size, change.Size), take(is.Colour, change.Colour), take(is.Back, change.Back), take(is.H, change.H);
   }
+  // (What it is already isn't a change.)
+  const Look &from = Looks[wanted.Base];
+  LookEdit &is = wanted.Is;
+  auto drop = [](auto &to, const auto &was) {
+    if (to && *to == was)
+      to.reset();
+  };
+  drop(is.Format, from.FormatId), drop(is.Wrap, from.Wrap), drop(is.Bold, from.Text.Bold), drop(is.Italic, from.Text.Italic);
+  drop(is.Strike, from.Text.Strike), drop(is.Underline, from.Text.Underline), drop(is.Indent, from.Indent), drop(is.Script, from.Text.Script);
+  drop(is.Family, from.Text.Family), drop(is.Size, from.Text.Size), drop(is.Colour, from.Text.Colour), drop(is.H, from.H);
+  if (from.Back.Density == 0 && from.Back.Stops.empty())
+    drop(is.Back, from.Back.Colour);
+  if (is == LookEdit())
+    return wanted.Base;
   for (size_t i = 0; i < MadeLooks.size(); ++i)
     if (MadeLooks[i] == wanted)
       return static_cast<uint16_t>(own + i);
   if (Looks.size() >= 65000)
     return base;
-  Look look = Looks[base];
-  if (format) {
-    const auto code = m_Codes.find(*format);
-    look.Format = FormatOf(code != m_Codes.end() ? code->second : NumberFormat::BuiltIn(*format));
-    look.FormatId = *format;
+  Look look = from;
+  if (is.Format) {
+    const auto code = m_Codes.find(*is.Format);
+    look.Format = FormatOf(code != m_Codes.end() ? code->second : NumberFormat::BuiltIn(*is.Format));
+    look.FormatId = *is.Format;
   }
-  look.Wrap |= wrap;
+  look.Wrap = is.Wrap.value_or(look.Wrap);
+  is.Apply(look.Text);
+  if (is.Back)
+    look.Back = Fill{*is.Back, -1, 0, {}, 0};
+  look.H = is.H.value_or(look.H);
+  look.Indent = is.Indent.value_or(look.Indent);
   Looks.push_back(std::move(look));
-  MadeLooks.push_back(wanted);
+  MadeLooks.push_back(std::move(wanted));
   return static_cast<uint16_t>(Looks.size() - 1);
+}
+
+uint32_t Workbook::FormatIdOf(const std::string &code) {
+  if (code == "General")
+    return 0;
+  for (const auto &[id, is] : m_Codes)
+    if (is == code)
+      return static_cast<uint32_t>(id);
+  for (uint32_t id = 1; id < 50; ++id)
+    if (!m_Codes.count(id) && NumberFormat::BuiltIn(id) == code)
+      return id;
+  const uint32_t id = static_cast<uint32_t>(std::max(163l, m_Codes.empty() ? 0l : m_Codes.rbegin()->first)) + 1;
+  m_Codes[id] = code;
+  MadeFormats[id] = code;
+  return id;
 }
 
 uint32_t Workbook::FormatOf(const std::string &code) {

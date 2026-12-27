@@ -976,44 +976,17 @@ void DocumentView::FlowBreak(DocumentCore::FlowBreak what) {
   FlowCaretChanged();
 }
 
-void DocumentView::DrawRichToolbar() {
+// How text looks, whatever it's in: a document's, a slide's, or cells'.
+void DocumentView::DrawTextTools(const TextTools &tools) {
   using DocumentCore::TextFormat;
   using DocumentCore::TextScript;
-  // With shapes chosen on a slide, all their text.
-  const bool ready = IsWriting() && (m_FlowCursor.has_value() || ShowChosenStyle());
-  const DocumentCore::FlowStyle &style = m_FlowStyle;
+  const DocumentCore::FlowStyle &style = tools.Style;
   auto format = [&](uint32_t set, auto fill) {
     TextFormat f;
     f.Set = set;
     fill(f);
-    FlowFormat(f);
+    tools.Format(f);
   };
-
-  ImGui::BeginDisabled(!ready);
-  // The paragraph's style, from the document's own; slides have none.
-  if (!HasSlides()) {
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                        ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
-    if (ImGui::BeginCombo("##paragraph-style", style.Style.c_str(),
-                          ImGuiComboFlags_HeightLargest)) {
-      if (ImGui::IsWindowAppearing()) {
-        std::unique_lock pause = m_Worker->Pause();
-        m_ParagraphStyles = m_Flow->GetParagraphStyles();
-      }
-      for (const std::string &name : m_ParagraphStyles)
-        if (ImGui::Selectable(name.c_str(), name == style.Style)) {
-          FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
-            return flow.SetParagraphStyle(a, b, name, error);
-          });
-        }
-      if (m_ParagraphStyles.empty())
-        ImGui::TextDisabled("The document has no styles");
-      ImGui::EndCombo();
-    }
-    ImGui::SetItemTooltip("The paragraph's style: headings make the contents");
-    ImGui::SameLine(0.0f, 6.0f);
-  }
 
   // The font and its size.
   std::string font = style.Font;
@@ -1025,7 +998,7 @@ void DocumentView::DrawRichToolbar() {
   ImGui::InputFloat("##rich-size", &typed, 0.0f, 0.0f, "%g");
   if (ImGui::IsItemDeactivatedAfterEdit() && typed != style.Size)
     format(TextFormat::SetSize, [&](TextFormat &f) { f.Size = std::clamp(typed, 1.0f, 1638.0f); });
-  ImGui::SetItemTooltip("Font size, in points (Ctrl+[ and Ctrl+] for smaller and larger)");
+  ImGui::SetItemTooltip("%s", tools.Cells ? "Font size, in points" : "Font size, in points (Ctrl+[ and Ctrl+] for smaller and larger)");
   ImGui::SameLine(0.0f, 0.0f);
   ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(0, 0, 0, 0));
   if (ImGui::ArrowButton("##rich-sizes", ImGuiDir_Down))
@@ -1056,13 +1029,13 @@ void DocumentView::DrawRichToolbar() {
     format(TextFormat::SetStrike, [&](TextFormat &f) { f.Strike = !style.Strike; });
   ImGui::SameLine();
   const bool super = style.Script == TextScript::Superscript;
-  if (Widgets::IconButton(Icons::Superscript, "Superscript (Ctrl+Shift+=)", super))
+  if (Widgets::IconButton(Icons::Superscript, tools.Cells ? "Superscript" : "Superscript (Ctrl+Shift+=)", super))
     format(TextFormat::SetScript, [&](TextFormat &f) {
       f.Script = super ? TextScript::Normal : TextScript::Superscript;
     });
   ImGui::SameLine();
   const bool sub = style.Script == TextScript::Subscript;
-  if (Widgets::IconButton(Icons::Subscript, "Subscript (Ctrl+=)", sub))
+  if (Widgets::IconButton(Icons::Subscript, tools.Cells ? "Subscript" : "Subscript (Ctrl+=)", sub))
     format(TextFormat::SetScript, [&](TextFormat &f) {
       f.Script = sub ? TextScript::Normal : TextScript::Subscript;
     });
@@ -1076,41 +1049,85 @@ void DocumentView::DrawRichToolbar() {
         f.Color = m_RichColor;
     });
   ImGui::SameLine(0.0f, 4.0f);
-  if (Widgets::ColorButton("##rich-highlight", Icons::Highlighter, "Highlight",
-                           m_RichHighlight, RichHighlights, "No Highlight", &none))
+  // (A cell's highlight is all of it.)
+  uint32_t &back = tools.Cells ? m_CellFill : m_RichHighlight;
+  if (tools.Cells ? Widgets::ColorButton("##cell-fill", Icons::PaintBucket, "Fill colour", back, CellShadings, "No Fill", &none)
+                  : Widgets::ColorButton("##rich-highlight", Icons::Highlighter, "Highlight", back, RichHighlights, "No Highlight", &none))
     format(TextFormat::SetHighlight, [&](TextFormat &f) {
       if (!none)
-        f.Highlight = m_RichHighlight;
+        f.Highlight = back;
     });
   ImGui::SameLine(0.0f, 4.0f);
-  if (Widgets::IconButton(Icons::RemoveFormatting,
-                          "Clear formatting: the text looks as its paragraph's style "
-                          "says (Ctrl+Space)")) {
-    FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
-      return flow.ClearFormatting(a, b, error);
-    });
-  }
+  if (Widgets::IconButton(Icons::RemoveFormatting, tools.ClearTip))
+    tools.Clear();
+}
 
-  // The paragraph.
-  Widgets::Separator();
+void DocumentView::DrawAlignTools(std::optional<TextAlign> now, const std::function<void(TextAlign)> &align) {
+  const bool cells = m_Grid != nullptr;
   const struct {
     const char *Icon;
     TextAlign Align;
     const char *Tip;
-  } aligns[] = {{Icons::AlignLeft, TextAlign::Left, "Align left (Ctrl+L)"},
+  } aligns[] = {{Icons::AlignLeft, TextAlign::Left, cells ? "Align left" : "Align left (Ctrl+L)"},
                 {Icons::AlignCenter, TextAlign::Center, "Centre"},
-                {Icons::AlignRight, TextAlign::Right, "Align right (Ctrl+R)"},
-                {Icons::AlignJustify, TextAlign::Justify, "Justify (Ctrl+J)"}};
-  bool firstAlign = true;
-  for (const auto &align : aligns) {
-    if (!std::exchange(firstAlign, false))
+                {Icons::AlignRight, TextAlign::Right, cells ? "Align right" : "Align right (Ctrl+R)"},
+                {Icons::AlignJustify, TextAlign::Justify, cells ? "Justify" : "Justify (Ctrl+J)"}};
+  bool first = true;
+  for (const auto &a : aligns) {
+    if (!std::exchange(first, false))
       ImGui::SameLine();
-    if (Widgets::IconButton(align.Icon, align.Tip, style.Align == align.Align)) {
-      FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
-        return flow.SetAlignment(a, b, align.Align, error);
-      });
-    }
+    if (Widgets::IconButton(a.Icon, a.Tip, now == a.Align))
+      align(a.Align);
   }
+}
+
+void DocumentView::DrawRichToolbar() {
+  using DocumentCore::TextFormat;
+  // With shapes chosen on a slide, all their text.
+  const bool ready = IsWriting() && (m_FlowCursor.has_value() || ShowChosenStyle());
+  const DocumentCore::FlowStyle &style = m_FlowStyle;
+
+  ImGui::BeginDisabled(!ready);
+  // The paragraph's style, from the document's own; slides have none.
+  if (!HasSlides()) {
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
+    if (ImGui::BeginCombo("##paragraph-style", style.Style.c_str(),
+                          ImGuiComboFlags_HeightLargest)) {
+      if (ImGui::IsWindowAppearing()) {
+        std::unique_lock pause = m_Worker->Pause();
+        m_ParagraphStyles = m_Flow->GetParagraphStyles();
+      }
+      for (const std::string &name : m_ParagraphStyles)
+        if (ImGui::Selectable(name.c_str(), name == style.Style)) {
+          FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
+            return flow.SetParagraphStyle(a, b, name, error);
+          });
+        }
+      if (m_ParagraphStyles.empty())
+        ImGui::TextDisabled("The document has no styles");
+      ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("The paragraph's style: headings make the contents");
+    ImGui::SameLine(0.0f, 6.0f);
+  }
+
+  DrawTextTools({style, [this](const TextFormat &f) { FlowFormat(f); },
+                 [&] {
+                   FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
+                     return flow.ClearFormatting(a, b, error);
+                   });
+                 },
+                 "Clear formatting: the text looks as its paragraph's style says (Ctrl+Space)"});
+
+  // The paragraph.
+  Widgets::Separator();
+  DrawAlignTools(style.Align, [&](TextAlign align) {
+    FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
+      return flow.SetAlignment(a, b, align, error);
+    });
+  });
   Widgets::Separator();
   auto list = [&](ParagraphKind kind) {
     const ParagraphKind to = style.Kind == kind ? ParagraphKind::Body : kind;

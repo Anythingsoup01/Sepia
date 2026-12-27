@@ -56,7 +56,17 @@ public:
   void Paste(const std::string &text);
   void InsertSum();
   void InsertFunction(const std::string &name);
-  const std::vector<DocumentCore::GridFunction> &GetFunctions() const { return m_Functions; }
+  void OpenFunctions(); // To look for one, from the bar
+
+  // The chosen cells, rows and columns (GridViewArrange.cpp).
+  const DocumentCore::GridStyle &GetStyle() const { return m_Style; }
+  void Format(const DocumentCore::GridFormat &format);
+  void Copy(bool cut);
+  void PasteHeld(DocumentCore::GridPaste what = DocumentCore::GridPaste::All); // Of what was copied
+  void Fill(bool down); // From their first row, or column
+  void Sort(bool descending);
+  void OpenSort(); // By several columns
+  void DrawLinesMenu(bool rows);
 
   // Everything between the toolbar and the status bar. zoom changes with
   // Ctrl and the wheel; scale is the pixels to a point at zoom 1.
@@ -130,6 +140,7 @@ private:
     uint32_t PointedSheet = 0;
     DocumentCore::CellRef PointAnchor, PointActive;
     int Hint = 0; // Of the functions offered
+    bool Browsing = false; // Going through all of them, from only "="
     bool NoHints = false;
   };
 
@@ -139,6 +150,8 @@ private:
   void HandleTyping(); // Its keys, before its box is drawn
   bool DrawTyping(const char *id, std::string &text, bool multiline, ImVec2 size, ImGuiInputTextFlags flags = 0);
   void DrawTypingInCell(ImVec2 min, ImVec2 max);
+  bool HintsAll() const; // Nothing but "=" is there yet: they're all offered
+  void TakeHint(const DocumentCore::GridFunction &function, int from);
   void DrawHints(ImVec2 below); // Under the box: functions, how one's used
   void DrawReferences(ImDrawList *draw, const std::function<void(const DocumentCore::CellRange &, ImVec2 &, ImVec2 &)> &box);
   bool CanPoint() const; // Whether choosing cells now would name them
@@ -151,6 +164,23 @@ private:
   void DrawMessage(ImVec2 below);
   // A cell's place on screen, the whole of one that's merged.
   void CellBox(DocumentCore::CellRef cell, ImVec2 &min, ImVec2 &max) const;
+  // A change made, once what's being typed is in: false if it couldn't be,
+  // and says why. show goes to where it was.
+  bool Make(const Change &change, bool show = false);
+  static void DrawDashed(ImDrawList *draw, ImVec2 a, ImVec2 b, ImU32 colour);
+  void FillTo(const DocumentCore::CellRange &to, bool series);
+  void FillDown();
+  void DrawSort();
+  void InsertLines(bool rows, bool after);
+  void DeleteLines(bool rows);
+  void ShowLines(bool rows, bool shown);
+  void SizeLines(bool rows, uint32_t first, uint32_t last, float size); // 0 fits
+  void DrawCellMenu(std::optional<bool> lines); // Of cells, or of whole rows or columns
+  float LineAt(bool rows, uint32_t index) const;
+  std::optional<uint32_t> EdgeUnder(bool rows, ImVec2 mouse, uint32_t under) const;
+  bool NameSheet(uint32_t sheet, const std::string &name);
+  void StartNaming(uint32_t sheet);
+  void DrawFunctions(ImVec2 below);
   void DrawBar();
   void DrawCells(float &zoom, float unitsPerPoint, float height);
   void DrawTabs();
@@ -215,6 +245,40 @@ private:
   char m_ChoiceFilter[128] = {};
   std::string m_Message; // Why a change wasn't made
   double m_MessageUntil = 0;
+
+  DocumentCore::GridStyle m_Style; // The active cell's
+  struct Copied {
+    std::string Text; // As the clipboard has it
+    uint32_t Sheet = 0; // Its id
+    DocumentCore::CellRange Range;
+    bool Cut = false;
+  };
+  std::optional<Copied> m_Copied;
+  struct Sizing { // The edge of a row's or column's heading, being dragged
+    bool Rows = false;
+    uint32_t Index = 0;
+    float Grab = 0; // From the edge to the mouse
+    float Size = 0; // Now, in points
+  };
+  std::optional<Sizing> m_Sizing;
+  std::optional<DocumentCore::CellRange> m_Filling; // What the handle's been dragged over
+  bool m_CanPaste = false; // While the cells' menu is open
+  bool m_MenuRows = false; // Which headings' menu is open
+  struct SortDialog {
+    DocumentCore::CellRange Range;
+    bool Headings = false;
+    std::vector<std::string> Names; // Of its columns, in its first row
+    std::pair<int, bool> Keys[3] = {{-1, false}, {-1, false}, {-1, false}}; // And whether it's from Z to A
+  } m_Sort;
+  bool m_OpenSort = false;
+  std::optional<uint32_t> m_Naming, m_DraggedTab; // Sheets' ids
+  bool m_NamingStarts = false;
+  char m_SheetName[128] = {};
+  bool m_OpenFunctions = false;
+  char m_FunctionFilter[64] = {};
+  std::string m_FunctionGroup;
+  int m_FunctionAt = 0;
+  int m_HintShown = -1; // The one last scrolled to
 
   std::shared_ptr<SearchJob> m_Search;
   std::vector<DocumentCore::GridMatch> m_Matches;

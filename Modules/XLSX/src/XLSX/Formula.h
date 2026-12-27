@@ -121,6 +121,7 @@ bool IsKnownElsewhere(const std::string &name);
 struct FunctionInfo {
   const char *Group, *Name, *Use, *About;
 };
-const std::vector<FunctionInfo> &CommonFunctions(); // For a menu of them
+const std::vector<FunctionInfo> &FunctionList(); // Every one, by kind (FunctionList.cpp)
+std::vector<std::string> FunctionNames();             // Of those worked out
 
 } // namespace XLSX

@@ -34,6 +34,8 @@ between-horizontal-start between-vertical-start panel-top panel-bottom
 file-sliders replace list-tree hash text-quote pilcrow rectangle-vertical rectangle-horizontal
 file-diff check-check message-square-plus copy-plus square-plus
 shapes bring-to-front send-to-back align-vertical-justify-center
+plus percent sigma square-function arrow-down-a-z arrow-down-z-a arrow-down-up
+decimals-arrow-left decimals-arrow-right dollar-sign rows-3 columns-3
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

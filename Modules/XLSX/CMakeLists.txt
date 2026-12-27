@@ -6,6 +6,7 @@ src/XLSX/Calculate.cpp
 src/XLSX/Dates.cpp
 src/XLSX/Exports.cpp
 src/XLSX/FormulaParse.cpp
+src/XLSX/FunctionList.cpp
 src/XLSX/Functions.cpp
 src/XLSX/Input.cpp
 src/XLSX/Looks.cpp

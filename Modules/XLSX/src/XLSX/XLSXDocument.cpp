@@ -84,9 +84,10 @@ uint32_t XLSXDocument::GetPageCount() const {
 }
 
 void XLSXDocument::CellsChanged() {
-  for (auto &sheet : m_Facts)
-    for (RuleFacts &facts : sheet)
-      facts = RuleFacts();
+  m_Facts.assign(m_Book.Sheets.size(), {});
+  for (size_t i = 0; i < m_Facts.size(); ++i)
+    m_Facts[i].resize(m_Book.Sheets[i].Rules.size());
+  m_Rules.clear();
   m_Charts.clear();
   m_Held.clear();
   m_FindKnown.clear();
@@ -172,6 +173,7 @@ GridSheet XLSXDocument::GetSheet(uint32_t index) {
     return out;
   const Sheet &s = m_Book.Sheets[index];
   out.Name = s.Name;
+  out.Id = s.Id;
   out.Hidden = s.Hidden;
   out.TabColour = s.TabColour;
   out.Headings = s.Headings && !s.Chart;

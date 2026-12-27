@@ -824,7 +824,7 @@ void XLSXDocument::Draw(const Canvas &c, uint32_t sheet) {
 // Over the cells
 
 const XLSXDocument::KeptChart &XLSXDocument::ChartIn(uint32_t sheet, const std::string &part) {
-  const auto [it, isNew] = m_Charts.try_emplace(part);
+  const auto [it, isNew] = m_Charts.try_emplace(std::to_string(m_Book.Sheets[sheet].Id) + "/" + part);
   KeptChart &kept = it->second;
   if (!isNew)
     return kept;

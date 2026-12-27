@@ -511,7 +511,7 @@ void DocumentView::DrawTextSelection(ImDrawList *drawList,
 
 void DocumentView::CopySelection() {
   if (m_Grid) {
-    ImGui::SetClipboardText(m_Grid->GetSelectedText().c_str());
+    m_Grid->Copy(false);
     return;
   }
   if (HasFlowSelection()) {

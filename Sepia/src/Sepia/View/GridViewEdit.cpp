@@ -40,12 +40,72 @@ void GridView::SetEditor(DocumentCore::IGridEdit *edit, Editor editor) {
 }
 
 bool GridView::NeedsFrame() const {
-  return m_Dragging || IsSearching() || m_TypingEnded || (m_Typing && (m_Typing->Focus || m_Typing->Replaced)) || !m_Message.empty();
+  return m_Dragging || m_Sizing || m_Filling || m_DraggedTab || IsSearching() || m_TypingEnded || (m_Typing && (m_Typing->Focus || m_Typing->Replaced)) || !m_Message.empty();
 }
 
 void GridView::Refresh() {
-  for (uint32_t i = 0; i < m_Sheets.size() && i < m_Grid.GetSheetCount(); ++i)
-    m_Sheets[i].Info = m_Grid.GetSheet(i);
+  // The sheets there are now, each as it was left wherever it's been moved.
+  std::vector<Sheet> now;
+  const uint32_t shown = m_Sheets[m_Sheet].Info.Id;
+  bool same = m_Grid.GetSheetCount() == m_Sheets.size();
+  std::vector<std::optional<uint32_t>> places(m_Sheets.size()); // Where each has gone
+  for (uint32_t i = 0; i < m_Grid.GetSheetCount(); ++i) {
+    Sheet sheet;
+    DocumentCore::GridSheet info = m_Grid.GetSheet(i);
+    const auto was = std::find_if(m_Sheets.begin(), m_Sheets.end(), [&](const Sheet &s) { return s.Info.Id == info.Id; });
+    if (was != m_Sheets.end()) {
+      const uint32_t before = static_cast<uint32_t>(was - m_Sheets.begin());
+      places[before] = i;
+      same &= before == i;
+      sheet = *was;
+    } else {
+      same = false;
+      sheet.Range = info.Selected;
+      sheet.Anchor = sheet.Active = {sheet.Range.Row0, sheet.Range.Column0};
+    }
+    sheet.Info = std::move(info);
+    now.push_back(std::move(sheet));
+  }
+  if (now.empty())
+    return;
+  m_Sheets = std::move(now);
+  if (!same) {
+    // What's kept by sheets' places.
+    m_Sheet = std::min(places[m_Sheet].value_or(m_Sheet), static_cast<uint32_t>(m_Sheets.size() - 1));
+    std::erase_if(m_Back, [&](auto &b) {
+      const auto to = std::get<0>(b) < places.size() ? places[std::get<0>(b)] : std::nullopt;
+      std::get<0>(b) = to.value_or(0);
+      return !to;
+    });
+    m_Matches.clear();
+    m_Match = -1;
+    m_SearchFrom = {m_Sheet, Now().Active};
+    m_Tiles.clear();
+    m_Bytes = 0;
+    m_TabFollow = true;
+  }
+  if (Now().Info.Hidden) {
+    // The nearest that isn't.
+    for (uint32_t by = 1; by < m_Sheets.size() && Now().Info.Hidden; ++by)
+      for (const int64_t i : {int64_t(m_Sheet) + by, int64_t(m_Sheet) - by})
+        if (i >= 0 && i < int64_t(m_Sheets.size()) && !m_Sheets[static_cast<size_t>(i)].Info.Hidden) {
+          m_Sheet = static_cast<uint32_t>(i);
+          break;
+        }
+    m_TabFollow = true;
+  }
+  if (m_Sheets[m_Sheet].Info.Id != shown)
+    m_Dragging = false;
+  if (m_Copied && m_Copied->Cut)
+    m_Copied.reset(); // Something else was changed first, or it's been put in
+  if (m_Worker) {
+    // (Any drawn before it changed aren't what it looks like now.)
+    m_Worker->SetQueue(m_Client, {});
+    std::vector<RenderWorker::Result> old;
+    m_Worker->TakeResults(m_Client, 100000, old);
+    for (RenderWorker::Result &result : old)
+      m_Worker->Recycle(std::move(result.Bitmap));
+  }
   for (auto &[key, tile] : m_Tiles)
     tile.Stale = true;
   m_Hovered.reset();
@@ -197,6 +257,10 @@ void GridView::HandleTyping() {
   const auto hints = Hints(from);
   const int count = static_cast<int>(hints.size());
   t.Hint = count ? std::clamp(t.Hint, 0, count - 1) : 0;
+  // With only "=" there the arrows choose cells, until the list's gone into.
+  const bool all = HintsAll();
+  t.Browsing &= all;
+  const bool chosen = count && (!all || t.Browsing);
 
   if (pressed(ImGuiKey_Escape)) {
     take(ImGuiKey_Escape);
@@ -221,6 +285,8 @@ void GridView::HandleTyping() {
         SetText(std::move(text), t.Caret + 1);
       } else if (io.KeyCtrl) {
         CommitTyping(true);
+      } else if (t.Browsing) {
+        TakeHint(*hints[static_cast<size_t>(t.Hint)], from);
       } else {
         leave(io.KeyShift ? -1 : 1, 0, false);
       }
@@ -228,11 +294,8 @@ void GridView::HandleTyping() {
     }
   if (pressed(ImGuiKey_Tab) && !io.KeyCtrl) {
     take(ImGuiKey_Tab);
-    if (count) {
-      const std::string name = hints[static_cast<size_t>(t.Hint)]->Name + "(";
-      std::string text = t.Text;
-      text.replace(static_cast<size_t>(from), static_cast<size_t>(t.Caret - from), name);
-      SetText(std::move(text), from + static_cast<int>(name.size()));
+    if (chosen) {
+      TakeHint(*hints[static_cast<size_t>(t.Hint)], from);
     } else {
       leave(0, io.KeyShift ? -1 : 1, true);
     }
@@ -252,7 +315,12 @@ void GridView::HandleTyping() {
   }
   const int down = pressed(ImGuiKey_DownArrow) ? 1 : pressed(ImGuiKey_UpArrow) ? -1 : 0;
   const int right = pressed(ImGuiKey_RightArrow) ? 1 : pressed(ImGuiKey_LeftArrow) ? -1 : 0;
-  if (down && count) {
+  if (const int page = pressed(ImGuiKey_PageDown) ? 1 : pressed(ImGuiKey_PageUp) ? -1 : 0; page && count) {
+    t.Hint = std::exchange(t.Browsing, all) || !all ? std::clamp(t.Hint + page * 10, 0, count - 1) : 0;
+    t.Replaced = true;
+    return;
+  }
+  if (down && chosen) {
     t.Hint = (t.Hint + down + count) % count;
     t.Replaced = true; // The caret stays where it was
     return;
@@ -364,6 +432,19 @@ void GridView::DrawTypingInCell(ImVec2 min, ImVec2 max) {
   // Always somewhere in sight.
   const ImVec2 at(std::clamp(a.x - 1.0f, min.x, std::max(min.x, max.x - size.x)), std::clamp(a.y - 1.0f, min.y, std::max(min.y, max.y - size.y)));
   const bool night = m_Worker->IsNight();
+  if (m_Typing->InBar) {
+    // Typed above: only shown here.
+    ImDrawList *draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(at.x + size.x, at.y + size.y);
+    draw->PushClipRect(min, max, true);
+    draw->AddRectFilled(at, end, night ? IM_COL32(40, 40, 40, 255) : IM_COL32_WHITE);
+    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + padding.x, at.y + padding.y),
+                  night ? IM_COL32(230, 230, 230, 255) : IM_COL32(20, 20, 20, 255), m_Typing->Text.c_str(), nullptr, width - padding.x * 2.0f);
+    draw->AddRect(ImVec2(at.x - 1, at.y - 1), ImVec2(end.x + 1, end.y + 1), IM_COL32(33, 135, 80, 255), 0, 0, 2.0f);
+    draw->PopClipRect();
+    ImGui::PopFont();
+    return;
+  }
   ImGui::SetCursorScreenPos(at);
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
   ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
@@ -393,6 +474,12 @@ std::vector<const GridFunction *> GridView::Hints(int &from) const {
   const std::string &text = m_Typing->Text;
   const int caret = std::min(m_Typing->Caret, static_cast<int>(text.size()));
   from = caret;
+  if (HintsAll()) {
+    for (const GridFunction &f : m_Functions)
+      out.push_back(&f);
+    std::sort(out.begin(), out.end(), [](const GridFunction *a, const GridFunction *b) { return a->Name < b->Name; });
+    return out;
+  }
   while (from > 1 && IsWord(text[static_cast<size_t>(from - 1)]))
     --from;
   if (from == caret || (caret < int(text.size()) && (IsWord(text[size_t(caret)]) || text[size_t(caret)] == '(')) || IsQuoted(text, from) ||
@@ -402,10 +489,17 @@ std::vector<const GridFunction *> GridView::Hints(int &from) const {
   for (const GridFunction &f : m_Functions)
     if (ImStrnicmp(f.Name.c_str(), typed.c_str(), typed.size()) == 0)
       out.push_back(&f);
-  std::stable_sort(out.begin(), out.end(), [](const GridFunction *a, const GridFunction *b) { return a->Name.size() < b->Name.size(); });
-  if (out.size() > 8)
-    out.resize(8);
+  std::stable_sort(out.begin(), out.end(), [](const GridFunction *a, const GridFunction *b) { return a->Name < b->Name; });
   return out;
+}
+
+bool GridView::HintsAll() const { return m_Typing && m_Typing->Text == "=" && m_Typing->Caret == 1; }
+
+void GridView::TakeHint(const GridFunction &function, int from) {
+  const std::string name = function.Name + "(";
+  std::string text = m_Typing->Text;
+  text.replace(static_cast<size_t>(from), static_cast<size_t>(m_Typing->Caret - from), name);
+  SetText(std::move(text), from + static_cast<int>(name.size()));
 }
 
 void GridView::DrawHints(ImVec2 below) {
@@ -444,23 +538,52 @@ void GridView::DrawHints(ImVec2 below) {
     return;
   }
   ImGui::SetNextWindowPos(below, ImGuiCond_Always);
+  // Over everything, without taking the keyboard from the box.
+  const GridFunction *taken = nullptr;
+  ImGui::SetNextWindowBgAlpha(1.0f);
   if (ImGui::Begin("##hints", nullptr,
-                   ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
-                       ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
-    for (size_t i = 0; i < hints.size(); ++i) {
-      const bool now = static_cast<int>(i) == m_Typing->Hint;
-      ImGui::TextColored(now ? ImVec4(0.55f, 0.95f, 0.7f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s", hints[i]->Name.c_str());
-      ImGui::SameLine(ImGui::GetFontSize() * 9.0f);
-      ImGui::TextDisabled("%s", hints[i]->About.c_str());
+                   ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing |
+                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
+    const float font = ImGui::GetFontSize();
+    const bool all = HintsAll();
+    if (const int count = static_cast<int>(hints.size())) {
+      const int now = all && !m_Typing->Browsing ? -1 : m_Typing->Hint;
+      const bool follow = now != m_HintShown;
+      m_HintShown = now;
+      const float line = ImGui::GetTextLineHeightWithSpacing();
+      const float room = ImGui::GetMainViewport()->WorkPos.y + ImGui::GetMainViewport()->WorkSize.y - below.y - line * 3.0f;
+      const int most = std::clamp(static_cast<int>(room / line), 4, 10);
+      ImGui::BeginChild("##offered", ImVec2(font * 36.0f, line * static_cast<float>(std::min(count, most))), ImGuiChildFlags_None, ImGuiWindowFlags_NoNav);
+      ImGuiListClipper clipper;
+      clipper.Begin(count);
+      if (follow && now >= 0)
+        clipper.IncludeItemByIndex(now);
+      while (clipper.Step())
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+          const GridFunction &f = *hints[static_cast<size_t>(i)];
+          ImGui::PushID(i);
+          if (ImGui::Selectable(f.Name.c_str(), i == now))
+            taken = &f;
+          if (follow && i == now)
+            ImGui::SetScrollHereY(0.5f);
+          ImGui::SameLine(font * 9.0f);
+          ImGui::TextDisabled("%s", f.About.c_str());
+          ImGui::PopID();
+        }
+      ImGui::EndChild();
+      if (all)
+        ImGui::TextDisabled("%d functions: type the start of one, click it, or go through them with Page Down", count);
+      else
+        ImGui::TextDisabled("Tab puts it in");
     }
-    if (!hints.empty())
-      ImGui::TextDisabled("Tab puts it in");
     if (in) {
       ImGui::TextUnformatted(in->Use.c_str());
       ImGui::TextDisabled("%s", in->About.c_str());
     }
   }
   ImGui::End();
+  if (taken)
+    TakeHint(*taken, from);
 }
 
 void GridView::DrawMessage(ImVec2 below) {
@@ -486,7 +609,11 @@ void GridView::InsertFunction(const std::string &name) {
     return;
   }
   std::string text = m_Typing->Text;
-  const int at = std::max(1, m_Typing->Caret);
+  int at = std::max(1, m_Typing->Caret);
+  // (In place of the start of a name.)
+  int from = 0;
+  if (!Hints(from).empty() && from >= 1 && from < at)
+    text.erase(static_cast<size_t>(from), static_cast<size_t>(at - from)), at = from;
   text.insert(static_cast<size_t>(at), name + "()");
   SetText(std::move(text), at + static_cast<int>(name.size()) + 1);
 }
@@ -757,16 +884,34 @@ void GridView::HandleEditKeys() {
     return;
   }
   if (io.KeyCtrl) {
-    if (pressed(ImGuiKey_V)) {
-      if (const char *held = ImGui::GetClipboardText())
-        Paste(held);
-    } else if (pressed(ImGuiKey_X)) {
-      ImGui::SetClipboardText(GetSelectedText().c_str());
-      ClearCells();
-    }
+    using DocumentCore::TextFormat;
+    auto text = [&](uint32_t what, bool TextFormat::*to, bool now) {
+      DocumentCore::GridFormat f;
+      f.Text.Set = what;
+      f.Text.*to = !now;
+      Format(f);
+    };
+    if (pressed(ImGuiKey_V))
+      PasteHeld(io.KeyShift ? DocumentCore::GridPaste::Values : DocumentCore::GridPaste::All);
+    else if (pressed(ImGuiKey_X))
+      Copy(true);
+    else if (io.KeyShift)
+      return;
+    else if (pressed(ImGuiKey_D))
+      Fill(true);
+    else if (pressed(ImGuiKey_R))
+      Fill(false);
+    else if (pressed(ImGuiKey_B))
+      text(TextFormat::SetBold, &TextFormat::Bold, m_Style.Text.Bold);
+    else if (pressed(ImGuiKey_I))
+      text(TextFormat::SetItalic, &TextFormat::Italic, m_Style.Text.Italic);
+    else if (pressed(ImGuiKey_U))
+      text(TextFormat::SetUnderline, &TextFormat::Underline, m_Style.Text.Underline);
     return;
   }
-  if (pressed(ImGuiKey_F2)) {
+  if (pressed(ImGuiKey_Escape) && m_Copied) {
+    m_Copied.reset();
+  } else if (pressed(ImGuiKey_F2)) {
     BeginTyping(m_Current.Input, true);
   } else if (pressed(ImGuiKey_Delete)) {
     ClearCells();

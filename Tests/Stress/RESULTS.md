@@ -73,6 +73,17 @@ again after changing one of its cells.
 | xlsx-B few packed | 12 000 | 39 | 0.0 (1.3) | 0.2 | 0.1 | 0.3 | 12 | 43 MB |
 | xlsx-C many packed | 4 000 000 | 1644 | 8.6 (507) | 3.3 | 1.6 | 11 | 512 | 636 MB |
 
+### Excel, rows, sheets and sorting (2026-12-27, stage 7)
+
+Optimised build, milliseconds, on the first sheet. (A's sheets have 100 000
+rows of 10 columns; C's depend on one another, so formulas are followed
+through all 4 000 000 cells.)
+
+| File | Insert a row | Delete a row | Insert a column | Sort | Fill 5000 rows | Bold 20 000 cells | Copy the sheet | Save |
+|------|-------------:|-------------:|----------------:|-----:|---------------:|------------------:|---------------:|-----:|
+| xlsx-A many rows | 6 | 4 | 58 | 845 (1 000 000 cells) | 5 | 9 | 23 | 1442 |
+| xlsx-C many packed | 1133 | 549 | 565 | 298 (260 000 cells) | 16 | 22 | 550 | 1017 |
+
 ### Worth fixing
 
 - **Word, many packed pages (tables):** each keystroke takes about a

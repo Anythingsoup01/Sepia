@@ -48,9 +48,7 @@ void Workbook::ReadExtras(Sheet &sheet) {
         t.Columns.push_back(std::move(name));
         t.ColumnIds.push_back(Whole(c, "id").value_or(0));
       }
-      if (const xmlNode *filter = Sub(root, "autoFilter"); Sub(filter, "filterColumn"))
-        if (const auto rows = DocumentCore::ReadCellName(Text(filter, "ref").value_or("")))
-          sheet.Filtered.push_back(*rows);
+      ReadFilter(sheet, Sub(root, "autoFilter"));
       t.Header = Whole(root, "headerRowCount").value_or(1) > 0;
       t.Totals = Whole(root, "totalsRowCount").value_or(0) > 0;
       const xmlNode *style = Sub(root, "tableStyleInfo");
@@ -330,13 +328,15 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
     const auto it = id ? rels.find(*id) : rels.end();
     return it == rels.end() || it->second.External ? "" : it->second.Target;
   };
-  auto place = [&](const xmlNode *marker, double &x, double &y) {
+  auto corner = [&](const xmlNode *marker) {
     auto number = [&](const char *name) { return DOCX::Number(DOCX::TextOf(Sub(marker, name))).value_or(0); };
-    const uint32_t column = static_cast<uint32_t>(std::clamp<long>(number("col"), 0, 16383));
-    const uint32_t row = static_cast<uint32_t>(std::clamp<long>(number("row"), 0, 1048575));
-    x = sheet.Along.StartOf(column) + std::clamp<double>(number("colOff") / 12700.0, 0, sheet.Along.SizeOf(column));
-    y = sheet.Down.StartOf(row) + std::clamp<double>(number("rowOff") / 12700.0, 0, sheet.Down.SizeOf(row));
-    return CellRef{row, column};
+    return Corner{static_cast<uint32_t>(std::clamp<long>(number("col"), 0, 16383)), static_cast<uint32_t>(std::clamp<long>(number("row"), 0, 1048575)),
+                  number("colOff"), number("rowOff")};
+  };
+  auto place = [&](const Corner &c, double &x, double &y) {
+    x = sheet.Along.StartOf(c.Column) + std::clamp<double>(double(c.X) / 12700.0, 0, sheet.Along.SizeOf(c.Column));
+    y = sheet.Down.StartOf(c.Row) + std::clamp<double>(double(c.Y) / 12700.0, 0, sheet.Down.SizeOf(c.Row));
+    return CellRef{c.Row, c.Column};
   };
 
   // What's in an anchor, at its box; a group's in their share of it.
@@ -383,6 +383,8 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
     } else if (name == "graphicFrame") {
       const xmlNode *data = Sub(Sub(n, "graphic"), "graphicData");
       if (const xmlNode *slicer = Sub(data, "slicer")) {
+        if (!sheet.SavedAs.empty())
+          return; // A copy has none
         box.Type = Object::Slicer;
         box.Buttons = ReadSlicer(sheet, Text(slicer, "name").value_or(""));
         if (box.Buttons)
@@ -456,13 +458,17 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
     Object box;
     const xmlNode *from = Sub(a, "from"), *to = Sub(a, "to"), *ext = Sub(a, "ext");
     CellRef last;
+    Corner start = corner(from), end = to ? corner(to) : start;
+    const std::string moves = Text(a, "editAs").value_or("twoCell");
+    if (from && AnchorNow && moves != "absolute" && !AnchorNow(sheet, start, end, to && moves == "twoCell"))
+      continue;
     if (from)
-      last = place(from, box.X, box.Y);
+      last = place(start, box.X, box.Y);
     else if (const xmlNode *pos = Sub(a, "pos"))
       box.X = Points(Whole(pos, "x")), box.Y = Points(Whole(pos, "y"));
     if (to) {
       double x = 0, y = 0;
-      last = place(to, x, y);
+      last = place(end, x, y);
       box.Width = x - box.X;
       box.Height = y - box.Y;
     } else {

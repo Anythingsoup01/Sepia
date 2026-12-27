@@ -55,7 +55,7 @@ static std::string NumberText(double v) {
   return out;
 }
 
-static std::string Name(const CellRange &r) {
+std::string RangeName(const CellRange &r) {
   const std::string first = CellName({r.Row0, r.Column0}), last = CellName({r.Row1, r.Column1});
   return first == last ? first : first + ":" + last;
 }
@@ -93,7 +93,7 @@ public:
   std::string Write() {
     m_Out.reserve(m_Xml.size() + 4096);
     Tag tag;
-    bool columnsDone = m_Changes.Widths.empty();
+    bool columnsDone = m_Changes.Columns.empty();
     while (m_Scan.Next(tag)) {
       if (tag.Closes)
         continue;
@@ -105,8 +105,16 @@ public:
       } else if (tag.Name == "sheetData") {
         SetPrefix();
         CopyTo(m_Scan.Start);
-        if (!columnsDone)
-          m_Out += "<" + m_Prefix + "cols>" + NewColumns(m_Changes.Widths) + "</" + m_Prefix + "cols>";
+        if (!columnsDone) {
+          if (std::any_of(m_Changes.Columns.begin(), m_Changes.Columns.end(), [](const auto &c) { return !c.second.Usual; })) {
+            m_Out += "<" + m_Prefix + "cols>";
+            for (const auto &[column, said] : m_Changes.Columns)
+              if (!said.Usual)
+                AddColumn(column, column, Said(said));
+            EndColumns();
+            m_Out += "</" + m_Prefix + "cols>";
+          }
+        }
         columnsDone = true;
         if (tag.Empty) {
           m_Out += "<" + m_Prefix + "sheetData>";
@@ -154,56 +162,61 @@ private:
       return;
     SetPrefix();
     CopyTo(m_Scan.Start);
-    m_Out += "<" + m_Prefix + "dimension" + Without(tag.Attributes, {"ref"}) + " ref=\"" + Name(r) + "\"" + (tag.Empty ? "/>" : ">");
+    m_Out += "<" + m_Prefix + "dimension" + Without(tag.Attributes, {"ref"}) + " ref=\"" + RangeName(r) + "\"" + (tag.Empty ? "/>" : ">");
     m_Copied = m_Scan.At();
   }
 
-  std::string NewColumns(const std::map<uint32_t, double> &widths) const {
-    std::string out;
-    for (const auto &[column, width] : widths)
-      out += "<" + m_Prefix + "col min=\"" + std::to_string(column + 1) + "\" max=\"" + std::to_string(column + 1) +
-             "\" width=\"" + NumberText(width) + "\" bestFit=\"1\" customWidth=\"1\"/>";
-    return out;
+  // <col>s in order, those alike beside each other as one.
+  void AddColumn(uint32_t first, uint32_t last, const std::string &said) {
+    if (first > last)
+      return;
+    if (!m_ColumnSaid.empty() && m_ColumnSaid == said && m_ColumnLast + 1 == first) {
+      m_ColumnLast = last;
+      return;
+    }
+    EndColumns();
+    m_ColumnFirst = first, m_ColumnLast = last, m_ColumnSaid = said;
+  }
+  void EndColumns() {
+    if (!m_ColumnSaid.empty())
+      m_Out += "<" + m_Prefix + "col min=\"" + std::to_string(m_ColumnFirst + 1) + "\" max=\"" + std::to_string(m_ColumnLast + 1) + "\"" + m_ColumnSaid + "/>";
+    m_ColumnSaid.clear();
+  }
+  static std::string Said(const SheetChanges::Column &c) {
+    return " width=\"" + NumberText(c.Width) + "\"" + (c.Look >= 0 ? " style=\"" + std::to_string(c.Look) + "\"" : "") +
+           (c.Hidden ? " hidden=\"1\"" : "") + (c.Fixed ? "" : " bestFit=\"1\"") + " customWidth=\"1\"";
   }
 
-  // <cols>, those of other widths now taken out of what they were in.
+  // <cols>, those that are otherwise now taken out of what they were in.
   void Columns() {
     SetPrefix();
     CopyTo(m_Scan.At());
-    std::map<uint32_t, double> left = m_Changes.Widths;
+    auto left = m_Changes.Columns.begin();
+    const auto end = m_Changes.Columns.end();
     Tag tag;
     while (m_Scan.Next(tag) && !(tag.Closes && tag.Name == "cols")) {
       if (tag.Name != "col" || tag.Closes)
         continue;
       const uint32_t first = static_cast<uint32_t>(std::max(1l, std::atol(std::string(tag.Get("min")).c_str()))) - 1;
       const uint32_t last = static_cast<uint32_t>(std::max(1l, std::atol(std::string(tag.Get("max")).c_str()))) - 1;
-      // New ones before it.
-      std::map<uint32_t, double> before;
-      for (auto it = left.begin(); it != left.end() && it->first < first; it = left.erase(it))
-        before.insert(*it);
-      m_Out += NewColumns(before);
-      auto inside = left.lower_bound(first);
-      if (inside == left.end() || inside->first > last) {
-        m_Copied = m_Scan.Start;
-        CopyTo(m_Scan.At());
-        continue;
-      }
-      const std::string rest = Without(tag.Attributes, {"min", "max"}), plain = Without(tag.Attributes, {"min", "max", "width", "customWidth", "bestFit"});
-      auto piece = [&](uint32_t from, uint32_t to, const std::string &more) {
-        if (from <= to)
-          m_Out += "<" + m_Prefix + "col min=\"" + std::to_string(from + 1) + "\" max=\"" + std::to_string(to + 1) + "\"" + more + "/>";
-      };
+      for (; left != end && left->first < first; ++left)
+        if (!left->second.Usual)
+          AddColumn(left->first, left->first, Said(left->second));
+      const std::string rest = Without(tag.Attributes, {"min", "max"});
+      const std::string plain = Without(tag.Attributes, {"min", "max", "width", "customWidth", "bestFit", "style", "hidden"});
       uint32_t from = first;
-      for (; inside != left.end() && inside->first <= last; inside = left.erase(inside)) {
-        if (inside->first > from)
-          piece(from, inside->first - 1, rest);
-        piece(inside->first, inside->first, plain + " width=\"" + NumberText(inside->second) + "\" bestFit=\"1\" customWidth=\"1\"");
-        from = inside->first + 1;
+      for (; left != end && left->first <= last; ++left) {
+        if (left->first > from)
+          AddColumn(from, left->first - 1, rest);
+        AddColumn(left->first, left->first, plain + Said(left->second));
+        from = left->first + 1;
       }
-      piece(from, last, rest);
-      m_Copied = m_Scan.At();
+      AddColumn(from, last, rest);
     }
-    m_Out += NewColumns(left);
+    for (; left != end; ++left)
+      if (!left->second.Usual)
+        AddColumn(left->first, left->first, Said(left->second));
+    EndColumns();
     m_Copied = m_Scan.Start;
   }
 
@@ -244,7 +257,7 @@ private:
     if (f && !formula.empty())
       m_Out += formula;
     else if (f)
-      m_Out += "<" + m_Prefix + "f" + (f->Array ? " t=\"array\" ref=\"" + Name(f->Fills) + "\"" : "") + ">" +
+      m_Out += "<" + m_Prefix + "f" + (f->Array ? " t=\"array\" ref=\"" + RangeName(f->Fills) + "\"" : "") + ">" +
                Escaped(m_Naming.Book.FormulaOf(sheet, cell), false) + "</" + m_Prefix + "f>";
     if (type && std::string_view(type) == "inlineStr")
       m_Out += "<" + m_Prefix + "is><" + m_Prefix + "t xml:space=\"preserve\">" + Escaped(m_Naming.Book.Texts[cell.Text].Text) +
@@ -255,16 +268,21 @@ private:
     m_Out += "</" + m_Prefix + "c>";
   }
 
-  static std::string HeightText(float height) { return " ht=\"" + NumberText(std::round(height * 100) / 100.0) + "\""; }
+  static std::string Said(const SheetChanges::Row &row) {
+    return (row.Look >= 0 ? " s=\"" + std::to_string(row.Look) + "\" customFormat=\"1\"" : "") +
+           (row.Height >= 0 ? " ht=\"" + NumberText(std::round(row.Height * 100) / 100.0) + "\"" : "") + (row.Hidden ? " hidden=\"1\"" : "") +
+           (row.Fixed ? " customHeight=\"1\"" : "");
+  }
 
   // Rows there are none of yet, before one.
   void NewRows(uint32_t before) {
     for (; m_Row != m_Changes.Cells.end() && m_Row->first < before; ++m_Row) {
-      if (std::none_of(m_Row->second.begin(), m_Row->second.end(), [](const auto &c) { return c.second.Now != nullptr; }))
+      const auto said = m_Changes.Rows.find(m_Row->first);
+      if (said == m_Changes.Rows.end() && std::none_of(m_Row->second.begin(), m_Row->second.end(), [](const auto &c) { return c.second.Now != nullptr; }))
         continue;
       m_Out += "<" + m_Prefix + "row r=\"" + std::to_string(m_Row->first + 1) + "\"";
-      if (const auto h = m_Changes.Heights.find(m_Row->first); h != m_Changes.Heights.end())
-        m_Out += HeightText(h->second);
+      if (said != m_Changes.Rows.end())
+        m_Out += Said(said->second);
       m_Out += ">";
       for (const auto &[column, change] : m_Row->second)
         NewCell(m_Row->first, column, change);
@@ -293,12 +311,13 @@ private:
       next = row + 1;
       CopyTo(m_Scan.Start);
       NewRows(row);
-      const auto height = m_Changes.Heights.find(row);
+      const auto said = m_Changes.Rows.find(row);
       const bool changed = m_Row != m_Changes.Cells.end() && m_Row->first == row;
-      if (!changed && height == m_Changes.Heights.end() && !r.empty())
+      if (!changed && !r.empty())
         continue;
       m_Out += "<" + m_Prefix + "row r=\"" + std::to_string(row + 1) + "\"" +
-               (height == m_Changes.Heights.end() ? Without(tag.Attributes, {"r", "spans"}) : Without(tag.Attributes, {"r", "spans", "ht"}) + HeightText(height->second));
+               (said == m_Changes.Rows.end() ? Without(tag.Attributes, {"r", "spans"})
+                                             : Without(tag.Attributes, {"r", "spans", "ht", "customHeight", "hidden", "s", "customFormat"}) + Said(said->second));
       static const std::map<uint32_t, SheetChanges::Change> none;
       const auto &cells = changed ? m_Row->second : none;
       if (changed)
@@ -373,7 +392,7 @@ private:
         const size_t open = kept.find('>');
         const std::string head = Without(formulaTag, {"ref"});
         const auto &f = m_Naming.Sheet.Formulas[change->second.Now->Formula];
-        kept = "<" + m_Prefix + "f" + head + " ref=\"" + Name(f.Fills) + "\"" + kept.substr(kept[open - 1] == '/' ? open - 1 : open);
+        kept = "<" + m_Prefix + "f" + head + " ref=\"" + RangeName(f.Fills) + "\"" + kept.substr(kept[open - 1] == '/' ? open - 1 : open);
       }
       NewCell(row, column, change->second, kept);
       ++change;
@@ -388,12 +407,105 @@ private:
   const SheetChanges &m_Changes;
   const CellNaming &m_Naming;
   Scanner m_Scan;
-  std::string m_Prefix, m_Out;
+  std::string m_Prefix, m_Out, m_ColumnSaid;
+  uint32_t m_ColumnFirst = 0, m_ColumnLast = 0;
   size_t m_Copied = 0;
   std::map<uint32_t, std::map<uint32_t, SheetChanges::Change>>::const_iterator m_Row;
 };
 
 } // namespace
+
+std::string MovedCells(std::string_view cells, const std::function<std::optional<uint32_t>(uint32_t)> &rowNow,
+                       const std::function<std::optional<uint32_t>(uint32_t)> &columnNow,
+                       const std::function<std::optional<CellRange>(const CellRange &)> &rangeNow) {
+  std::string out;
+  out.reserve(cells.size() + cells.size() / 16);
+  Scanner scan(cells);
+  size_t copied = 0;
+  auto copyTo = [&](size_t at) {
+    if (at > copied)
+      out.append(cells.substr(copied, at - copied));
+    copied = std::max(copied, at);
+  };
+  auto name = [&] { // Of the last tag, with its prefix
+    const std::string_view from = cells.substr(scan.Start + 1, 64);
+    return std::string(from.substr(0, from.find_first_of(" />\n\r\t")));
+  };
+  // To the end of an element, everything in it left out.
+  auto skip = [&](std::string_view what) {
+    Tag in;
+    while (scan.Next(in) && !(in.Closes && in.Name == what)) {
+    }
+    copied = scan.At();
+  };
+  std::vector<std::optional<uint32_t>> columns; // Where each is now
+  uint32_t row = 0, nextRow = 0, nextColumn = 0;
+  bool inRow = false;
+  Tag tag;
+  while (scan.Next(tag)) {
+    if (tag.Closes) {
+      if (tag.Name == "row")
+        inRow = false;
+      continue;
+    }
+    if (tag.Name == "row") {
+      const std::string_view r = tag.Get("r");
+      const long number = r.empty() ? long(nextRow) + 1 : std::atol(std::string(r.substr(0, 20)).c_str());
+      if (number < 1 || number > 1048576) {
+        inRow = false;
+        continue;
+      }
+      nextRow = static_cast<uint32_t>(number);
+      nextColumn = 0;
+      const auto now = rowNow(nextRow - 1);
+      copyTo(scan.Start);
+      if (!now) {
+        if (tag.Empty)
+          copied = scan.At();
+        else
+          skip("row");
+        continue;
+      }
+      row = *now;
+      inRow = !tag.Empty;
+      out += "<" + name() + " r=\"" + std::to_string(row + 1) + "\"" + Without(tag.Attributes, {"r", "spans"}) + (tag.Empty ? "/>" : ">");
+      copied = scan.At();
+    } else if (tag.Name == "c" && inRow) {
+      if (const std::string_view r = tag.Get("r"); !r.empty())
+        if (const auto at = DocumentCore::ReadCellName(std::string(r)))
+          nextColumn = at->Column0;
+        else
+          nextColumn = 16384;
+      const uint32_t was = nextColumn;
+      if (was >= 16384)
+        continue; // Past the edge: nothing sees it
+      ++nextColumn;
+      if (was >= columns.size())
+        for (uint32_t c = static_cast<uint32_t>(columns.size()); c <= was + 16; ++c)
+          columns.push_back(columnNow(c));
+      copyTo(scan.Start);
+      if (!columns[was]) {
+        if (tag.Empty)
+          copied = scan.At();
+        else
+          skip("c");
+        continue;
+      }
+      out += "<" + name() + " r=\"" + CellName({row, *columns[was]}) + "\"" + Without(tag.Attributes, {"r"}) + (tag.Empty ? "/>" : ">");
+      copied = scan.At();
+    } else if (tag.Name == "f" && inRow && tag.Get("t") == "array") {
+      const auto range = DocumentCore::ReadCellName(std::string(tag.Get("ref")));
+      const auto now = range ? rangeNow(*range) : std::nullopt;
+      if (!now)
+        continue;
+      copyTo(scan.Start);
+      out += "<" + name() + Without(tag.Attributes, {"ref"}) + " ref=\"" + RangeName(*now) + "\"" + (tag.Empty ? "/>" : ">");
+      copied = scan.At();
+    }
+  }
+  copyTo(cells.size());
+  return out;
+}
 
 std::string WriteSheet(std::string_view xml, const SheetChanges &changes, const CellNaming &naming) {
   return Writer(xml, changes, naming).Write();

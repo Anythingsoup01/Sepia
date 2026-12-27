@@ -78,6 +78,21 @@ struct Look {
   bool Locked = true; // On a protected sheet
 };
 
+// What someone made of a look that's in the file.
+struct LookEdit {
+  std::optional<uint32_t> Format; // By its number in the file
+  std::optional<bool> Wrap, Bold, Italic, Strike;
+  std::optional<uint8_t> Underline, Indent;
+  std::optional<int8_t> Script;
+  std::optional<std::string> Family;
+  std::optional<float> Size;
+  std::optional<int32_t> Colour, Back; // -1: automatic, none
+  std::optional<Across> H;
+  bool HasFont() const { return Bold || Italic || Strike || Underline || Script || Family || Size || Colour; }
+  void Apply(Font &font) const;
+  friend bool operator==(const LookEdit &, const LookEdit &) = default;
+};
+
 // What's changed by a rule or a table's style: only what it says.
 struct LookChange {
   std::optional<int32_t> Colour, Back;
@@ -133,6 +148,17 @@ struct Formula {
 struct ColumnLook {
   uint32_t First = 0, Last = 0;
   int32_t Look = -1;
+};
+
+struct HiddenColumns { // As wide as they'd be, shown
+  uint32_t First = 0, Last = 0;
+  float Width = 0;
+};
+
+// Where a drawing's corner is: a cell, and how far into it (EMU).
+struct Corner {
+  uint32_t Column = 0, Row = 0;
+  int64_t X = 0, Y = 0;
 };
 
 struct Rule { // Conditional formatting
@@ -253,6 +279,10 @@ struct Object {
   int32_t TextColour = 0;
 };
 
+struct FilteredRows : CellRange { // Some hidden by a filter
+  std::vector<uint32_t> Columns; // That it looks at
+};
+
 struct PageSetup {
   float Width = 612, Height = 792; // Points, as printed
   float Left = 50.4f, Right = 50.4f, Top = 54, Bottom = 54, Header = 21.6f, Footer = 21.6f;
@@ -268,6 +298,8 @@ struct PageSetup {
 
 struct Sheet {
   std::string Name, Part;
+  uint32_t Id = 0;     // Its own, wherever it's moved to
+  std::string SavedAs; // The part of one copied from Part's, else ""
   bool Hidden = false, Chart = false;
   int32_t TabColour = -1;
   bool Gridlines = true, Headings = true, Zeros = true, ShowFormulas = false;
@@ -277,6 +309,7 @@ struct Sheet {
   float DefaultHeight = 15, DefaultWidth = 48;
   std::vector<Row> Rows;             // Those that say anything, in order
   std::vector<ColumnLook> Columns;   // In order
+  std::vector<HiddenColumns> Unseen; // In order
   std::vector<std::pair<uint32_t, uint32_t>> FixedColumns; // As wide as someone made them
   std::vector<Formula> Formulas = std::vector<Formula>(1);
   std::vector<CellRange> Merged;
@@ -285,7 +318,7 @@ struct Sheet {
   std::vector<Comment> Comments;
   std::vector<Link> Links;
   std::vector<Validation> Validations;
-  std::vector<CellRange> Filtered; // Rows of these are hidden by a filter
+  std::vector<FilteredRows> Filtered; // Rows of these are hidden by a filter
   std::map<std::string, std::string> Names; // Its own defined names, folded
   bool Protected = false;
   std::vector<Object> Objects;
@@ -305,6 +338,7 @@ struct Sheet {
   // Merged, by its first row.
   std::vector<uint32_t> MergedByRow;
   uint32_t TallestMerge = 0;
+  void IndexMerged(); // After Merged was changed
 };
 
 // A text with what XML can't have in it ("_x000D_") read.
@@ -339,6 +373,13 @@ public:
   std::vector<Pivot> Pivots;
   std::map<uint32_t, std::vector<RichField>> Rich; // Of cells, by their texts
   std::string FileName;
+  uint32_t NextId = 0;       // For another sheet
+  bool KeepsSheets = false;  // Protected: none are added, moved or taken out
+  // Set by an editor that moved cells and sheets: what a formula in a part
+  // of the file (a chart's) on a sheet is now, and where a drawing's
+  // corners are (false if it's gone; sizes: they move apart too).
+  std::function<std::string(const Sheet &sheet, const std::string &formula)> FormulaNow;
+  std::function<bool(const Sheet &sheet, Corner &from, Corner &to, bool sizes)> AnchorNow;
   bool Iterates = false; // Formulas going round in a circle are meant to
   float DigitWidth = 7; // Pixels at 96 to the inch, of the usual font's
 
@@ -350,19 +391,28 @@ public:
   std::string FormulaOf(const Sheet &sheet, const Cell &cell) const;
   std::string InputOf(const Sheet &sheet, const Cell &cell) const;
   int32_t ThemeColour(int index) const;
-  // A look like another but for its number format (by its number in the
-  // file) or its text going onto more lines, added if there's none yet.
-  uint16_t LookLike(uint16_t base, std::optional<uint32_t> format, bool wrap);
+  // A look like another but for what's given, added if there's none yet.
+  uint16_t LookLike(uint16_t base, const LookEdit &change);
+  uint16_t LookLike(uint16_t base, std::optional<uint32_t> format, bool wrap) {
+    LookEdit change;
+    change.Format = format;
+    if (wrap)
+      change.Wrap = true;
+    return LookLike(base, change);
+  }
+  // A number format's number, given one if it has none.
+  uint32_t FormatIdOf(const std::string &code);
+  std::map<uint32_t, std::string> MadeFormats; // Those given
   // Those added: what they're like, and what's different.
   struct MadeLook {
     uint16_t Base = 0; // Always one of the file's
-    std::optional<uint32_t> Format;
-    bool Wrap = false;
-    friend auto operator<=>(const MadeLook &, const MadeLook &) = default;
+    LookEdit Is;
+    friend bool operator==(const MadeLook &, const MadeLook &) = default;
   };
   std::vector<MadeLook> MadeLooks; // Looks from the file's last on
   // Where a plain text is in Texts, added if it isn't.
   uint32_t TextId(const std::string &text);
+  uint32_t TextId(CellText text); // One with looks of its own, too
   // The file\'s own shared texts found by TextId too, so that what\'s typed
   // again isn\'t stored twice.
   void InternShared();
@@ -372,14 +422,17 @@ public:
   std::optional<std::string> SheetXml(const Sheet &sheet) const;
   // Where the rows are, from their heights; and what's used.
   void PlaceRows(Sheet &sheet);
+  // All of that anew, and what's over the cells put where it is now.
+  void PlaceAll(Sheet &sheet);
+  void ReadSheet(Sheet &sheet, const Measuring &measured); // From its part
 
 private:
   void ReadStyles();
   void ReadTexts();
-  void ReadSheet(Sheet &sheet, const Measuring &measured);
   void ReadCells(Sheet &sheet, std::string_view xml);
   void ReadSettings(Sheet &sheet, const xmlNode *root);
   void ReadRules(Sheet &sheet, const xmlNode *root);
+  void ReadFilter(Sheet &sheet, const xmlNode *filter);
   void ReadExtras(Sheet &sheet); // Tables, comments, drawings
   void ReadDrawing(Sheet &sheet, const std::string &part);
   void ReadNames(const xmlNode *names);
@@ -418,5 +471,8 @@ LookChange BuiltInTablePart(const Workbook &book, const std::string &style, cons
 int32_t Tinted(int32_t colour, double tint);
 // "2024-03-05T10:00:00" as Excel counts days.
 double IsoDate(const std::string &text, bool from1904);
+
+// XML in another encoding (Latin-1, UTF-16), in this one; any other as it is.
+void MakeUtf8(std::string &xml);
 
 } // namespace XLSX

@@ -126,7 +126,9 @@ public:
 //     TableEdit::SplitCells
 // 24: AsGrid: spreadsheets
 // 25: AsGridEdit: changing spreadsheets' cells
-#define DOCUMENT_MODULE_API_VERSION 25
+// 26: rows, columns and sheets put in, taken out and moved, and cells copied,
+//     filled, sorted and formatted
+#define DOCUMENT_MODULE_API_VERSION 26
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

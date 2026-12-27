@@ -44,11 +44,12 @@ public:
   explicit Scanner(std::string_view xml) : m_Xml(xml) {}
   // The next tag; Before is what came before it. False at the end.
   bool Next(Tag &tag) {
+    size_t from = m_At;
     for (;;) {
       const size_t open = m_Xml.find('<', m_At);
       if (open == std::string_view::npos || open + 1 >= m_Xml.size())
         return false;
-      Before = m_Xml.substr(m_At, open - m_At);
+      Before = m_Xml.substr(from, open - from);
       if (m_Xml[open + 1] == '!' || m_Xml[open + 1] == '?') { // A comment, or CDATA
         const bool data = m_Xml.compare(open, 9, "<![CDATA[") == 0;
         const std::string_view end = data ? "]]>" : m_Xml[open + 1] == '?' ? "?>" : "-->";
@@ -56,6 +57,8 @@ public:
         if (close == std::string_view::npos)
           return false;
         m_At = close + end.size();
+        if (!data)
+          from = m_At;
         continue;
       }
       // The end isn't inside an attribute's quotes.

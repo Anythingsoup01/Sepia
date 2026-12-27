@@ -62,6 +62,16 @@ void Sheet::Put(CellRef at, const std::optional<XLSX::Cell> &cell) {
   it->Column = static_cast<uint16_t>(at.Column);
 }
 
+void Sheet::IndexMerged() {
+  MergedByRow.clear();
+  TallestMerge = 0;
+  for (uint32_t i = 0; i < Merged.size(); ++i) {
+    MergedByRow.push_back(i);
+    TallestMerge = std::max(TallestMerge, Merged[i].Row1 - Merged[i].Row0);
+  }
+  std::stable_sort(MergedByRow.begin(), MergedByRow.end(), [&](uint32_t a, uint32_t b) { return Merged[a].Row0 < Merged[b].Row0; });
+}
+
 void Workbook::InternShared() {
   if (m_SharedInterned)
     return;
@@ -76,6 +86,13 @@ uint32_t Workbook::TextId(const std::string &text) {
   if (isNew)
     it->second = AddText(text);
   return it->second;
+}
+
+uint32_t Workbook::TextId(CellText text) {
+  if (text.Runs.empty())
+    return TextId(text.Text);
+  Texts.push_back(std::move(text));
+  return static_cast<uint32_t>(Texts.size() - 1);
 }
 
 const CellRange *Sheet::MergedAt(CellRef at) const {
@@ -268,6 +285,7 @@ bool Workbook::Open(const std::filesystem::path &path, const Measuring &measured
   Theme = DOCX::ReadTheme(Package);
   From1904 = Flag(Sub(root, "workbookPr"), "date1904", false);
   Iterates = Flag(Sub(root, "calcPr"), "iterate", false);
+  KeepsSheets = Flag(Sub(root, "workbookProtection"), "lockStructure", false);
   ReadStyles();
   ReadTexts();
   ReadRich();
@@ -276,6 +294,7 @@ bool Workbook::Open(const std::filesystem::path &path, const Measuring &measured
   for (const xmlNode *s = Sub(Sub(root, "sheets"), "sheet"); s; s = After(s, "sheet")) {
     Sheet sheet;
     sheet.Name = Text(s, "name").value_or("");
+    sheet.Id = NextId++;
     sheet.Hidden = Text(s, "state").value_or("visible") != "visible";
     const auto id = DOCX::Attr(s, DOCX::Ns::R, "id");
     const DOCX::Relationships &rels = Package.RelationshipsOf(Package.MainPart());

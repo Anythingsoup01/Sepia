@@ -10,7 +10,7 @@
 namespace XLSX {
 
 std::vector<Area> XLSXDocument::CellsNamed(uint32_t sheet, const std::string &formula) {
-  std::string of = formula;
+  std::string of = m_Book.FormulaNow && sheet < m_Book.Sheets.size() ? m_Book.FormulaNow(m_Book.Sheets[sheet], formula) : formula;
   if (of.starts_with('('))
     of = "(" + of + ")"; // Several: one argument
   const auto v = of.empty() ? std::nullopt : m_Calc.Evaluate(of, sheet, {}, {}, true);

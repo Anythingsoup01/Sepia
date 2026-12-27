@@ -1,27 +1,28 @@
 #pragma once
 
-#include "DocumentCore/Grid.h"
+#include "XLSX/Calculate.h"
 #include "XLSX/XLSXDocument.h"
+#include "XLSXEdit/Moves.h"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+// A workbook's cells, rows, columns and sheets changed, and changed back.
+// The workbook itself is changed, and worked out again with it; what each
+// cell was in the file is remembered, so that saving writes only those that
+// are different, and what was moved is written down in order (Moves), so
+// that the file's other parts can be made to follow.
 namespace XLSXEdit {
 
-using DocumentCore::CellRange;
-using DocumentCore::CellRef;
-
-// Changing a workbook's cells, with undo. The workbook the view module's
-// XLSXDocument holds is changed itself, everything that depends on a cell
-// worked out again with it; what each cell was in the file is remembered,
-// so that saving writes only those that are different.
 class CellEdit : public DocumentCore::IGridEdit {
 public:
   explicit CellEdit(XLSX::XLSXDocument &document);
+  ~CellEdit() override;
 
   bool CanChange(uint32_t sheet, CellRef cell, std::string &error) override;
   bool SetCells(uint32_t sheet, const CellRange &range, CellRef at, const std::string &typed,
@@ -33,6 +34,33 @@ public:
   std::vector<DocumentCore::GridFunction> GetFunctions() override;
   DocumentCore::GridChange GetLastChange() const override { return m_Last; }
   size_t GetStepCount() const override { return m_Done; }
+
+  // Arrange.cpp
+  bool CopyCells(uint32_t sheet, const CellRange &range, bool cut, std::string &error) override;
+  bool PasteCells(uint32_t sheet, const CellRange &range, DocumentCore::GridPaste what, CellRange &pasted,
+                  std::string &error) override;
+  bool FillCells(uint32_t sheet, const CellRange &from, const CellRange &range, bool series,
+                 std::string &error) override;
+  CellRange GetSortRange(uint32_t sheet, const CellRange &chosen, bool &headings) override;
+  bool SortCells(uint32_t sheet, const CellRange &range, const std::vector<DocumentCore::GridSortKey> &keys,
+                 std::string &error) override;
+
+  // Format.cpp
+  DocumentCore::GridStyle GetStyle(uint32_t sheet, CellRef cell) override;
+  bool FormatCells(uint32_t sheet, const CellRange &range, const DocumentCore::GridFormat &format, std::string &error) override;
+
+  // Reshape.cpp
+  bool InsertLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count, std::string &error) override;
+  bool DeleteLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, std::string &error) override;
+  bool SizeLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, float size, std::string &error) override;
+  bool ShowLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, bool shown, std::string &error) override;
+  bool AddSheet(uint32_t at, std::string &error) override;
+  bool CopySheet(uint32_t sheet, std::string &error) override;
+  bool DeleteSheet(uint32_t sheet, std::string &error) override;
+  bool RenameSheet(uint32_t sheet, const std::string &name, std::string &error) override;
+  bool MoveSheet(uint32_t sheet, uint32_t to, std::string &error) override;
+  bool ShowSheet(uint32_t sheet, bool shown, std::string &error) override;
+  bool ColourSheet(uint32_t sheet, int32_t colour, std::string &error) override;
 
   bool CanUndo() const { return m_Done > 0; }
   bool CanRedo() const { return m_Done < m_Steps.size(); }
@@ -46,22 +74,69 @@ public:
     std::optional<XLSX::Cell> Cell;
     CellRange Fills; // Its formula's, if it's an array's
   };
-  struct Original { // As a sheet is in the file, where it's been changed
+  struct RowSaid { // A row, but for its cells
+    bool There = false;
+    float Height = -1;
+    bool Measured = false, Fixed = false, Hidden = false;
+    int32_t Look = -1;
+    friend bool operator==(const RowSaid &, const RowSaid &) = default;
+  };
+  struct ColumnSaid {
+    float Width = 0; // Points, as it is shown
+    bool Fixed = false, Hidden = false;
+    int32_t Look = -1;
+    friend bool operator==(const ColumnSaid &, const ColumnSaid &) = default;
+  };
+  // As a sheet is in the file, where it's been changed: by where that is
+  // now. One that wasn't there is nothing.
+  struct Original {
     std::unordered_map<uint64_t, Kept> Cells; // By KeyOf
-    std::map<uint32_t, float> Heights;
-    std::map<uint32_t, double> Widths;
+    std::map<uint32_t, RowSaid> Rows;
+    std::map<uint32_t, std::optional<ColumnSaid>> Columns;
+    bool Merges = false; // Whether cells were merged, or taken apart
   };
   static uint64_t KeyOf(CellRef at) { return uint64_t(at.Row) << 14 | at.Column; }
   static CellRef At(uint64_t key) { return {static_cast<uint32_t>(key >> 14), static_cast<uint32_t>(key & 16383)}; }
-  const Original &OriginalOf(uint32_t sheet) const { return m_Original[sheet]; }
-  bool IsChanged(uint32_t sheet, CellRef at) const { return m_Original[sheet].Cells.count(KeyOf(at)) > 0; }
+  const Original &OriginalOf(uint32_t sheet) const;
+  RowSaid RowOf(uint32_t sheet, uint32_t row) const;
+  std::vector<ColumnSaid> ColumnsOf(uint32_t sheet) const; // All of them
   // The look an empty cell there has from its row or column.
   uint16_t UsualLook(uint32_t sheet, CellRef at) const;
-  // Tables whose headings or totals were changed.
-  const std::set<std::pair<uint32_t, uint32_t>> &ChangedTables() const { return m_Tables; }
+  const std::vector<Move> &Log() const { return m_Log; }
+  // Whether the sheets themselves aren't as they were: which, or what
+  // they're called.
+  bool SheetsChanged() const;
+  // A sheet's tab's colour, if that's other than in the file.
+  std::optional<int32_t> TabColourOf(uint32_t sheet) const;
   XLSX::XLSXDocument &Document() const { return m_Document; }
 
 private:
+  struct State { // A sheet but for its rows and formulas
+    uint32_t Sheet;
+    XLSX::Sheet What;
+  };
+  // Rows, columns or sheets put in or taken out, or what names cells made
+  // to follow some that were moved.
+  struct Shape {
+    std::vector<Move> Moves;
+    enum class Kind : uint8_t { None, Lines, Add, Remove, Reorder } What = Kind::None;
+    uint32_t Sheet = 0, To = 0;
+    // What's not in the workbook while it's done (or, undone).
+    std::vector<XLSX::Row> Rows;
+    std::vector<std::pair<uint32_t, std::vector<XLSX::Cell>>> Cells; // Of columns, by row
+    Original Was;
+    std::unordered_map<uint64_t, CellRange> Filled; // What remembered arrays filled, by where they are after
+    std::unique_ptr<XLSX::Sheet> Held;
+    struct Fill {
+      uint32_t Formula;
+      CellRange Before, After;
+    };
+    std::vector<Fill> Fills; // Array formulas moved
+    std::vector<State> Before, After;
+    std::map<std::string, std::string> NamesBefore, NamesAfter;
+    std::vector<XLSX::Pivot> PivotsBefore, PivotsAfter;
+    uint32_t ActiveBefore = 0, ActiveAfter = 0;
+  };
   struct Step {
     struct Change {
       uint32_t Sheet;
@@ -74,22 +149,24 @@ private:
       CellRange Before, After;
     };
     std::vector<Refill> Fills;
-    struct Height {
+    struct RowChange {
       uint32_t Sheet, Row;
-      float Before, After;
+      RowSaid Before, After;
     };
-    std::vector<Height> Heights;
-    struct Width {
+    std::vector<RowChange> Rows;
+    struct ColumnChange {
       uint32_t Sheet, Column;
-      float Before, After;
+      ColumnSaid Before, After;
     };
-    std::vector<Width> Widths;
+    std::vector<ColumnChange> Columns;
     struct Heading {
       uint32_t Sheet, Table, Column;
       std::string Before, After;
     };
     std::vector<Heading> Headings;
+    std::unique_ptr<Shape> Moved;
     DocumentCore::GridChange Where;
+    std::optional<DocumentCore::GridChange> Back; // Where undoing it is seen, if that's elsewhere
   };
   using Place = XLSX::Calculator::Place;
   struct Spill {
@@ -105,6 +182,8 @@ private:
     XLSX::Cell Cell;
     std::string Formula;
     bool Spills = false;
+    bool Keeps = false; // The formula it has: only its look is another
+    std::optional<uint32_t> Text; // Then, its text the same in other fonts
   };
   bool Check(uint32_t sheet, const CellRange &range, const std::vector<Spill> &spills, bool clearing, std::string &error);
   bool ReadEntry(uint32_t sheet, CellRef at, const std::string &typed, Entry &out, std::string &error);
@@ -112,25 +191,89 @@ private:
   std::optional<uint32_t> FormatFor(uint32_t sheet, const std::string &formula, CellRef at);
   bool Apply(uint32_t sheet, std::vector<Entry> &entries, const CellRange &where, bool typed, std::string &error);
   bool IsAllowed(uint32_t sheet, CellRef at, std::string &error);
-  bool SetHeadings(uint32_t sheet, std::vector<Entry> &entries, std::string &error);
+  bool SetHeadings(uint32_t sheet, std::vector<Entry> &entries, std::vector<Move> &renamed, std::string &error);
   std::vector<Spill> SpillsOf(uint32_t sheet) const;
 
+  // A step made: Begin, any of these, and End; or Abort, back to as it was.
+  void Begin(uint32_t sheet, const CellRange &where);
+  bool Enter(uint32_t sheet, std::vector<Entry> &entries, std::string &error);
+  void Unspill(uint32_t sheet, const Spill &spill, const CellRange &over);
+  Shape &Moving();
+  void Keep(uint32_t sheet); // Its state, before that's changed
+  void Follow(const Move &move); // What names cells, after a move
+  bool FollowState(uint32_t sheet, const Move &move);
+  std::vector<Place> Settle(); // Everything that depends on it worked out
+  void End();
+  void Abort();
+
+  Original &Was(uint32_t sheet);
   void Note(uint32_t sheet, CellRef at, const std::optional<XLSX::Cell> &before);
   void Put(uint32_t sheet, CellRef at, const std::optional<XLSX::Cell> &now);
-  void SetWidth(uint32_t sheet, uint32_t column, float width);
+  void SetRow(uint32_t sheet, uint32_t row, const RowSaid &said); // In the step
+  void StoreRow(uint32_t sheet, uint32_t row, const RowSaid &said);
+  void StoreColumns(uint32_t sheet, const std::vector<ColumnSaid> &all);
+  void SetColumns(uint32_t sheet, const std::map<uint32_t, ColumnSaid> &said); // In the step
   void Go(const Step &step, bool forward);
+  void Reshape(Shape &shape, bool forward);
+  void Restructure(Shape &shape, bool forward); // Its rows, columns or sheets only
+  void Resite(uint32_t sheet); // Its formulas know where they are
+  void Refit(uint32_t sheet, const std::set<uint32_t> &rows); // As tall as what's in them, in the step
+  bool ChangeLines(const Move &move, uint32_t sheet, std::string &error);
+  void ShiftOriginal(Shape &shape, const Move &move, bool forward);
   void Finish(Step &step);
+  bool CheckLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, bool drop, std::string &error);
+  bool ShapeTables(uint32_t sheet, const Move &move, std::vector<Entry> &entries, std::vector<Move> &headings, std::string &error);
+  // What slicers filter: tables' columns (by the table's id), and sheets
+  // with pivot tables (by their place in the file).
+  struct Sliced {
+    std::set<std::pair<long, long>> Columns;
+    std::set<uint32_t> Sheets;
+  };
+  Sliced WhatIsSliced() const;
+  bool CheckSheets(uint32_t sheet, std::string &error);
+  bool ChangeState(uint32_t sheet, const std::function<void(XLSX::Sheet &)> &change);
+  std::string FreeName(const std::string &stem, bool numbered) const;
+  std::string FreePart(const std::string &stem) const;
+
+  struct Clip { // What was copied
+    uint32_t Sheet = 0; // Its id
+    std::string Name;
+    CellRange From;
+    bool Cut = false;
+    uint64_t Version = 0; // m_Version, for what was cut; and always what m_Log was
+    size_t Moves = 0;
+    struct Item {
+      uint32_t Row, Column; // In From
+      XLSX::Cell Cell;
+      std::string Formula;
+      bool Spills = false;
+    };
+    std::vector<uint32_t> Rows; // The rows of it there are: not those a filter hides
+    std::vector<Item> Items;    // Those with anything, row by row
+    std::vector<uint16_t> Looks; // Of every cell there
+    std::vector<CellRange> Merged; // In it
+  };
 
   XLSX::XLSXDocument &m_Document;
   XLSX::Workbook &m_Book;
   XLSX::Calculator &m_Calc;
-  std::vector<Original> m_Original;
-  std::set<std::pair<uint32_t, uint32_t>> m_Tables;
+  std::unordered_map<uint32_t, Original> m_Original; // By sheets' ids
+  std::vector<std::tuple<uint32_t, std::string, bool, int32_t>> m_SheetsWere;
+  std::vector<Move> m_Log;
   std::vector<Step> m_Steps;
   size_t m_Done = 0, m_Saved = 0;
   Step m_Step; // Being made
+  std::vector<Place> m_Changed, m_Formulas; // By it
+  std::vector<std::pair<uint32_t, Spill>> m_Spills; // That may have room now
   std::unordered_map<uint64_t, size_t> m_Noted; // Cells in it, by sheet and place
+  uint64_t m_Version = 0;
+  std::unique_ptr<Clip> m_Clip;
   DocumentCore::GridChange m_Last;
 };
+
+CellRange Only(CellRef at);
+bool IsOne(const CellRange &range);
+// Whether a row isn't to be touched: a filter has it out of sight.
+bool IsFilteredOut(const XLSX::Sheet &sheet, uint32_t row, uint32_t column);
 
 } // namespace XLSXEdit

@@ -1094,54 +1094,12 @@ bool IsKnownElsewhere(const std::string &name) {
   return others.count(name) > 0;
 }
 
-const std::vector<FunctionInfo> &CommonFunctions() {
-  static const std::vector<FunctionInfo> all = {
-      {"Numbers", "SUM", "SUM(numbers)", "Adds them up"},
-      {"Numbers", "AVERAGE", "AVERAGE(numbers)", "Their average"},
-      {"Numbers", "COUNT", "COUNT(cells)", "How many are numbers"},
-      {"Numbers", "COUNTA", "COUNTA(cells)", "How many aren't empty"},
-      {"Numbers", "MIN", "MIN(numbers)", "The smallest"},
-      {"Numbers", "MAX", "MAX(numbers)", "The largest"},
-      {"Numbers", "ROUND", "ROUND(number, decimals)", "Rounded"},
-      {"With conditions", "SUMIF", "SUMIF(cells, condition, sum cells)", "Adds up those a condition holds for"},
-      {"With conditions", "SUMIFS", "SUMIFS(sum cells, cells, condition, ...)", "The same with several conditions"},
-      {"With conditions", "COUNTIF", "COUNTIF(cells, condition)", "How many a condition holds for"},
-      {"With conditions", "COUNTIFS", "COUNTIFS(cells, condition, ...)", "The same with several conditions"},
-      {"With conditions", "AVERAGEIF", "AVERAGEIF(cells, condition, average cells)", "The average of those a condition holds for"},
-      {"Logic", "IF", "IF(condition, then, otherwise)", "One of two values"},
-      {"Logic", "IFS", "IFS(condition, value, ...)", "The first whose condition holds"},
-      {"Logic", "AND", "AND(conditions)", "Whether all hold"},
-      {"Logic", "OR", "OR(conditions)", "Whether any holds"},
-      {"Logic", "IFERROR", "IFERROR(value, instead)", "Something else for an error"},
-      {"Looking up", "XLOOKUP", "XLOOKUP(value, look in, give from, if not found)", "Finds a value and gives what's beside it"},
-      {"Looking up", "VLOOKUP", "VLOOKUP(value, table, column, FALSE)", "Finds a row by its first column"},
-      {"Looking up", "INDEX", "INDEX(cells, row, column)", "A cell by its place"},
-      {"Looking up", "MATCH", "MATCH(value, cells, 0)", "The place a value is at"},
-      {"Looking up", "FILTER", "FILTER(cells, conditions)", "The rows a condition holds for"},
-      {"Looking up", "UNIQUE", "UNIQUE(cells)", "Each value once"},
-      {"Looking up", "SORT", "SORT(cells)", "In order"},
-      {"Texts", "CONCAT", "CONCAT(texts)", "Joins them"},
-      {"Texts", "TEXTJOIN", "TEXTJOIN(between, TRUE, texts)", "Joins them with something between"},
-      {"Texts", "LEFT", "LEFT(text, letters)", "Its first letters"},
-      {"Texts", "RIGHT", "RIGHT(text, letters)", "Its last letters"},
-      {"Texts", "MID", "MID(text, from, letters)", "Some from its middle"},
-      {"Texts", "LEN", "LEN(text)", "How long it is"},
-      {"Texts", "TRIM", "TRIM(text)", "Without extra spaces"},
-      {"Texts", "TEXT", "TEXT(value, format)", "A number as a text"},
-      {"Dates", "TODAY", "TODAY()", "Today's date"},
-      {"Dates", "NOW", "NOW()", "The date and time"},
-      {"Dates", "DATE", "DATE(year, month, day)", "A date"},
-      {"Dates", "YEAR", "YEAR(date)", "Its year"},
-      {"Dates", "MONTH", "MONTH(date)", "Its month"},
-      {"Dates", "DATEDIF", "DATEDIF(from, to, \"d\")", "Days, months or years between dates"},
-      {"Dates", "NETWORKDAYS", "NETWORKDAYS(from, to)", "Working days between dates"},
-      {"Money", "PMT", "PMT(rate, payments, -loan)", "What's paid each time on a loan"},
-      {"Money", "PV", "PV(rate, payments, payment)", "What payments are worth now"},
-      {"Money", "FV", "FV(rate, payments, payment)", "What savings come to"},
-      {"Money", "NPV", "NPV(rate, amounts)", "What future amounts are worth now"},
-      {"Money", "IRR", "IRR(amounts)", "The return on an investment"},
-  };
-  return all;
+std::vector<std::string> FunctionNames() {
+  std::vector<std::string> out;
+  for (const auto *list : {&MathFunctions(), &StatisticFunctions(), &LookupFunctions(), &TextFunctions(), &DateFunctions(), &MoneyFunctions()})
+    for (const Function &f : *list)
+      out.push_back(f.Name);
+  return out;
 }
 
 } // namespace XLSX

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DocumentCore/Document.h"
+#include "DocumentCore/FlowText.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -87,6 +88,7 @@ private:
 // A sheet, all but its cells: what the app needs to place and scroll it.
 struct GridSheet {
   std::string Name;
+  uint32_t Id = 0; // Its own, wherever it's moved to
   bool Hidden = false;
   int32_t TabColour = -1; // 0xRRGGBB, or -1 for none
   bool Headings = true;   // Row numbers and column letters
@@ -163,6 +165,35 @@ struct GridFunction {
   std::string Group, Name, Use, About; // "Math", "SUM", "SUM(number, ...)", "Adds numbers"
 };
 
+// What of copied cells is put in.
+enum class GridPaste : uint8_t { All, Values, Formulas, Formats };
+
+// How a cell looks: its text as anywhere else, its fill as a highlight.
+struct GridStyle {
+  FlowStyle Text;
+  bool Usual = true;  // Aligned as what's in it usually is, whatever Text says
+  int Indent = 0;
+  bool Wrap = false;  // Its text goes onto more lines
+  std::string Number; // Its number format's code: "General", "0.00%"
+};
+
+// A change to how cells look: only what's named.
+struct GridFormat {
+  TextFormat Text;                 // Highlight fills the cell
+  std::optional<TextAlign> Align;
+  bool AlignUsual = false;         // Or as what's in them usually is
+  int Indent = 0;                  // Steps more, or fewer
+  std::optional<bool> Wrap;
+  std::optional<std::string> Number; // A number format's code
+  int Decimals = 0;                // Digits more after the point, or fewer
+  bool Clear = false;              // First, as if nobody had formatted them
+};
+
+struct GridSortKey {
+  uint32_t Column = 0; // Of the sheet
+  bool Descending = false;
+};
+
 // Changing what's in a spreadsheet's cells. Each call that succeeds is one
 // undo step, with everything that depends on those cells worked out again.
 // One that fails changes nothing, and says why in error, for the user.
@@ -182,6 +213,45 @@ public:
                         std::string &error) = 0;
   // Empties cells; how they look stays.
   virtual bool ClearCells(uint32_t sheet, const CellRange &range, std::string &error) = 0;
+  // Copies cells, with their formulas and looks, or cuts them: kept until
+  // others are, or until the workbook's rows, columns or sheets change.
+  virtual bool CopyCells(uint32_t sheet, const CellRange &range, bool cut, std::string &error) = 0;
+  // Puts what was copied in from a cell on, as often as it fits in range.
+  // What was cut is moved, once: what names those cells goes with them.
+  // pasted is where it went.
+  virtual bool PasteCells(uint32_t sheet, const CellRange &range, GridPaste what, CellRange &pasted, std::string &error) = 0;
+  // Fills range from the cells of it in from, which reach across it one way:
+  // formulas moved, and a series ("1, 2", "Monday") carried on, unless only
+  // copies are wanted.
+  virtual bool FillCells(uint32_t sheet, const CellRange &from, const CellRange &range, bool series, std::string &error) = 0;
+  // What to sort when only a cell is chosen: the filled cells around it, or
+  // its table's; headings is whether the first row looks like it isn't one
+  // to be sorted.
+  virtual CellRange GetSortRange(uint32_t sheet, const CellRange &chosen, bool &headings) = 0;
+  // Sorts rows, by the first key and then the ones after it.
+  virtual bool SortCells(uint32_t sheet, const CellRange &range, const std::vector<GridSortKey> &keys, std::string &error) = 0;
+
+  virtual GridStyle GetStyle(uint32_t sheet, CellRef cell) = 0;
+  // Whole columns or rows keep it for what's put in them later.
+  virtual bool FormatCells(uint32_t sheet, const CellRange &range, const GridFormat &format, std::string &error) = 0;
+
+  // Whole rows, or columns: put in before one, looking like the one before
+  // it, taken out, or set to a size in points (0: as big as what's in them).
+  virtual bool InsertLines(uint32_t sheet, bool rows, uint32_t at, uint32_t count, std::string &error) = 0;
+  virtual bool DeleteLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, std::string &error) = 0;
+  virtual bool SizeLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, float size, std::string &error) = 0;
+  virtual bool ShowLines(uint32_t sheet, bool rows, uint32_t first, uint32_t last, bool shown, std::string &error) = 0;
+
+  // Sheets. A new one, or a copy, comes before the one at a place, and is
+  // named for the caller to find by GetLastChange.
+  virtual bool AddSheet(uint32_t at, std::string &error) = 0;
+  virtual bool CopySheet(uint32_t sheet, std::string &error) = 0; // After it
+  virtual bool DeleteSheet(uint32_t sheet, std::string &error) = 0;
+  virtual bool RenameSheet(uint32_t sheet, const std::string &name, std::string &error) = 0;
+  virtual bool MoveSheet(uint32_t sheet, uint32_t to, std::string &error) = 0; // To be at that place
+  virtual bool ShowSheet(uint32_t sheet, bool shown, std::string &error) = 0;
+  virtual bool ColourSheet(uint32_t sheet, int32_t colour, std::string &error) = 0; // 0xRRGGBB, or -1 for none
+
   // What a cell is to be chosen from, if it has a list; hasList is set for
   // one that's empty too.
   virtual std::vector<std::string> GetChoices(uint32_t sheet, CellRef cell, bool &hasList) = 0;

@@ -31,7 +31,7 @@ class SignatureDialog;
 // The toolbar's sections, each with its own row of tools in edit mode.
 // (Comment comes after Pages in the enum only because the chosen one is
 // saved as a number; it's shown before Pages.)
-enum class ToolbarSection { Home, Insert, Table, Picture, Review, Shape, Pages, Comment, Redact };
+enum class ToolbarSection { Home, Data, Insert, Table, Picture, Review, Shape, Pages, Comment, Redact };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -516,6 +516,7 @@ private:
   bool CommitGrid() { return !m_Grid || m_Grid->CommitTyping(); }
   void UpdateGridPages();
   void DrawGridSection();
+  void DrawDataSection();
   bool m_GridPagesOld = false;
   void DrawPageItems(ImDrawList *drawList, float scale);
   void DrawTextEditor(float scale);
@@ -635,6 +636,17 @@ private:
     return (m_EditFeatures & DocumentCore::EditFeature_RichText) != 0;
   }
   void DrawRichToolbar();
+  // The part of it that's for any text: a spreadsheet's toolbar has it too.
+  struct TextTools {
+    const DocumentCore::FlowStyle &Style;
+    std::function<void(const DocumentCore::TextFormat &)> Format;
+    std::function<void()> Clear;
+    const char *ClearTip;
+    bool Cells = false;
+  };
+  void DrawTextTools(const TextTools &tools);
+  void DrawAlignTools(std::optional<DocumentCore::TextAlign> now, const std::function<void(DocumentCore::TextAlign)> &align);
+  uint32_t m_CellFill = 0xFFF2CC; // The fill colour button's
   // Done to the selection (or the caret's place), or to all the text in
   // chosen shapes.
   using FormatFunction = std::function<bool(DocumentCore::IFlowText &, DocumentCore::TextPosition from,
