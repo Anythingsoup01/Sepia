@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 
@@ -285,6 +286,41 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
     out.HasTitle = true;
     out.Title = out.Plots[0].Series[0].Name;
   }
+  // Text sizes: the chart's own (c:txPr on the chart space), then each
+  // part's.
+  std::function<std::optional<double>(const xmlNode *)> sizeOf = [&](const xmlNode *n) -> std::optional<double> {
+    for (const xmlNode *c = n ? n->children : nullptr; c; c = c->next) {
+      if (c->type != XML_ELEMENT_NODE)
+        continue;
+      if (Is(c, Ns::A, "defRPr") || Is(c, Ns::A, "rPr"))
+        if (auto sz = Number(Plain(c, "sz")))
+          return *sz / 100.0;
+      if (Is(c, Ns::C, "ser") || Is(c, Ns::C, "dLbl"))
+        continue;
+      if (auto inner = sizeOf(c))
+        return inner;
+    }
+    return std::nullopt;
+  };
+  if (auto base = sizeOf(Child(xmlDocGetRootElement(doc), Ns::C, "txPr"))) {
+    out.TitleSize = static_cast<float>(*base * 1.2);
+    out.AxisSize = out.LegendSize = out.LabelSize = static_cast<float>(*base);
+  }
+  if (const xmlNode *t = Child(chart, Ns::C, "title"))
+    if (auto v = sizeOf(t))
+      out.TitleSize = static_cast<float>(*v);
+  for (const char *axis : {"catAx", "valAx", "dateAx"})
+    if (auto v = sizeOf(Child(Child(plotArea, Ns::C, axis), Ns::C, "txPr"))) {
+      out.AxisSize = static_cast<float>(*v);
+      break;
+    }
+  if (auto v = sizeOf(Child(Child(chart, Ns::C, "legend"), Ns::C, "txPr")))
+    out.LegendSize = static_cast<float>(*v);
+  for (const xmlNode *p = plotArea->children; p; p = p->next)
+    if (auto v = sizeOf(Child(Child(Child(p, Ns::C, "ser"), Ns::C, "dLbls"), Ns::C, "txPr"))) {
+      out.LabelSize = static_cast<float>(*v);
+      break;
+    }
   if (const xmlNode *legend = Child(chart, Ns::C, "legend")) {
     out.Legend = true;
     const std::string at = ValOf(Child(legend, Ns::C, "legendPos"));
@@ -318,6 +354,19 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
 // ---------------------------------------------------------------------------
 // Numbers
 
+namespace {
+
+// The bytes of the UTF-8 character starting at i.
+size_t CharLength(const std::string &s, size_t i) {
+  size_t n = 1;
+  while (i + n < s.size() &&
+         (static_cast<unsigned char>(s[i + n]) & 0xC0) == 0x80)
+    ++n;
+  return n;
+}
+
+} // namespace
+
 std::string FormatChartNumber(double value, const std::string &format) {
   if (std::isnan(value))
     return {};
@@ -343,7 +392,9 @@ std::string FormatChartNumber(double value, const std::string &format) {
             inside.substr(1, inside.find('-') - 1);
       i = end == std::string::npos ? f.size() : end;
     } else if (c == '\\' && i + 1 < f.size()) {
-      (code.empty() ? prefix : suffix) += f[++i];
+      const size_t n = CharLength(f, i + 1);
+      (code.empty() ? prefix : suffix) += f.substr(i + 1, n);
+      i += n;
     } else if (c == '0' || c == '#' || c == '.' || c == ',' || c == '%' ||
                c == '?') {
       code += c;
@@ -420,8 +471,8 @@ std::string FormatChartNumber(double value, const std::string &format) {
           const size_t end = f.find(']', i);
           run = (end == std::string::npos ? f.size() : end + 1) - i;
         } else if (c == '\\' && i + 1 < f.size()) {
-          outText += f[i + 1];
-          run = 2;
+          run = 1 + CharLength(f, i + 1);
+          outText += f.substr(i + 1, run - 1);
         } else if (c == '/' || c == '-' || c == ' ' || c == '.' || c == ',') {
           outText.append(run, f[i]);
         }
@@ -630,7 +681,7 @@ void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart,
       const std::string label = plot.ShowPercent
                                     ? FormatChartNumber(v / total, "0%")
                                     : FormatChartNumber(v, chart.NumberFormat);
-      Text t(context, label, 9);
+      Text t(context, label, chart.LabelSize);
       t.Show(cr, cx + std::cos(mid) * at - t.W / 2,
              cy + std::sin(mid) * at - t.H / 2, 0xFFFFFF);
     }
@@ -657,7 +708,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   double left = x + pad, top = y + pad, right = x + w - pad,
          bottom = y + h - pad;
   if (chart.HasTitle && !chart.Title.empty()) {
-    Text title(context, chart.Title, 14, false, right - left);
+    Text title(context, chart.Title, chart.TitleSize, false, right - left);
     title.Show(cr, left, top);
     top += title.H + 4;
   }
@@ -697,7 +748,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     std::vector<std::unique_ptr<Text>> labels;
     double widest = 0, total = 0, lineH = 0;
     for (const Entry &e : entries) {
-      labels.push_back(std::make_unique<Text>(context, e.Label, 9));
+      labels.push_back(std::make_unique<Text>(context, e.Label, chart.LegendSize));
       widest = std::max(widest, labels.back()->W);
       total += swatch + gap + labels.back()->W + spacing;
       lineH = std::max(lineH, labels.back()->H);
@@ -872,7 +923,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       cairo_line_to(cr, cx + std::cos(a) * r, cy + std::sin(a) * r);
       cairo_stroke(cr);
       if (c < chart.Categories.size()) {
-        Text t(context, chart.Categories[c], 9);
+        Text t(context, chart.Categories[c], chart.AxisSize);
         t.Show(cr, cx + std::cos(a) * (r + 8) - t.W / 2,
                cy + std::sin(a) * (r + 8) - t.H / 2);
       }
@@ -905,14 +956,14 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   for (double v = scale.Lo; v <= scale.Hi + scale.Step / 2; v += scale.Step) {
     Text t(context,
            FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format),
-           9);
+           chart.AxisSize);
     valueLabelW = std::max(valueLabelW, t.W);
     valueLabelH = std::max(valueLabelH, t.H);
   }
   double categoryLabelH = valueLabelH, categoryLabelW = 0;
   if (!scatter)
     for (const std::string &c : chart.Categories) {
-      Text t(context, c, 9);
+      Text t(context, c, chart.AxisSize);
       categoryLabelW = std::max(categoryLabelW, t.W);
     }
   double plotL = left, plotR = right, plotT = top + valueLabelH / 2,
@@ -938,7 +989,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     double tallest = 0;
     const double slot = (right - plotL) / categories;
     for (const std::string &c : chart.Categories) {
-      Text t(context, c, 9, false, slot);
+      Text t(context, c, chart.AxisSize, false, slot);
       tallest = std::max(tallest, t.H);
     }
     categoryLabelH = std::max(categoryLabelH, tallest);
@@ -975,7 +1026,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     }
     Text t(context,
            FormatChartNumber(std::fabs(v) < scale.Step * 1e-9 ? 0 : v, format),
-           9);
+           chart.AxisSize);
     if (horizontal)
       t.Show(cr, at - t.W / 2, plotB + 4);
     else
@@ -987,7 +1038,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       Text t(context,
              FormatChartNumber(std::fabs(v) < xscale.Step * 1e-9 ? 0 : v,
                                "General"),
-             9);
+             chart.AxisSize);
       t.Show(cr, xPos(v) - t.W / 2, plotB + 4);
     }
   }
@@ -1020,12 +1071,12 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     for (size_t c = 0; c < chart.Categories.size() && c < categories; ++c) {
       if (horizontal) {
         const double width = std::max(plotL - left - 6, 10.0);
-        Text t(context, chart.Categories[c], 9, false, width,
+        Text t(context, chart.Categories[c], chart.AxisSize, false, width,
                PANGO_ALIGN_RIGHT);
         t.Show(cr, plotL - 6 - width, categoryCentre(c) - t.H / 2);
       } else {
         const double width = std::max(slot, 20.0);
-        Text t(context, chart.Categories[c], 9, false, width);
+        Text t(context, chart.Categories[c], chart.AxisSize, false, width);
         t.Show(cr, categoryCentre(c) - width / 2, plotB + 4);
       }
     }
@@ -1103,7 +1154,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
             Text t(context,
                    FormatChartNumber(c < s.Values.size() ? s.Values[c] : v,
                                      format),
-                   8);
+                   chart.LabelSize);
             if (horizontal)
               t.Show(cr, std::max(a, b) + 2,
                      centre + offset + (barWidth - t.H) / 2);

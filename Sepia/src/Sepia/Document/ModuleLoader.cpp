@@ -79,6 +79,11 @@ ModuleLoader::ModuleLoader() {
                        {".docx", ".docm", ".dotx", ".dotm"},
                        {"DOCXModule", {}},
                        {"DOCXEditModule", {}}});
+  m_Modules.push_back({"PowerPoint",
+                       "PowerPoint presentations",
+                       {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"},
+                       {"PPTXModule", {}},
+                       {"PPTXEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. SEPIA_MODULE_PATH, colon separated, to test other builds

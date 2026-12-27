@@ -6,11 +6,11 @@ For each format there are three kinds:
   B  a few pages packed full (tiny type, big tables, many shapes and pictures)
   C  many pages packed full (B's pages, over and over)
 
-Formats: PDF, EPUB, Word (.docx) and pictures (multi-page TIFF; one huge
+Formats: PDF, EPUB, Word (.docx), PowerPoint (.pptx) and pictures (multi-page TIFF; one huge
 PNG; an SVG of very many shapes). Everything is written by this script with
 Python's standard library, plus Pillow for the pictures.
 
-    python3 Tests/Stress/generate.py [--out DIR] [--scale S] [--only pdf,epub,docx,image] [--kinds A,B,C]
+    python3 Tests/Stress/generate.py [--out DIR] [--scale S] [--only pdf,epub,docx,pptx,image] [--kinds A,B,C]
 
 --scale multiplies every page count (0.1 for a quick run, 2 for a harder
 one). The files are deterministic: the same arguments give the same bytes.
@@ -477,6 +477,165 @@ def make_docx(path, pages, dense, seed):
 
 
 # ---------------------------------------------------------------------------
+# PowerPoint
+
+P = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' \
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' \
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+EMU = 12700  # A point
+
+
+def p_sp(sid, name, x, y, w, h, body="", geom="rect", fill=None, line=None, ph=None):
+    """A shape (p:sp) at x, y (points), w by h, with paragraphs body."""
+    nv = f'<p:nvPr><p:ph type="{ph}"/></p:nvPr>' if ph else "<p:nvPr/>"
+    props = f'<a:xfrm><a:off x="{int(x * EMU)}" y="{int(y * EMU)}"/><a:ext cx="{int(w * EMU)}" cy="{int(h * EMU)}"/></a:xfrm>'
+    props += f'<a:prstGeom prst="{geom}"><a:avLst/></a:prstGeom>'
+    if fill:
+        props += f'<a:solidFill><a:srgbClr val="{fill}"/></a:solidFill>'
+    if line:
+        props += f'<a:ln w="12700"><a:solidFill><a:srgbClr val="{line}"/></a:solidFill></a:ln>'
+    text = f'<p:txBody><a:bodyPr/><a:lstStyle/>{body or "<a:p/>"}</p:txBody>' if body or ph else ""
+    return (f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{name}"/><p:cNvSpPr/>{nv}</p:nvSpPr>'
+            f'<p:spPr>{props}</p:spPr>{text}</p:sp>')
+
+
+def p_para(text, size=None, level=0, bold=False):
+    props = (f' sz="{int(size * 100)}"' if size else "") + (' b="1"' if bold else "")
+    lvl = f'<a:pPr lvl="{level}"/>' if level else ""
+    return f'<a:p>{lvl}<a:r><a:rPr lang="en-US"{props}/><a:t>{esc(text)}</a:t></a:r></a:p>'
+
+
+def p_table(sid, rng, x, y, rows, cols, size):
+    cw, rh = 640 // cols, 18
+    grid = "".join(f'<a:gridCol w="{cw * EMU}"/>' for _ in range(cols))
+    trs = ""
+    for r in range(rows):
+        tcs = "".join(f'<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{p_para(number(rng) if c else sentence(rng, 2), size)}'
+                      f'</a:txBody><a:tcPr/></a:tc>' for c in range(cols))
+        trs += f'<a:tr h="{rh * EMU}">{tcs}</a:tr>'
+    return (f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+            f'<p:xfrm><a:off x="{int(x * EMU)}" y="{int(y * EMU)}"/><a:ext cx="{cw * cols * EMU}" cy="{rh * rows * EMU}"/></p:xfrm>'
+            f'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+            f'<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}}</a:tableStyleId></a:tblPr>'
+            f'<a:tblGrid>{grid}</a:tblGrid>{trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>')
+
+
+def p_picture(sid, rid, x, y, w, h):
+    return (f'<p:pic><p:nvPicPr><p:cNvPr id="{sid}" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+            f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+            f'<p:spPr><a:xfrm><a:off x="{int(x * EMU)}" y="{int(y * EMU)}"/><a:ext cx="{int(w * EMU)}" cy="{int(h * EMU)}"/></a:xfrm>'
+            f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>')
+
+
+def make_pptx(path, slides, dense, seed):
+    """Slides of a title and bullets (A), or packed with shapes, a table,
+    pictures and tiny type (B, C), on one master and layout."""
+    rng = random.Random(seed)
+    media = {}
+    for k in range(4 if dense else 2):
+        data, _ = png_bytes(320, 240, seed * 10 + k, detail=dense)
+        media[f"ppt/media/image{k + 1}.png"] = data
+    shapes = ("rect", "roundRect", "ellipse", "triangle", "rightArrow", "star5", "hexagon", "cloud", "heart", "wedgeRectCallout")
+    colours = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
+    slide_parts = {}
+    for i in range(slides):
+        tree = [p_sp(2, "Title", 36, 20, 648, 50, p_para(sentence(rng, 5).capitalize(), 28 if not dense else 20), ph="title")]
+        rels = [f'<Relationship Id="rIdL" Type="{REL}slideLayout" Target="../slideLayouts/slideLayout1.xml"/>']
+        if not dense:
+            body = "".join(p_para(sentence(rng), level=rng.choice((0, 0, 1))) for _ in range(rng.randint(3, 6)))
+            tree.append(p_sp(3, "Body", 36, 90, 420 if i % 5 == 0 else 648, 400, body, ph="body"))
+            if i % 5 == 0:
+                tree.append(p_picture(4, "rIdImg1", 470, 120, 220, 165))
+                rels.append(f'<Relationship Id="rIdImg1" Type="{REL}image" Target="../media/image{1 + i % 2}.png"/>')
+        else:
+            sid = 3
+            for k in range(40):
+                x, y = rng.uniform(10, 600), rng.uniform(80, 460)
+                tree.append(p_sp(sid, f"Shape {sid}", x, y, rng.uniform(30, 110), rng.uniform(20, 70),
+                                 p_para(" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6))), 7),
+                                 geom=shapes[k % len(shapes)], fill=rng.choice(colours), line="1F1F1F"))
+                sid += 1
+            tree.append(p_sp(sid, "Notes", 20, 300, 340, 220, "".join(p_para(paragraph(rng, 3), 5) for _ in range(8))))
+            sid += 1
+            tree.append(p_table(sid, rng, 370, 300, 12, 5, 5))
+            sid += 1
+            for k in range(3):
+                tree.append(p_picture(sid, f"rIdImg{k + 1}", 30 + k * 110, 470, 100, 60))
+                rels.append(f'<Relationship Id="rIdImg{k + 1}" Type="{REL}image" Target="../media/image{1 + (i + k) % 4}.png"/>')
+                sid += 1
+        slide_parts[f"ppt/slides/slide{i + 1}.xml"] = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld {P}><p:cSld><p:spTree>'
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            f'{"".join(tree)}</p:spTree></p:cSld></p:sld>')
+        slide_parts[f"ppt/slides/_rels/slide{i + 1}.xml.rels"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{"".join(rels)}</Relationships>')
+    scheme = "".join(f'<a:{n}><a:srgbClr val="{v}"/></a:{n}>' for n, v in (
+        ("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "44546A"), ("lt2", "E7E6E6"), ("accent1", "4472C4"), ("accent2", "ED7D31"),
+        ("accent3", "A5A5A5"), ("accent4", "FFC000"), ("accent5", "5B9BD5"), ("accent6", "70AD47"), ("hlink", "0563C1"), ("folHlink", "954F72")))
+    theme = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<a:theme {P} name="Stress"><a:themeElements>'
+             f'<a:clrScheme name="Stress">{scheme}</a:clrScheme>'
+             '<a:fontScheme name="Stress"><a:majorFont><a:latin typeface="Calibri Light"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>'
+             '<a:fmtScheme name="Stress"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+             '<a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+             '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
+             '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>'
+             '</a:themeElements></a:theme>')
+    level = lambda n, size: (f'<a:lvl{n}pPr marL="{(n - 1) * 342900 + 228600}" indent="-228600"><a:spcBef><a:spcPts val="600"/></a:spcBef>'
+                             f'<a:buFont typeface="Arial"/><a:buChar char="\u2022"/><a:defRPr sz="{size}"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
+                             f'<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl{n}pPr>')
+    master = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sldMaster {P}><p:cSld>'
+              '<p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>'
+              '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+              + p_sp(2, "Title", 36, 20, 648, 50, ph="title") + p_sp(3, "Body", 36, 90, 648, 400, ph="body")
+              + p_sp(4, "Footer", 36, 505, 648, 25, p_para("Sepia stress test", 9))
+              + '</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" '
+              'accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+              '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+              '<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>'
+              f'<p:bodyStyle>{level(1, 2400)}{level(2, 2000)}{level(3, 1800)}</p:bodyStyle><p:otherStyle/></p:txStyles></p:sldMaster>')
+    layout = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sldLayout {P} type="obj"><p:cSld name="Title and Content"><p:spTree>'
+              '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+              '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>')
+    ids = "".join(f'<p:sldId id="{256 + i}" r:id="rIdS{i + 1}"/>' for i in range(slides))
+    presentation = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:presentation {P}>'
+                    '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdM"/></p:sldMasterIdLst>'
+                    f'<p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>')
+    pres_rels = ([f'<Relationship Id="rIdM" Type="{REL}slideMaster" Target="slideMasters/slideMaster1.xml"/>',
+                  f'<Relationship Id="rIdT" Type="{REL}theme" Target="theme/theme1.xml"/>']
+                 + [f'<Relationship Id="rIdS{i + 1}" Type="{REL}slide" Target="slides/slide{i + 1}.xml"/>' for i in range(slides)])
+    rels = lambda items: ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                          f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{"".join(items)}</Relationships>')
+    ct = "application/vnd.openxmlformats-officedocument.presentationml"
+    types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+             f'<Override PartName="/ppt/presentation.xml" ContentType="{ct}.presentation.main+xml"/>'
+             f'<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="{ct}.slideMaster+xml"/>'
+             f'<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="{ct}.slideLayout+xml"/>'
+             '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+             + "".join(f'<Override PartName="/ppt/slides/slide{i + 1}.xml" ContentType="{ct}.slide+xml"/>' for i in range(slides))
+             + '</Types>')
+    parts = {"[Content_Types].xml": types,
+             "_rels/.rels": rels([f'<Relationship Id="rId1" Type="{REL}officeDocument" Target="ppt/presentation.xml"/>']),
+             "ppt/presentation.xml": presentation, "ppt/_rels/presentation.xml.rels": rels(pres_rels),
+             "ppt/slideMasters/slideMaster1.xml": master,
+             "ppt/slideMasters/_rels/slideMaster1.xml.rels": rels([f'<Relationship Id="rId1" Type="{REL}slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
+                                                                   f'<Relationship Id="rId2" Type="{REL}theme" Target="../theme/theme1.xml"/>']),
+             "ppt/slideLayouts/slideLayout1.xml": layout,
+             "ppt/slideLayouts/_rels/slideLayout1.xml.rels": rels([f'<Relationship Id="rId1" Type="{REL}slideMaster" Target="../slideMasters/slideMaster1.xml"/>']),
+             "ppt/theme/theme1.xml": theme}
+    parts.update(slide_parts)
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
+        for name, data in media.items():
+            z.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), data, zipfile.ZIP_STORED)
+
+
+# ---------------------------------------------------------------------------
 # Pictures
 
 
@@ -547,7 +706,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="stress-files", help="folder for the files (made if missing)")
     ap.add_argument("--scale", type=float, default=1.0, help="multiplies every page count")
-    ap.add_argument("--only", default="pdf,epub,docx,image", help="formats to make")
+    ap.add_argument("--only", default="pdf,epub,docx,pptx,image", help="formats to make")
     ap.add_argument("--kinds", default="A,B,C", help="kinds to make")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -571,6 +730,10 @@ def main():
         jobs += [("A", "docx-A-many-pages.docx", lambda p: make_docx(p, count(1500), False, 7)),
                  ("B", "docx-B-few-dense-pages.docx", lambda p: make_docx(p, count(5), True, 8)),
                  ("C", "docx-C-many-dense-pages.docx", lambda p: make_docx(p, count(600), True, 9))]
+    if "pptx" in formats:
+        jobs += [("A", "pptx-A-many-slides.pptx", lambda p: make_pptx(p, count(1000), False, 14)),
+                 ("B", "pptx-B-few-dense-slides.pptx", lambda p: make_pptx(p, count(5), True, 15)),
+                 ("C", "pptx-C-many-dense-slides.pptx", lambda p: make_pptx(p, count(500), True, 16))]
     if "image" in formats:
         jobs += [("A", "image-A-many-pages.tiff", lambda p: make_tiff(p, count(1000), (1275, 1650), False, 10)),
                  ("B", "image-B-huge-picture.png", lambda p: make_huge_png(p, 12000, 11)),

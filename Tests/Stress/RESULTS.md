@@ -1,0 +1,56 @@
+# Stress test results
+
+## 2026-12-22, e0c0dc5, Release build
+
+`SepiaStress --pages 40` on the files `generate.py` makes at scale 1, on
+the development machine (render scale 1.5; times in ms unless marked).
+
+| File | Pages | Open | First page | Render avg | Typing avg (worst) | Undo | Save | Peak memory |
+|------|------:|-----:|-----------:|-----------:|-------------------:|-----:|-----:|------------:|
+| pdf-A many pages | 2000 | 80 | 45 | 17 | – | – | 38 | 56 MB |
+| pdf-B few packed | 5 | 1 | 61 | 34 | – | – | 2 | 51 MB |
+| pdf-C many packed | 1000 | 45 | 58 | 28 | – | – | 48 | 92 MB |
+| epub-A many pages | 4079 | 335 | 4 | 1.4 | 0.5 (0.6) | 0.8 | 5 | 105 MB |
+| epub-B few packed | 32 | 65 | 5 | 3.2 | 6.1 (11) | 6 | 7 | 62 MB |
+| epub-C many packed | 3778 | 1622 | 6 | 3.5 | 6.1 (13) | 15 | 37 | 342 MB |
+| docx-A many pages | 1176 | 1117 | 7 | 3.0 | 28 (53) | **1002** | 197 | 160 MB |
+| docx-B few packed | 6 | 88 | 27 | 15 | 4.8 (11) | 36 | 6 | 70 MB |
+| docx-C many packed | 601 | **5347** | 27 | 15 | **992 (1394)** | **4521** | 787 | **2.7 GB** |
+| image-A 1000-page TIFF | 1000 | 51 | 48 | 51 | – | – | – | 116 MB |
+| image-B 12000² PNG | 1 | 1360 | **3564** | – | – | – | – | **3.7 GB** |
+| image-B 200 000-shape SVG | 1 | 1018 | **12068** | – | – | – | – | 658 MB |
+| image-C 300 colour scans | 300 | 462 | 383 | **434** | – | – | – | 589 MB |
+
+No crashes, failures or timeouts.
+
+### PowerPoint (stage 5, before its commit)
+
+Run the same way when the PowerPoint view module was added (no edit module
+yet, so no typing, Undo or Save). Render times are for whole slides;
+"text" is reading the words of the first 40 slides.
+
+| File | Slides | Open | First page | Render avg | Text | Peak memory |
+|------|-------:|-----:|-----------:|-----------:|-----:|------------:|
+| pptx-A many slides | 1000 | 3.6 | 54 | 2.7 | 37 | 49 MB |
+| pptx-B few packed | 5 | 0.3 | 65 | 22 | 57 | 51 MB |
+| pptx-C many packed | 500 | 1.9 | 66 | 12 | 516 | 53 MB |
+
+Slides are read when they're drawn (a few kept parsed), so opening doesn't
+grow with the slide count. The first page's time is mostly fonts loading.
+
+### Worth fixing
+
+- **Word, many packed pages (tables):** each keystroke takes about a
+  second and Undo four and a half; opening takes five seconds and memory
+  reaches 2.7 GB. Typing in ordinary Word pages is fine (28 ms), so the
+  cost is in tables being laid out again on every edit, and in the
+  layouts kept for them.
+- **Word Undo** lays out the whole document again: 1 s at 1176 ordinary
+  pages.
+- **Huge pictures** are decoded at full size: 3.7 GB for a 12000² PNG.
+  Decoding at the size shown (and in tiles when zoomed in) would bound it.
+- **A very complex SVG** takes 12 s to draw, with nothing to show
+  meanwhile.
+- **Large colour scans** take about 0.4 s a page.
+
+PDF and EPUB stay fast at every size.

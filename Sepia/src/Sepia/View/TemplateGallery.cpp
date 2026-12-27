@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 namespace Sepia {
 
@@ -84,6 +85,7 @@ bool TemplateGallery::MakeOnePicture(ModuleLoader &loader) {
         return true;
       DocumentCore::IDocument &document = made.Doc->Get();
       DocumentCore::PageSize size = document.GetPageSize(0);
+      card.Size = size;
       // Twice what the card shows, for sharp high DPI screens.
       float scale = std::min(320.0f / std::max(size.Width, 1.0f),
                              420.0f / std::max(size.Height, 1.0f));
@@ -231,8 +233,26 @@ TemplateGallery::Action TemplateGallery::Draw(ModuleLoader &loader) {
       line.y += font * 1.35f;
       const char *paperName = m_Paper == Paper::A4 ? "A4" : "Letter";
       const bool sideways = aspect > 1.0f;
-      const std::string details =
+      std::string details =
           std::string(paperName) + (sideways ? ", sideways" : "");
+      // A page that isn't the paper (slides are always their own size)
+      // says what it is instead.
+      if (card.Size.Width > 0 && card.Size.Height > 0) {
+        const float shortSide = std::min(card.Size.Width, card.Size.Height),
+                    longSide = std::max(card.Size.Width, card.Size.Height);
+        const float paperShort = std::min(size.Width, size.Height),
+                    paperLong = std::max(size.Width, size.Height);
+        if (std::fabs(shortSide - paperShort) > 2.0f ||
+            std::fabs(longSide - paperLong) > 2.0f) {
+          const float ratio = card.Size.Width / card.Size.Height;
+          char inches[64];
+          std::snprintf(inches, sizeof inches, "%.4g x %.4g in",
+                        card.Size.Width / 72.0f, card.Size.Height / 72.0f);
+          details = std::fabs(ratio - 16.0f / 9.0f) < 0.01f ? "Widescreen, 16:9"
+                    : std::fabs(ratio - 4.0f / 3.0f) < 0.01f ? "Standard, 4:3"
+                                                             : inches;
+        }
+      }
       draw->AddText(line, ImGui::GetColorU32(ImGuiCol_TextDisabled),
                     details.c_str());
       ImGui::PopID();

@@ -869,6 +869,16 @@ SepiaLayer::DocumentFilters(bool all, bool editable) const {
     }
     filters.push_back({module.Label, extensions});
   }
+  // The open document's own format first, which is the one the dialog
+  // starts with.
+  if (m_Document && !all) {
+    const int own = m_Loader.FormatOfExtension(m_Document->GetExtension());
+    if (own >= 0) {
+      const std::string label = m_Loader.GetModules()[static_cast<size_t>(own)].Label;
+      std::stable_partition(filters.begin(), filters.end(),
+                            [&](const auto &f) { return f.Name == label; });
+    }
+  }
   if (all && filters.size() > 1)
     filters.insert(filters.begin(), {"All supported documents", every});
   return filters;

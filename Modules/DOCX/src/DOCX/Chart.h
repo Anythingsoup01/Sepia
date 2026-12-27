@@ -54,6 +54,8 @@ struct Chart {
   double Min = 0, Max = 0;              // The value axis's, if Fixed*
   bool FixedMin = false, FixedMax = false;
   std::vector<uint32_t> Palette; // The theme's accents
+  // Text sizes, in points: the file's, or Word's usual ones.
+  float TitleSize = 14, AxisSize = 9, LegendSize = 9, LabelSize = 9;
 };
 
 // The c:chartSpace in doc read; false if it's no chart this can draw.

@@ -34,6 +34,9 @@ static Ns FromHref(const xmlChar *href) {
       {"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", Ns::WPG},
       {"http://schemas.openxmlformats.org/drawingml/2006/chart", Ns::C},
       {"http://purl.oclc.org/ooxml/drawingml/chart", Ns::C},
+      {"http://schemas.openxmlformats.org/presentationml/2006/main", Ns::P},
+      {"http://purl.oclc.org/ooxml/presentationml/main", Ns::P},
+      {"http://schemas.microsoft.com/office/powerpoint/2010/main", Ns::P14},
   };
   for (const Known &k : known)
     if (std::strcmp(h, k.Href) == 0)

@@ -24,6 +24,8 @@ enum class Ns : uint8_t {
   WPS, // Word's shapes (wps:wsp), text boxes in them
   WPG, // Word's groups of shapes
   C,   // Charts (DrawingML charts)
+  P,   // PresentationML: slides, layouts, masters
+  P14, // PowerPoint 2010's additions
   Other,
 };
 

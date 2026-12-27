@@ -77,6 +77,7 @@ const Format Formats[] = {
      nullptr},
     {"EPUB", {".epub"}, "EPUBModule", "EPUBEditModule"},
     {"Word", {".docx", ".docm", ".dotx", ".dotm"}, "DOCXModule", "DOCXEditModule"},
+    {"PowerPoint", {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}, "PPTXModule", nullptr},
 };
 
 double Ms(Clock::time_point a, Clock::time_point b) {

@@ -11,11 +11,11 @@ python3 Tests/Stress/generate.py --out stress-files
 
 Needs Python 3 and Pillow. For each format there are three kinds of file:
 
-| Kind | What | PDF | EPUB | Word | Pictures |
-|------|------|-----|------|------|----------|
-| A | many pages of ordinary content | 2000 pages | 200 chapters (~4000 pages) | ~1200 pages | 1000-page TIFF |
-| B | a few pages packed full | 5 pages | 1 packed chapter (~30 pages) | 6 packed pages | one 12000×12000 PNG; an SVG of 200 000 shapes |
-| C | many pages packed full | 1000 pages | 120 packed chapters (~3800 pages) | 600 packed pages | 300-page TIFF of large colour scans |
+| Kind | What | PDF | EPUB | Word | PowerPoint | Pictures |
+|------|------|-----|------|------|------------|----------|
+| A | many pages of ordinary content | 2000 pages | 200 chapters (~4000 pages) | ~1200 pages | 1000 slides of bullets | 1000-page TIFF |
+| B | a few pages packed full | 5 pages | 1 packed chapter (~30 pages) | 6 packed pages | 5 packed slides | one 12000×12000 PNG; an SVG of 200 000 shapes |
+| C | many pages packed full | 1000 pages | 120 packed chapters (~3800 pages) | 600 packed pages | 500 packed slides | 300-page TIFF of large colour scans |
 
 (EPUB pages depend on the window, so their counts are what the stress test
 lays them out to.)
@@ -23,7 +23,8 @@ lays them out to.)
 "Ordinary" is book-like: headings, paragraphs of 11 pt text, a picture or
 small table now and then, footnotes (Word), an outline (PDF). "Packed" is
 type at 4–5 pt in columns, tables of hundreds of numbers, charts of hundreds
-of shapes, and several pictures to a page.
+of shapes, and several pictures to a page; a packed slide has forty shapes
+of tiny text, a table and three pictures.
 
 `--scale 0.1` makes everything a tenth the size, for a quick run. `--only
 docx,pdf` and `--kinds A,C` make some of them. The same arguments always

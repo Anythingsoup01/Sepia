@@ -32,6 +32,10 @@ add_subdirectory(Modules/DOCX)
 
 add_subdirectory(Modules/DOCXEdit)
 
+add_subdirectory(Modules/PPTX)
+
+add_subdirectory(Modules/PPTXEdit)
+
 add_subdirectory(vendor/nativefiledialog-extended)
 
 add_subdirectory(Sepia)

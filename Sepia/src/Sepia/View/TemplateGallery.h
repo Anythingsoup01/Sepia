@@ -47,6 +47,7 @@ private:
     std::string Id; // Empty: blank
     std::string Name, Description;
     std::shared_ptr<Ferret::Texture2D> Picture;
+    DocumentCore::PageSize Size{0.0f, 0.0f}; // Its first page, once made
     bool Tried = false; // Made, or failed to
   };
   struct Format {

@@ -27,11 +27,14 @@ using Relationships = std::map<std::string, Relationship>;
 
 class Package {
 public:
-  // Opens a Word document's package and finds its main part. Fails with
-  // a message for files that aren't one, and for password-protected
-  // documents (which aren't zips at all).
+  // Opens a document's package and finds its main part. Fails with a
+  // message for files that aren't one, and for password-protected
+  // documents (which aren't zips at all). kind names the format in those
+  // messages ("Word", "PowerPoint"); fallback is the main part's usual
+  // name, for packages that don't say which it is.
   bool Open(const std::filesystem::path &path, DocumentCore::OpenError &error,
-            std::string &message);
+            std::string &message, const std::string &kind = "Word",
+            const std::string &fallback = "word/document.xml");
 
   const DocumentCore::Zip &Files() const { return m_Zip; }
   std::optional<std::string> Read(const std::string &part) const {

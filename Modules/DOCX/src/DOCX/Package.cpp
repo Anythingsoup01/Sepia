@@ -113,24 +113,25 @@ static bool StartsWith(const std::filesystem::path &path, const char *magic, siz
 }
 
 bool Package::Open(const std::filesystem::path &path, OpenError &error,
-                   std::string &message) {
+                   std::string &message, const std::string &kind,
+                   const std::string &fallback) {
   std::error_code ec;
   m_Added.clear();
   if (!std::filesystem::exists(path, ec)) {
     error = OpenError::FileNotFound;
     return false;
   }
-  // Word keeps a password-protected document in an OLE compound file, as
-  // the old .doc format is.
+  // Office keeps a password-protected document in an OLE compound file, as
+  // the old binary formats (.doc, .ppt) are.
   if (StartsWith(path, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8)) {
     error = OpenError::Unsupported;
-    message = "This document is password-protected or in the old Word format, "
-              "which Sepia can't open yet.";
+    message = "This document is password-protected or in the old " + kind +
+              " format, which Sepia can't open yet.";
     return false;
   }
   if (!m_Zip.Open(path)) {
     error = OpenError::InvalidFormat;
-    message = "This isn't a Word document, or it is damaged.";
+    message = "This isn't a " + kind + " document, or it is damaged.";
     return false;
   }
   for (const auto &[id, rel] : ReadRelationships(*this, "_rels/.rels", ""))
@@ -138,11 +139,11 @@ bool Package::Open(const std::filesystem::path &path, OpenError &error,
       m_Main = rel.Target;
       break;
     }
-  if (m_Main.empty() && m_Zip.Has("word/document.xml"))
-    m_Main = "word/document.xml";
+  if (m_Main.empty() && m_Zip.Has(fallback))
+    m_Main = fallback;
   if (m_Main.empty()) {
     error = OpenError::InvalidFormat;
-    message = "This file has no Word document in it.";
+    message = "This file has no " + kind + " document in it.";
     return false;
   }
   return true;
