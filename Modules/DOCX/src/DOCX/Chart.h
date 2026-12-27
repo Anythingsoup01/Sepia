@@ -26,6 +26,7 @@ struct ChartSeries {
   std::vector<int32_t> PointColours; // Pie slices' own, -1 for none
   bool Markers = true;             // Lines: points marked
   bool Smooth = false;
+  bool Joined = true; // By a line, not only points
 };
 
 struct ChartPlot {

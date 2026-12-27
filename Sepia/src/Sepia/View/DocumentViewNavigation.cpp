@@ -2,21 +2,16 @@
 // the table of contents.
 #include "Sepia/View/DocumentView.h"
 #include "Sepia/UI/IconFont.h"
+#include "Sepia/UI/OpenUri.h"
 #include "Sepia/UI/Widgets.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include <spawn.h>
-#include <sys/wait.h>
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <thread>
-
-extern char **environ;
 
 namespace Sepia {
 
@@ -107,6 +102,10 @@ void DocumentView::GoTo(const DocumentCore::Destination &target) {
 }
 
 void DocumentView::GoBack() {
+  if (m_Grid) {
+    m_Grid->GoBack();
+    return;
+  }
   if (m_Back.empty())
     return;
   auto [page, y] = m_Back.back();
@@ -115,24 +114,6 @@ void DocumentView::GoBack() {
     return;
   m_PendingScroll =
       ImVec2(m_Scroll.x, std::max(0.0f, GetPageTop(page) + y * GetScale()));
-}
-
-// Web and mail addresses open in the user's browser or mail app; anything
-// else a PDF might link to (files, scripts) is left alone.
-static bool OpenUri(const std::string &uri) {
-  std::string lower = ToLower(uri.substr(0, 8));
-  if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0 &&
-      lower.rfind("mailto:", 0) != 0)
-    return false;
-  char program[] = "xdg-open";
-  std::string address = uri;
-  char *argv[] = {program, address.data(), nullptr};
-  pid_t pid = 0;
-  if (posix_spawnp(&pid, program, nullptr, nullptr, argv, environ) != 0)
-    return false;
-  // Waited for elsewhere, so it doesn't linger as a zombie.
-  std::thread([pid] { waitpid(pid, nullptr, 0); }).detach();
-  return true;
 }
 
 void DocumentView::FollowLink(const DocumentCore::PageLink &link) {
@@ -217,6 +198,8 @@ void DocumentView::RestartFind() {
   m_Find.Start = m_CurrentPage;
   m_Find.Scanned = 0;
   m_Find.JumpPending = !m_Find.Searched.empty();
+  if (m_Grid)
+    m_Grid->Search(m_Find.Searched, m_Find.SearchedCase);
 }
 
 void DocumentView::SearchPage(uint32_t page) {
@@ -292,7 +275,8 @@ void DocumentView::UpdateFind() {
   if (NormalizeQuery(m_Find.Query) != m_Find.Searched ||
       m_Find.MatchCase != m_Find.SearchedCase)
     RestartFind();
-  if (m_Find.Searched.empty())
+  // (A spreadsheet's cells are looked through all at once.)
+  if (m_Find.Searched.empty() || m_Grid)
     return;
 
   const uint32_t count = GetPageCount();
@@ -351,6 +335,10 @@ void DocumentView::FindNext(bool backwards) {
     OpenFind();
     return;
   }
+  if (m_Grid) {
+    m_Grid->NextMatch(backwards);
+    return;
+  }
   const int count = static_cast<int>(m_Find.Matches.size());
   if (count == 0)
     return;
@@ -383,7 +371,8 @@ void DocumentView::DrawFindBar() {
   }
 
   ImGui::SameLine();
-  const bool any = !m_Find.Matches.empty();
+  const size_t matches = m_Grid ? m_Grid->GetMatchCount() : m_Find.Matches.size();
+  const bool any = matches > 0;
   if (Widgets::IconButton(Icons::ChevronUp, "Previous match (Shift+Enter)",
                           false, any))
     FindNext(true);
@@ -424,18 +413,18 @@ void DocumentView::DrawFindBar() {
   ImGui::SameLine(0.0f, font);
   ImGui::AlignTextToFramePadding();
   const uint32_t pages = GetPageCount();
-  const bool searching = !m_Find.Searched.empty() && m_Find.Scanned < pages;
+  const bool searching = m_Grid ? m_Grid->IsSearching() : !m_Find.Searched.empty() && m_Find.Scanned < pages;
   if (m_Find.Searched.empty()) {
     ImGui::TextDisabled(" ");
   } else if (any) {
-    ImGui::Text("%d of %zu%s", m_Find.Current + 1, m_Find.Matches.size(),
+    ImGui::Text("%d of %zu%s", (m_Grid ? m_Grid->GetMatch() : m_Find.Current) + 1, matches,
                 searching ? "+" : "");
   } else if (!searching) {
     ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.45f, 1.0f), "No matches");
   } else {
     ImGui::TextDisabled("Searching");
   }
-  if (searching) {
+  if (searching && !m_Grid) {
     ImGui::SameLine();
     ImGui::TextDisabled("(%u%%)", m_Find.Scanned * 100 / std::max(pages, 1u));
   }
@@ -521,6 +510,10 @@ void DocumentView::DrawTextSelection(ImDrawList *drawList,
 }
 
 void DocumentView::CopySelection() {
+  if (m_Grid) {
+    ImGui::SetClipboardText(m_Grid->GetSelectedText().c_str());
+    return;
+  }
   if (HasFlowSelection()) {
     ImGui::SetClipboardText(FlowSelectedText().c_str());
     return;
@@ -544,6 +537,10 @@ void DocumentView::CopySelection() {
 }
 
 void DocumentView::SelectAllText() {
+  if (m_Grid) {
+    m_Grid->SelectAll();
+    return;
+  }
   if (IsWriting()) {
     // The caret's story: the body, or the header or note it's in.
     const DocumentCore::TextPosition from = m_FlowCursor ? m_FlowCursor->Caret

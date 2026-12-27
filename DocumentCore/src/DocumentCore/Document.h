@@ -10,6 +10,7 @@
 namespace DocumentCore {
 
 class IEditableDocument;
+class IGrid;
 
 // One word of a page's text and where it is, for selecting and highlighting.
 struct TextWord {
@@ -143,6 +144,10 @@ public:
   virtual void PlaceAnnotations(std::vector<Annotation> &annotations) {
     (void)annotations;
   }
+
+  // A spreadsheet's sheets of cells, or null. Its pages are what printing
+  // it gives.
+  virtual IGrid *AsGrid() { return nullptr; }
 
   // This document's editing side, or null when it was opened for viewing.
   // Asked instead of using dynamic_cast, which isn't reliable across shared

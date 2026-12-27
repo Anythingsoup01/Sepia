@@ -252,6 +252,9 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
                            scatterStyle.empty() || scatterStyle == "marker"
                      : lineMarkers)
               : symbol != "none";
+      if (s.Colour < 0 && plot.Kind != ChartKind::Bar)
+        s.Colour = FillOf(Child(marker, Ns::C, "spPr"), theme);
+      s.Joined = !Child(Child(spPr, Ns::A, "ln"), Ns::A, "noFill");
       s.Smooth = IsTrue(ValOf(Child(ser, Ns::C, "smooth")));
       for (const xmlNode *dPt = Child(ser, Ns::C, "dPt"); dPt;
            dPt = Next(dPt, Ns::C, "dPt")) {
@@ -1214,9 +1217,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
                                 : categoryCentre(c);
           points.push_back({px, valuePos(std::clamp(v, scale.Lo, scale.Hi))});
         }
-        const bool joined = p.Kind != ChartKind::Scatter || !s.Markers ||
-                            s.Colour >= 0 || s.Smooth;
-        if (joined) {
+        if (s.Joined) {
           SetColour(cr, colour);
           cairo_set_line_width(cr, 2.25);
           cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);

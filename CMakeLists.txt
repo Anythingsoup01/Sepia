@@ -36,6 +36,8 @@ add_subdirectory(Modules/PPTX)
 
 add_subdirectory(Modules/PPTXEdit)
 
+add_subdirectory(Modules/XLSX)
+
 add_subdirectory(vendor/nativefiledialog-extended)
 
 add_subdirectory(Sepia)

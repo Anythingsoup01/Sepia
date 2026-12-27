@@ -1307,6 +1307,11 @@ bool SepiaLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     case KeyCode::Tab: // Ctrl+Tab and Ctrl+Shift+Tab: the next or last tab
     case KeyCode::PageDown:
     case KeyCode::PageUp:
+      // In a spreadsheet the page keys go from sheet to sheet.
+      if (m_View->HasGrid() && e.GetKeyCode() != KeyCode::Tab) {
+        m_View->NextSheet(e.GetKeyCode() == KeyCode::PageUp ? -1 : 1);
+        return true;
+      }
       if (m_Tabs.size() > 1 && m_Active >= 0) {
         const int count = static_cast<int>(m_Tabs.size());
         const bool back = e.GetKeyCode() == KeyCode::PageUp ||
@@ -1334,6 +1339,10 @@ bool SepiaLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     }
   }
 
+  // The grid moves by these itself.
+  if (m_View->HasGrid() && (e.GetKeyCode() == KeyCode::PageDown || e.GetKeyCode() == KeyCode::PageUp ||
+                            e.GetKeyCode() == KeyCode::Home || e.GetKeyCode() == KeyCode::End))
+    return false;
   switch (e.GetKeyCode()) {
   case KeyCode::F5:
     m_View->StartPresenting();

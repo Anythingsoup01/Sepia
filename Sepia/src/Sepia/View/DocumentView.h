@@ -2,6 +2,7 @@
 
 #include "DocumentCore/Edit.h"
 #include "Sepia/Annotation/AnnotationStore.h"
+#include "Sepia/View/GridView.h"
 #include "Sepia/View/PageCache.h"
 #include "Sepia/View/PageLayout.h"
 #include "Sepia/View/PageSidebar.h"
@@ -112,7 +113,13 @@ public:
   void ScrollByPage(int direction); // +1 down a screen, -1 up a screen
   // A link's or contents entry's destination; Back returns from it.
   void GoTo(const DocumentCore::Destination &target);
-  bool CanGoBack() const { return !m_Back.empty(); }
+  bool CanGoBack() const { return m_Grid ? m_Grid->CanGoBack() : !m_Back.empty(); }
+  // A spreadsheet: shown as sheets of cells, its pages only for printing.
+  bool HasGrid() const { return m_Grid != nullptr; }
+  void NextSheet(int direction) {
+    if (m_Grid)
+      m_Grid->NextSheet(direction);
+  }
   // The page at the top of the view and how far down it, in points; and
   // going back there (after SetDocument, say).
   std::pair<uint32_t, float> GetPosition() const;
@@ -125,7 +132,7 @@ public:
   void FindNext(bool backwards = false);
   // Copying text, while viewing: the words chosen with the mouse.
   bool HasTextSelection() const {
-    return m_TextSelection.has_value() || HasFlowSelection();
+    return m_TextSelection.has_value() || HasFlowSelection() || (m_Grid && HasDocument());
   }
   void CopySelection();
   void SelectAllText(); // On the current page (or the whole of flowing text)
@@ -369,6 +376,9 @@ private:
   void ForgetMissingSelection();
 
   void DrawToolbar();
+  void DrawGrid();
+  void DrawGridStatusBar();
+  void DrawZoom(); // The status bar's
   void DrawStatusBar(); // Zoom and page number, under the pages
   void DrawEditTools();
   void DrawPages(float below); // Leaving that much room under them
@@ -535,12 +545,14 @@ private:
   uint32_t m_PresentPage = 0;
   static constexpr float PresentHideAfter = 2.0f; // Seconds still: no pointer
   float m_PresentIdle = 0.0f;   // Seconds since the mouse moved
+  double m_PresentStarted = 0.0;
   float m_PresentLabel = 0.0f;  // Seconds left showing the page number
   void DrawPresentation();
   // Destroyed in reverse: the sidebar and cache, which use the worker, go
   // first.
   std::unique_ptr<RenderWorker> m_Worker;
   std::unique_ptr<PageCache> m_Cache;
+  std::unique_ptr<GridView> m_Grid; // For a spreadsheet, else null
   PageSidebar m_Sidebar;
   bool m_ShowSidebar = true;
   // Speaker notes (DocumentViewNotes.cpp): the current slide's, read again

@@ -124,7 +124,8 @@ public:
 // 23: tables, charts and speaker notes on slides: IDocument::GetPageNotes,
 //     ISlideShapes' AddTable, AddChart, GetChart, SetChart and SetNotes,
 //     TableEdit::SplitCells
-#define DOCUMENT_MODULE_API_VERSION 23
+// 24: AsGrid: spreadsheets
+#define DOCUMENT_MODULE_API_VERSION 24
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

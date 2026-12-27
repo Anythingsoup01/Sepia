@@ -131,7 +131,7 @@ bool Package::Open(const std::filesystem::path &path, OpenError &error,
   }
   if (!m_Zip.Open(path)) {
     error = OpenError::InvalidFormat;
-    message = "This isn't a " + kind + " document, or it is damaged.";
+    message = std::string("This isn't ") + (kind == "Excel" ? "an " : "a ") + kind + " document, or it is damaged.";
     return false;
   }
   for (const auto &[id, rel] : ReadRelationships(*this, "_rels/.rels", ""))

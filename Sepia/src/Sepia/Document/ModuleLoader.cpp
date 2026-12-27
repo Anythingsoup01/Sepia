@@ -84,6 +84,11 @@ ModuleLoader::ModuleLoader() {
                        {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"},
                        {"PPTXModule", {}},
                        {"PPTXEditModule", {}}});
+  m_Modules.push_back({"Excel",
+                       "Excel spreadsheets",
+                       {".xlsx", ".xlsm", ".xltx", ".xltm"},
+                       {"XLSXModule", {}},
+                       {}});
 
   // Where to look for module libraries, in order:
   //  1. SEPIA_MODULE_PATH, colon separated, to test other builds

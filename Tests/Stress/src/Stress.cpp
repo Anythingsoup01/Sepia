@@ -23,6 +23,7 @@
 //   --csv FILE      also write the results as CSV
 //
 // Generate files to test with Tests/Stress/generate.py.
+#include "DocumentCore/Grid.h"
 #include "DocumentCore/Document.h"
 #include "DocumentCore/Edit.h"
 #include "DocumentCore/FlowText.h"
@@ -78,6 +79,7 @@ const Format Formats[] = {
     {"EPUB", {".epub"}, "EPUBModule", "EPUBEditModule"},
     {"Word", {".docx", ".docm", ".dotx", ".dotm"}, "DOCXModule", "DOCXEditModule"},
     {"PowerPoint", {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}, "PPTXModule", "PPTXEditModule"},
+    {"Excel", {".xlsx", ".xlsm", ".xltx", ".xltm"}, "XLSXModule", nullptr},
 };
 
 double Ms(Clock::time_point a, Clock::time_point b) {
@@ -231,6 +233,38 @@ void ViewTest(const Options &options, const Format &format, const fs::path &file
   }
   report("text_ms", Ms(t0, Clock::now()));
   report("words", std::to_string(wordCount));
+
+  // A spreadsheet, as it's shown: a screen's worth of a sheet at a time,
+  // at places all through each; and a search of every cell.
+  if (DocumentCore::IGrid *grid = doc.AsGrid()) {
+    double all = 0, slowest = 0;
+    int drawn = 0;
+    for (uint32_t s = 0; s < grid->GetSheetCount(); ++s) {
+      const DocumentCore::GridSheet sheet = grid->GetSheet(s);
+      const double height = sheet.Rows.StartOf(sheet.UsedRows) * options.Scale;
+      for (int i = 0; i < 20; ++i) {
+        t0 = Clock::now();
+        grid->RenderArea(s, 0, static_cast<int64_t>(height * i / 20), 1536, 1024, options.Scale, bitmap);
+        const double ms = Ms(t0, Clock::now());
+        all += ms;
+        slowest = std::max(slowest, ms);
+        ++drawn;
+      }
+    }
+    report("grid_avg_ms", drawn ? all / drawn : 0.0);
+    report("grid_worst_ms", slowest);
+    DocumentCore::IGrid::GridSearch place;
+    std::vector<DocumentCore::GridMatch> found;
+    double longest = 0;
+    const auto start = Clock::now();
+    for (bool more = true; more;) {
+      t0 = Clock::now();
+      more = grid->Find("nowhere to be found", false, place, found);
+      longest = std::max(longest, Ms(t0, Clock::now()));
+    }
+    report("find_ms", Ms(start, Clock::now()));
+    report("find_worst_step_ms", longest);
+  }
 
   std::vector<OutlineItem> outline;
   t0 = Clock::now();
@@ -479,6 +513,9 @@ int main(int argc, char **argv) {
                 field("open_ms").c_str(), field("pages").c_str(), field("first_render_ms").c_str(),
                 field("render_avg_ms").c_str(), field("render_worst_ms").c_str(), field("render_worst_page").c_str(),
                 field("rendered").c_str(), field("text_ms").c_str(), field("view_peak_mb").c_str());
+    if (row.count("grid_avg_ms"))
+      std::printf("         cells: a screen avg %s worst %s ms, find %s ms (longest step %s)\n", row["grid_avg_ms"].c_str(),
+                  row["grid_worst_ms"].c_str(), row["find_ms"].c_str(), row["find_worst_step_ms"].c_str());
     if (row.count("render_failed"))
       std::printf("         %s pages failed to render\n", row["render_failed"].c_str());
     if (format->Edit && options.Edit) {

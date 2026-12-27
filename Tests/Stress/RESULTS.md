@@ -49,6 +49,17 @@ when fonts load.
 | pptx-B few packed | 5 | 3.1 | 5.4 (55) | 0.5 | 0.1 | 51 MB |
 | pptx-C many packed | 500 | 230 | 5.2 (49) | 0.6 | 5.8 | 55 MB |
 
+### Excel, viewing (2026-12-27, stage 7)
+
+`--pages 40`, Release build. A screen is 1536×1024 pixels of cells; finding
+is for a text that isn't there, so it reads every cell.
+
+| File | Cells | Open | A screen avg (worst) | Find | Printed page avg | Peak memory |
+|------|------:|-----:|---------------------:|-----:|-----------------:|------------:|
+| xlsx-A many rows | 1 000 000 | 340 | 5.9 (8.0) | 459 | 5.1 | 110 MB |
+| xlsx-B few packed | 12 000 | 41 | 3.5 (5.4) | 5 | 1.4 | 48 MB |
+| xlsx-C many packed | 4 000 000 | 1590 | 3.6 (17) | 1623 | 3.0 | 257 MB |
+
 ### Worth fixing
 
 - **Word, many packed pages (tables):** each keystroke takes about a

@@ -32,7 +32,9 @@ public:
   // isn't kept in memory. (Replaced on disk meanwhile, by a rename, this
   // still reads the one that was opened.)
   bool Open(const std::filesystem::path &path);
-  bool Has(const std::string &name) const { return m_Entries.count(name) > 0; }
+  // Names are found whatever their capitals if there's none spelled so, as
+  // Office finds them.
+  bool Has(const std::string &name) const { return Find(name) != nullptr; }
   // A file's contents, unpacked; nothing if it isn't there or is damaged.
   std::optional<std::string> Read(const std::string &name) const;
   // The files' names, in the order they're in the archive.
@@ -45,6 +47,7 @@ private:
     uint32_t Crc = 0, Packed = 0, Size = 0;
     uint32_t Header = 0; // Offset of its local header
   };
+  const Entry *Find(const std::string &name) const;
   bool DataAt(const Entry &e, uint64_t &data) const;
   // length bytes from offset; false if the file is shorter.
   bool ReadAt(uint64_t offset, size_t length, std::string &out) const;
@@ -52,6 +55,7 @@ private:
   int m_File = -1;
   uint64_t m_Size = 0;
   std::map<std::string, Entry> m_Entries;
+  std::map<std::string, std::string> m_Folded; // Names by their small letters
   std::vector<std::string> m_Order;
 };
 

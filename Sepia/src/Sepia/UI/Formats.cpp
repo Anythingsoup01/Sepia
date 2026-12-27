@@ -27,7 +27,7 @@ Format Of(const std::filesystem::path &path) {
       {"doc docx docm dot dotx", "Word document", 0x1971C2},
       {"odt ott fodt", "OpenDocument text", 0x1971C2},
       {"rtf", "Rich text document", 0x1971C2},
-      {"xls xlsx xlsm", "Excel spreadsheet", 0x2F9E44},
+      {"xls xlsx xlsm xltx xltm", "Excel spreadsheet", 0x2F9E44},
       {"ods ots fods csv", "Spreadsheet", 0x2F9E44},
       {"ppt pptx pptm", "PowerPoint presentation", 0xE8590C},
       {"odp otp fodp", "OpenDocument presentation", 0xE8590C},

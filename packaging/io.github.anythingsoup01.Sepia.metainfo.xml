@@ -76,6 +76,10 @@
     <mediatype>application/vnd.ms-powerpoint.presentation.macroEnabled.12</mediatype>
     <mediatype>application/vnd.ms-powerpoint.template.macroEnabled.12</mediatype>
     <mediatype>application/vnd.ms-powerpoint.slideshow.macroEnabled.12</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.spreadsheetml.sheet</mediatype>
+    <mediatype>application/vnd.openxmlformats-officedocument.spreadsheetml.template</mediatype>
+    <mediatype>application/vnd.ms-excel.sheet.macroEnabled.12</mediatype>
+    <mediatype>application/vnd.ms-excel.template.macroEnabled.12</mediatype>
     <mediatype>image/png</mediatype>
     <mediatype>image/jpeg</mediatype>
     <mediatype>image/tiff</mediatype>

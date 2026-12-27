@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -31,7 +32,12 @@ public:
   struct Job {
     uint32_t Page = 0;
     float Scale = 0.0f;
+    // Or a tile of a spreadsheet: Page is the sheet, and X and Y how many
+    // tiles across and down it is.
+    bool Tile = false;
+    int64_t X = 0, Y = 0;
   };
+  static constexpr uint32_t TileSize = 512; // Pixels each way
   struct Result {
     Job Request;
     DocumentCore::PageBitmap Bitmap;
@@ -82,6 +88,11 @@ public:
   // Moves every finished text request into out.
   void TakeText(std::vector<TextResult> &out);
 
+  // Something else to do with the document, a little at a time between
+  // renders: called again and again, holding the document, until it returns
+  // false. It takes the place of the last one. Empty for nothing.
+  void SetTask(std::function<bool()> task);
+
   static bool SameJob(const Job &a, const Job &b);
 
   // Night colours: pages come out dark, with light text, for reading in the
@@ -108,6 +119,8 @@ private:
   std::deque<uint32_t> m_TextQueue;   // Guarded by m_Mutex
   std::vector<DocumentCore::PageBitmap> m_Spare; // Guarded by m_Mutex
   std::vector<TextResult> m_TextDone; // Guarded by m_Mutex
+  std::function<bool()> m_Task;       // Guarded by m_Mutex
+  uint64_t m_TaskCount = 0;           // Guarded by m_Mutex: tells one from the next
   bool m_Stop = false;
   std::atomic<bool> m_Night = false;
 

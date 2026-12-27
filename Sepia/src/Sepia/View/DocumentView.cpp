@@ -29,6 +29,7 @@ static constexpr float ZoomStep = 1.1f;
 static constexpr float MaxPagePixels = 16.0f * 1024.0f * 1024.0f;
 // The page sidebar's starting width; the user can drag it wider.
 static constexpr float SidebarWidth = 200.0f;
+static constexpr float ZoomSliderWidth = 140.0f;
 // A button drawn pressed while on.
 
 void DocumentView::SetDocument(DocumentCore::IDocument *document,
@@ -79,6 +80,7 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_ItemDrag.reset();
   m_TextEdit.reset();
   m_Back.clear();
+  m_Grid.reset();
   m_Find.Matches.clear();
   m_Find.Searched.clear();
   m_TextSelection.reset();
@@ -123,6 +125,8 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   if (m_Editable)
     ReadDocumentState();
   ReadNavigation();
+  if (DocumentCore::IGrid *grid = document->AsGrid())
+    m_Grid = std::make_unique<GridView>(*grid);
 
   StartRendering();
 }
@@ -136,6 +140,8 @@ void DocumentView::StopRendering() {
   // Everything that renders goes before the worker, which may be rendering
   // from the document.
   m_Sidebar.SetDocument(nullptr, nullptr, 0);
+  if (m_Grid)
+    m_Grid->Detach();
   m_Cache.reset();
   m_Worker.reset();
   m_Text.clear();
@@ -155,6 +161,8 @@ void DocumentView::StartRendering() {
 
   m_Worker = std::make_unique<RenderWorker>(document);
   m_Worker->SetNight(m_Night);
+  if (m_Grid)
+    m_Grid->Attach(*m_Worker, m_CacheBudget);
   // The main view's cache is made first, so its pages render first.
   m_Cache = std::make_unique<PageCache>(*m_Worker, m_Layout.GetCount(),
                                         m_CacheBudget);
@@ -173,6 +181,8 @@ void DocumentView::SetCacheBudget(size_t bytes) {
   m_CacheBudget = bytes;
   if (m_Cache)
     m_Cache->SetBudget(bytes);
+  if (m_Grid)
+    m_Grid->SetBudget(bytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +228,8 @@ void DocumentView::CopyPreferences(const DocumentView &from) {
 }
 
 std::pair<uint32_t, float> DocumentView::GetPosition() const {
+  if (m_Grid)
+    return {m_Grid->GetSheet(), static_cast<float>(m_Grid->GetTopRow())};
   if (m_ViewLayout.IsEmpty())
     return {0, 0.0f};
   const float y = m_Suspended        ? m_SuspendedScroll.y
@@ -228,6 +240,10 @@ std::pair<uint32_t, float> DocumentView::GetPosition() const {
 }
 
 void DocumentView::SetPosition(uint32_t page, float y) {
+  if (m_Grid) {
+    m_Grid->SetPosition(page, static_cast<uint32_t>(std::max(0.0f, y)));
+    return;
+  }
   if (!HasDocument() || page >= GetPageCount())
     return;
   m_PendingScroll = ImVec2(0.0f, GetPageTop(page) + y * GetScale());
@@ -265,6 +281,8 @@ void DocumentView::SetNight(bool night) {
   m_Worker->SetNight(night);
   m_Cache->Invalidate();
   m_Sidebar.InvalidatePages();
+  if (m_Grid)
+    m_Grid->ColoursChanged();
 }
 
 void DocumentView::StartPresenting() {
@@ -275,6 +293,7 @@ void DocumentView::StartPresenting() {
   m_PresentPage = m_CurrentPage;
   m_PresentLabel = 2.0f;
   m_PresentIdle = 0.0f;
+  m_PresentStarted = ImGui::GetTime();
 }
 
 void DocumentView::StopPresenting() {
@@ -388,11 +407,17 @@ void DocumentView::DrawPresentation() {
 
   ImGui::End();
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-      ImGui::IsKeyPressed(ImGuiKey_F5, false))
+      // (Not the press that started it.)
+      (ImGui::GetTime() - m_PresentStarted > 0.2 && ImGui::IsKeyPressed(ImGuiKey_F5, false)))
     StopPresenting();
 }
 
 void DocumentView::FitPage() {
+  if (m_Grid) {
+    if (const float zoom = m_Grid->FitZoom(true, UnitsPerPoint); zoom > 0.0f)
+      SetZoom(zoom);
+    return;
+  }
   if (!HasDocument() || m_ViewSize.x <= 0.0f)
     return;
   const uint32_t page = m_ViewLayout.GetRowStart(m_CurrentPage);
@@ -446,6 +471,11 @@ void DocumentView::ZoomIn() { SetZoom(m_Zoom * ZoomStep); }
 void DocumentView::ZoomOut() { SetZoom(m_Zoom / ZoomStep); }
 
 void DocumentView::FitWidth() {
+  if (m_Grid) {
+    if (const float zoom = m_Grid->FitZoom(false, UnitsPerPoint); zoom > 0.0f)
+      SetZoom(zoom);
+    return;
+  }
   if (!HasDocument() || m_ViewSize.x <= 0.0f)
     return;
   float available =
@@ -486,6 +516,10 @@ void DocumentView::Draw() {
     return;
   }
 
+  if (m_Grid) {
+    DrawGrid();
+    return;
+  }
   UpdateSlideChart();
   HandleSlideKeys();
   HandleShapeKeys();
@@ -600,6 +634,54 @@ void DocumentView::Draw() {
 }
 
 
+void DocumentView::DrawGrid() {
+  HandleNavigationKeys();
+  UpdateFind();
+  DrawToolbar();
+  DrawFindBar();
+  // Printing starts at the sheet that's shown.
+  for (const DocumentCore::OutlineItem &item : m_Outline)
+    if (item.Title == m_Grid->GetSheetName() && item.Target.Page >= 0)
+      m_CurrentPage = static_cast<uint32_t>(item.Target.Page);
+
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
+  const float statusHeight = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+  ImGui::PopStyleVar();
+  ImGui::BeginChild("##body", ImVec2(0.0f, -statusHeight), ImGuiChildFlags_None,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  m_ViewPos = ImGui::GetWindowPos();
+  m_ViewSize = ImGui::GetWindowSize();
+  m_Grid->Draw(m_Zoom, UnitsPerPoint);
+  ImGui::EndChild();
+  DrawGridStatusBar();
+  DrawExtractDialog();
+  DrawExportDialog();
+  DrawExportProgress();
+}
+
+void DocumentView::DrawGridStatusBar() {
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
+  const ImGuiStyle &style = ImGui::GetStyle();
+  if (CanGoBack()) {
+    if (Widgets::IconLabelButton(Icons::ArrowLeft, "Back", "Back to where you were before following a link (Alt+Left)"))
+      GoBack();
+    ImGui::SameLine();
+  }
+  m_Grid->DrawTotals();
+  Widgets::SameLineRightAligned(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Fit Width").x + ImGui::CalcTextSize("100%").x +
+                                style.FramePadding.x * 4.0f + ZoomSliderWidth + ImGui::CalcTextSize("500%").x +
+                                style.ItemSpacing.x * 4.0f);
+  if (Widgets::IconButton(Icons::Moon, "Night colours: dark cells, light text", m_Night))
+    SetNight(!m_Night);
+  ImGui::SameLine();
+  if (ImGui::Button("Fit Width"))
+    FitWidth();
+  ImGui::SetItemTooltip("Zoom so every column in use fits");
+  ImGui::SameLine();
+  DrawZoom();
+  ImGui::PopStyleVar();
+}
+
 // A thin track with a round knob, logarithmic so each part of it changes
 // the size by the same proportion. Returns true while it changes zoom.
 static bool ZoomSlider(const char *id, float &zoom, float min, float max,
@@ -637,13 +719,33 @@ static bool ZoomSlider(const char *id, float &zoom, float min, float max,
   return changed;
 }
 
+// "100%", the slider and the percentage.
+void DocumentView::DrawZoom() {
+  if (ImGui::Button("100%"))
+    SetZoom(1.0f);
+  ImGui::SetItemTooltip("Actual size (Ctrl+0)");
+  ImGui::SameLine();
+  float zoom = m_Zoom;
+  if (ZoomSlider("##zoom", zoom, MinZoom, MaxZoom, ZoomSliderWidth))
+    SetZoom(zoom);
+  ImGui::SetItemTooltip("Zoom (Ctrl + wheel, Ctrl+= and Ctrl+-)");
+  ImGui::SameLine();
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("%.0f%%", m_Zoom * 100.0f);
+  // Room for the widest percentage, so nothing shifts as it changes.
+  const float percentWidth = ImGui::CalcTextSize("500%").x;
+  ImGui::SameLine(0.0f, 0.0f);
+  ImGui::Dummy(ImVec2(std::max(0.0f, percentWidth - ImGui::GetItemRectSize().x),
+                      0.0f));
+}
+
 void DocumentView::DrawStatusBar() {
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Widgets::ToolbarPadding);
   const ImGuiStyle &style = ImGui::GetStyle();
   auto buttonWidth = [&](const char *label) {
     return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2.0f;
   };
-  constexpr float sliderWidth = 140.0f, pageGap = 16.0f;
+  constexpr float sliderWidth = ZoomSliderWidth, pageGap = 16.0f;
   // The percentage gets room for the widest, so nothing shifts as it changes.
   const float percentWidth = ImGui::CalcTextSize("500%").x;
   // The page box fits the last page's number, digit for digit.
@@ -712,21 +814,7 @@ void DocumentView::DrawStatusBar() {
     FitWidth();
   ImGui::SetItemTooltip("Zoom so the widest page fills the view");
   ImGui::SameLine();
-  if (ImGui::Button("100%"))
-    SetZoom(1.0f);
-  ImGui::SetItemTooltip("Actual size (Ctrl+0)");
-  ImGui::SameLine();
-  float zoom = m_Zoom;
-  if (ZoomSlider("##zoom", zoom, MinZoom, MaxZoom, sliderWidth))
-    SetZoom(zoom);
-  ImGui::SetItemTooltip("Zoom (Ctrl + wheel, Ctrl+= and Ctrl+-)");
-  ImGui::SameLine();
-  ImGui::AlignTextToFramePadding();
-  ImGui::Text("%.0f%%", m_Zoom * 100.0f);
-  // Pad to the widest percentage.
-  ImGui::SameLine(0.0f, 0.0f);
-  ImGui::Dummy(ImVec2(std::max(0.0f, percentWidth - ImGui::GetItemRectSize().x),
-                      0.0f));
+  DrawZoom();
 
   ImGui::SameLine(0.0f, pageGap);
   ImGui::TextUnformatted(HasSlides() ? "Slide" : "Page");
@@ -1594,7 +1682,9 @@ void DocumentView::RequestFrames() {
     return;
   // Work done a little each frame, and what changes the frame after.
   const uint32_t pages = GetPageCount();
-  const bool finding = !m_Find.Searched.empty() && m_Find.Scanned < pages;
+  if (m_Grid && m_Grid->NeedsFrame())
+    Frames::Request();
+  const bool finding = !m_Grid && !m_Find.Searched.empty() && m_Find.Scanned < pages;
   if (m_Ocr || m_Export || finding || m_PendingScroll || m_FlowFollow) {
     Frames::Request();
     return;

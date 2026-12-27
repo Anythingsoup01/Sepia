@@ -166,7 +166,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       ImGui::Separator();
       if (ImGui::MenuItem("Copy", "Ctrl+C", false, view.HasTextSelection()))
         view.CopySelection();
-      if (ImGui::MenuItem("Select All on Page", "Ctrl+A", false,
+      if (ImGui::MenuItem(view.HasGrid() ? "Select All" : "Select All on Page", "Ctrl+A", false,
                           view.HasDocument() && !view.IsEditing()))
         view.SelectAllText();
       if (ImGui::MenuItem("Find...", "Ctrl+F", false, view.HasDocument()))
@@ -282,7 +282,9 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.GoBack();
       ImGui::Separator();
       bool twoPages = view.GetTwoPages();
-      if (ImGui::MenuItem("Two Pages", nullptr, &twoPages))
+      // A spreadsheet has no pages on screen to go side by side or list.
+      const bool paged = !view.HasGrid();
+      if (ImGui::MenuItem("Two Pages", nullptr, &twoPages, paged))
         view.SetTwoPages(twoPages);
       bool night = view.GetNight();
       if (ImGui::MenuItem("Night Colours", nullptr, &night))
@@ -292,14 +294,14 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Presentation", "F5", false, open))
         view.StartPresenting();
       ImGui::Separator();
-      ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
+      ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar(), paged);
       ImGui::MenuItem("Speaker Notes", nullptr, &view.ShowNotes(), open && view.HasSpeakerNotes());
-      if (ImGui::MenuItem("Comments List", nullptr, false, open))
+      if (ImGui::MenuItem("Comments List", nullptr, false, open && paged))
         view.ShowComments();
       // While editing they're always shown.
       bool shown = view.AnnotationsShown();
       if (ImGui::MenuItem("Annotations", "Ctrl+Shift+A", &shown,
-                          open && !view.IsEditing()))
+                          open && paged && !view.IsEditing()))
         view.ShowAnnotations() = shown;
       ImGui::SetItemTooltip("Highlights and notes, with what they say beside "
                             "the pages");

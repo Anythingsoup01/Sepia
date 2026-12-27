@@ -1,6 +1,8 @@
 #include "Sepia/View/RenderWorker.h"
 #include "Sepia/Core/Frames.h"
 
+#include "DocumentCore/Grid.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -46,7 +48,8 @@ RenderWorker::~RenderWorker() {
 }
 
 bool RenderWorker::SameJob(const Job &a, const Job &b) {
-  return a.Page == b.Page && std::abs(a.Scale - b.Scale) < 1e-4f;
+  return a.Page == b.Page && std::abs(a.Scale - b.Scale) < 1e-4f && a.Tile == b.Tile && a.X == b.X &&
+         a.Y == b.Y;
 }
 
 uint32_t RenderWorker::AddClient() {
@@ -122,6 +125,15 @@ void RenderWorker::Recycle(DocumentCore::PageBitmap &&bitmap) {
   m_WorkAvailable.notify_one();
 }
 
+void RenderWorker::SetTask(std::function<bool()> task) {
+  {
+    std::lock_guard lock(m_Mutex);
+    m_Task = std::move(task);
+    ++m_TaskCount;
+  }
+  m_WorkAvailable.notify_one();
+}
+
 void RenderWorker::TakeText(std::vector<TextResult> &out) {
   std::lock_guard lock(m_Mutex);
   for (TextResult &result : m_TextDone)
@@ -131,13 +143,16 @@ void RenderWorker::TakeText(std::vector<TextResult> &out) {
 
 void RenderWorker::WorkerLoop() {
   auto hasWork = [this] {
-    return !m_TextQueue.empty() ||
+    return !m_TextQueue.empty() || m_Task ||
            std::any_of(m_Clients.begin(), m_Clients.end(),
                        [](const Client &c) { return !c.Queue.empty(); });
   };
 
+  bool taskTurn = true; // Turn about with renders
   for (;;) {
     std::optional<uint32_t> textPage;
+    std::function<bool()> task;
+    uint64_t taskCount = 0;
     Job job;
     DocumentCore::PageBitmap spare;
     uint32_t client = 0;
@@ -166,7 +181,13 @@ void RenderWorker::WorkerLoop() {
         // Text first: the user is waiting on it to select.
         textPage = m_TextQueue.front();
         m_TextQueue.pop_front();
+      } else if (m_Task && (taskTurn || std::all_of(m_Clients.begin(), m_Clients.end(),
+                                                    [](const Client &c) { return c.Queue.empty(); }))) {
+        task = m_Task;
+        taskCount = m_TaskCount;
+        taskTurn = false;
       } else {
+        taskTurn = true;
         // The first client with work, so the main view beats the thumbnails.
         while (m_Clients[client].Queue.empty())
           ++client;
@@ -196,6 +217,26 @@ void RenderWorker::WorkerLoop() {
       continue;
     }
 
+    if (task) {
+      {
+        std::unique_lock document(m_DocumentMutex);
+        if (task()) {
+          // A moment for whoever's waiting in Pause: taken again at once,
+          // the lock would hardly ever be theirs.
+          document.unlock();
+          std::this_thread::sleep_for(std::chrono::microseconds(100));
+          continue;
+        }
+      }
+      {
+        std::lock_guard lock(m_Mutex);
+        if (taskCount == m_TaskCount)
+          m_Task = nullptr;
+      }
+      Frames::Request();
+      continue;
+    }
+
     Result result;
     result.Request = job;
     result.Bitmap = std::move(spare); // Drawn into, if there was one
@@ -203,7 +244,10 @@ void RenderWorker::WorkerLoop() {
     result.Night = m_Night;
     {
       std::lock_guard document(m_DocumentMutex);
-      result.Ok = m_Document.RenderPage(job.Page, job.Scale, result.Bitmap);
+      DocumentCore::IGrid *grid = job.Tile ? m_Document.AsGrid() : nullptr;
+      result.Ok = grid ? grid->RenderArea(job.Page, job.X * TileSize, job.Y * TileSize, TileSize, TileSize,
+                                          job.Scale, result.Bitmap)
+                       : m_Document.RenderPage(job.Page, job.Scale, result.Bitmap);
     }
     if (result.Ok && result.Night)
       ToNight(result.Bitmap);

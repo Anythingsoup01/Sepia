@@ -6,11 +6,11 @@ For each format there are three kinds:
   B  a few pages packed full (tiny type, big tables, many shapes and pictures)
   C  many pages packed full (B's pages, over and over)
 
-Formats: PDF, EPUB, Word (.docx), PowerPoint (.pptx) and pictures (multi-page TIFF; one huge
+Formats: PDF, EPUB, Word (.docx), PowerPoint (.pptx), Excel (.xlsx) and pictures (multi-page TIFF; one huge
 PNG; an SVG of very many shapes). Everything is written by this script with
 Python's standard library, plus Pillow for the pictures.
 
-    python3 Tests/Stress/generate.py [--out DIR] [--scale S] [--only pdf,epub,docx,pptx,image] [--kinds A,B,C]
+    python3 Tests/Stress/generate.py [--out DIR] [--scale S] [--only pdf,epub,docx,pptx,xlsx,image] [--kinds A,B,C]
 
 --scale multiplies every page count (0.1 for a quick run, 2 for a harder
 one). The files are deterministic: the same arguments give the same bytes.
@@ -636,6 +636,91 @@ def make_pptx(path, slides, dense, seed):
 
 
 # ---------------------------------------------------------------------------
+# Excel
+
+S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' \
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+
+
+def x_column(c):
+    name = ""
+    while c >= 0:
+        name = chr(65 + c % 26) + name
+        c = c // 26 - 1
+    return name
+
+
+def make_xlsx(path, sheets, rows, dense, seed):
+    """Sheets of a name, a date, words and numbers (A), or of forty columns
+    of formatted numbers and formulas with conditional formatting, borders
+    and merged cells (B, C)."""
+    rng = random.Random(seed)
+    texts = [sentence(rng, rng.randint(1, 4)) for _ in range(5000)] + [sentence(rng, 14) for _ in range(200)]
+    columns = 40 if dense else 10
+    names = [x_column(c) for c in range(columns)]
+    fills = ("DDEBF7", "E2EFDA", "FFF2CC", "FCE4D6")
+    styles = (f'<styleSheet {S}><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00;[Red]\\-#,##0.00"/></numFmts>'
+              '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+              '<fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+              + "".join(f'<fill><patternFill patternType="solid"><fgColor rgb="FF{f}"/></patternFill></fill>' for f in fills) +
+              '</fills><borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>'
+              '<cellXfs count="8"><xf/><xf numFmtId="14"/><xf numFmtId="164"/>'
+              + "".join(f'<xf numFmtId="164" fillId="{i + 2}" borderId="1"/>' for i in range(4)) +
+              '<xf><alignment wrapText="1"/></xf></cellXfs><dxfs count="1"><dxf><font><color rgb="FF9C0006"/></font>'
+              '<fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs></styleSheet>')
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    when = (2026, 1, 1, 0, 0, 0)
+    with zipfile.ZipFile(path, "w") as z:
+        def put(name, data):
+            z.writestr(zipfile.ZipInfo(name, when), head + data, zipfile.ZIP_DEFLATED)
+
+        put("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
+            + "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(sheets)) + '</Types>')
+        rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        put("_rels/.rels", rels + f'<Relationship Id="rId1" Type="{REL}officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        put("xl/workbook.xml", f'<workbook {S}><sheets>' + "".join(f'<sheet name="Sheet{i + 1}" sheetId="{i + 1}" r:id="rId{i + 1}"/>' for i in range(sheets)) + '</sheets></workbook>')
+        put("xl/_rels/workbook.xml.rels", rels + "".join(f'<Relationship Id="rId{i + 1}" Type="{REL}worksheet" Target="worksheets/sheet{i + 1}.xml"/>' for i in range(sheets)) +
+            f'<Relationship Id="rIdS" Type="{REL}styles" Target="styles.xml"/><Relationship Id="rIdT" Type="{REL}sharedStrings" Target="sharedStrings.xml"/></Relationships>')
+        put("xl/styles.xml", styles)
+        put("xl/sharedStrings.xml", f'<sst {S}>' + "".join(f'<si><t>{esc(t)}</t></si>' for t in texts) + '</sst>')
+        for sheet in range(sheets):
+            parts = [f'<worksheet {S}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews><sheetData>']
+            for r in range(1, rows + 1):
+                cells = []
+                for c in range(columns):
+                    ref = f'{names[c]}{r}'
+                    if dense:
+                        if c == 0:
+                            cells.append(f'<c r="{ref}" t="s" s="7"><v>{rng.randrange(5000, 5200)}</v></c>')
+                        elif c % 10 == 9:
+                            cells.append(f'<c r="{ref}" s="2"><f>SUM({names[c - 8]}{r}:{names[c - 1]}{r})</f><v>{rng.uniform(-9e3, 9e4):.4f}</v></c>')
+                        else:
+                            cells.append(f'<c r="{ref}" s="{3 + (r + c) % 4}"><v>{rng.uniform(-1e4, 1e4):.4f}</v></c>')
+                    elif c in (0, 2):
+                        cells.append(f'<c r="{ref}" t="s"><v>{rng.randrange(5000)}</v></c>')
+                    elif c == 1:
+                        cells.append(f'<c r="{ref}" s="1"><v>{40000 + r % 6000}</v></c>')
+                    else:
+                        cells.append(f'<c r="{ref}"><v>{rng.randrange(100000) / 100}</v></c>')
+                parts.append(f'<row r="{r}">{"".join(cells)}</row>')
+            parts.append('</sheetData>')
+            if dense:
+                merges = [f'AP{r}:AR{r + 2}' for r in range(2, rows - 2, 10)]
+                if merges:
+                    parts.append(f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + '</mergeCells>')
+                parts.append(f'<conditionalFormatting sqref="B1:I{rows}"><cfRule type="cellIs" dxfId="0" priority="1" operator="lessThan"><formula>-5000</formula></cfRule></conditionalFormatting>'
+                             f'<conditionalFormatting sqref="K1:S{rows}"><cfRule type="colorScale" priority="2"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>'
+                             f'<color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>')
+            parts.append('</worksheet>')
+            put(f"xl/worksheets/sheet{sheet + 1}.xml", "".join(parts))
+
+
+# ---------------------------------------------------------------------------
 # Pictures
 
 
@@ -706,7 +791,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="stress-files", help="folder for the files (made if missing)")
     ap.add_argument("--scale", type=float, default=1.0, help="multiplies every page count")
-    ap.add_argument("--only", default="pdf,epub,docx,pptx,image", help="formats to make")
+    ap.add_argument("--only", default="pdf,epub,docx,pptx,xlsx,image", help="formats to make")
     ap.add_argument("--kinds", default="A,B,C", help="kinds to make")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -734,6 +819,10 @@ def main():
         jobs += [("A", "pptx-A-many-slides.pptx", lambda p: make_pptx(p, count(1000), False, 14)),
                  ("B", "pptx-B-few-dense-slides.pptx", lambda p: make_pptx(p, count(5), True, 15)),
                  ("C", "pptx-C-many-dense-slides.pptx", lambda p: make_pptx(p, count(500), True, 16))]
+    if "xlsx" in formats:
+        jobs += [("A", "xlsx-A-many-rows.xlsx", lambda p: make_xlsx(p, 1, count(100000), False, 17)),
+                 ("B", "xlsx-B-few-dense-rows.xlsx", lambda p: make_xlsx(p, 1, count(300), True, 18)),
+                 ("C", "xlsx-C-many-dense-sheets.xlsx", lambda p: make_xlsx(p, 10, count(10000), True, 19))]
     if "image" in formats:
         jobs += [("A", "image-A-many-pages.tiff", lambda p: make_tiff(p, count(1000), (1275, 1650), False, 10)),
                  ("B", "image-B-huge-picture.png", lambda p: make_huge_png(p, 12000, 11)),

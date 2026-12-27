@@ -14,6 +14,7 @@ src/Sepia/UI/FileDialog.cpp
 src/Sepia/UI/Formats.cpp
 src/Sepia/UI/ImageFile.cpp
 src/Sepia/UI/OCR.cpp
+src/Sepia/UI/OpenUri.cpp
 src/Sepia/UI/Printing.cpp
 src/Sepia/UI/TextFonts.cpp
 src/Sepia/UI/Widgets.cpp
@@ -31,6 +32,7 @@ src/Sepia/View/DocumentViewRedact.cpp
 src/Sepia/View/DocumentViewShapes.cpp
 src/Sepia/View/DocumentViewSign.cpp
 src/Sepia/View/DocumentViewToolbar.cpp
+src/Sepia/View/GridView.cpp
 src/Sepia/View/PageCache.cpp
 src/Sepia/View/PageRanges.cpp
 src/Sepia/View/PageSidebar.cpp
@@ -50,6 +52,7 @@ src/Sepia/Layer/SepiaLayer.h
 src/Sepia/UI/FileDialog.h
 src/Sepia/UI/Formats.h
 src/Sepia/UI/IconFont.h
+src/Sepia/UI/OpenUri.h
 src/Sepia/UI/ImageFile.h
 src/Sepia/UI/OCR.h
 src/Sepia/UI/Printing.h
@@ -57,6 +60,7 @@ src/Sepia/UI/TextFonts.h
 src/Sepia/UI/Widgets.h
 src/Sepia/View/CombineDialog.h
 src/Sepia/View/DocumentView.h
+src/Sepia/View/GridView.h
 src/Sepia/View/PageCache.h
 src/Sepia/View/PageLayout.h
 src/Sepia/View/PageRanges.h

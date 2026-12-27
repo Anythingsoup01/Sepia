@@ -1,5 +1,6 @@
 #include "DocumentCore/Zip.h"
 
+#include <algorithm>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -34,7 +35,15 @@ void Zip::Close() {
   m_File = -1;
   m_Size = 0;
   m_Entries.clear();
+  m_Folded.clear();
   m_Order.clear();
+}
+
+static std::string Folded(std::string name) {
+  for (char &c : name)
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c - 'A' + 'a');
+  return name;
 }
 
 bool Zip::ReadAt(uint64_t offset, size_t length, std::string &out) const {
@@ -112,9 +121,26 @@ bool Zip::Open(const std::filesystem::path &path) {
       return false;
     }
     std::string name = b.substr(at + 46, nameLength);
+    // Some programs on Windows write its separators.
+    std::replace(name.begin(), name.end(), '\\', '/');
+    // ZIP64: what doesn't fit in 32 bits (or needn't have been put there)
+    // is after the name.
+    for (size_t x = at + 46 + nameLength, last = std::min(b.size(), x + extra); x + 4 <= last; x += 4 + U16(b, x + 2)) {
+      if (U16(b, x) != 1)
+        continue;
+      size_t field = x + 4;
+      for (uint32_t *value : {&entry.Size, &entry.Packed, &entry.Header})
+        if (*value == 0xFFFFFFFF && field + 8 <= last) {
+          if (U32(b, field + 4) == 0)
+            *value = U32(b, field);
+          field += 8;
+        }
+      break;
+    }
     if (!m_Entries.count(name))
       m_Order.push_back(name);
     m_Entries[name] = entry;
+    m_Folded.emplace(Folded(name), name);
     at += 46 + nameLength + extra + comment;
   }
   if (m_Entries.empty()) {
@@ -124,11 +150,19 @@ bool Zip::Open(const std::filesystem::path &path) {
   return true;
 }
 
-std::optional<std::string> Zip::Read(const std::string &name) const {
+const Zip::Entry *Zip::Find(const std::string &name) const {
   auto it = m_Entries.find(name);
   if (it == m_Entries.end())
+    if (auto folded = m_Folded.find(Folded(name)); folded != m_Folded.end())
+      it = m_Entries.find(folded->second);
+  return it == m_Entries.end() ? nullptr : &it->second;
+}
+
+std::optional<std::string> Zip::Read(const std::string &name) const {
+  const Entry *found = Find(name);
+  if (!found)
     return std::nullopt;
-  const Entry &e = it->second;
+  const Entry &e = *found;
   uint64_t data = 0;
   std::string packed;
   if (e.Size > MaxSize || !DataAt(e, data) || !ReadAt(data, e.Packed, packed))
@@ -162,11 +196,11 @@ bool Zip::DataAt(const Entry &e, uint64_t &data) const {
 }
 
 bool Zip::Raw(const std::string &name, ZipRaw &out) const {
-  auto it = m_Entries.find(name);
+  const Entry *found = Find(name);
   uint64_t data = 0;
-  if (it == m_Entries.end() || !DataAt(it->second, data))
+  if (!found || !DataAt(*found, data))
     return false;
-  const Entry &e = it->second;
+  const Entry &e = *found;
   out.Method = e.Method;
   out.Crc = e.Crc;
   out.Size = e.Size;
