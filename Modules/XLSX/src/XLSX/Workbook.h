@@ -6,11 +6,13 @@
 #include "PPTX/Geometry.h"
 #include "XLSX/NumberFormat.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -185,6 +187,19 @@ struct RuleSet {
   std::vector<Rule> Rules;
 };
 
+// What a table's column is filtered by.
+struct ColumnFilter {
+  long Column = 0; // By its number
+  enum Kind : uint8_t { None, Values, Tests, Other } Type = None; // Other: a way there's no telling here
+  std::vector<std::string> Texts; // As shown, folded
+  std::vector<std::pair<double, double>> Dates; // From, and before
+  bool Blank = false;
+  std::vector<std::pair<std::string, std::string>> Compared; // "greaterThan", what
+  bool Both = false; // Or either
+  bool Ours = false; // Not as in the file
+  std::vector<std::string> Written; // Texts, as they're to be written
+};
+
 struct Table {
   CellRange Where;
   std::string Name, Part;
@@ -194,6 +209,7 @@ struct Table {
   std::string Style;
   bool Header = true, Totals = false;
   bool RowBands = false, ColumnBands = false, First = false, Last = false;
+  std::vector<ColumnFilter> Filters;
 };
 
 struct Comment {
@@ -236,8 +252,17 @@ struct Pivot {
     std::vector<int> Items; // Of those fields, -1 for all of one
     int Data = 0;
     bool Total = false;
+    char Type = 'd'; // Items', 's' a subtotal, 'g' of everything, 'b' an empty one
   };
   std::vector<Line> Rows, Columns;
+  std::string Name, Part;
+  // Once a slicer has filtered it: what's left out of each field (its
+  // cache's items), and the lines it had in its file.
+  bool Refiltered = false;
+  std::map<size_t, std::set<int>> Hidden;
+  std::map<size_t, std::set<int>> Idle; // Items nothing has now, of fields with slicers
+  std::vector<Line> RowsWere, ColumnsWere;
+  std::vector<size_t> Counts; // Its cache's items, by field
 };
 
 // What a cell stands for (a currency, a stock): its fields.
@@ -256,8 +281,19 @@ struct Slicer {
   struct Item {
     std::string Text;
     bool Chosen = true, Empty = false; // Empty: nothing has it now
+    int Value = -1;                    // Its number in a pivot table's cache
+    std::vector<double> Dates;         // A table's, that are shown so
+    bool IsBlank = false;              // A table's empty cells
   };
   std::vector<Item> Items;
+  bool Filtered() const {
+    return std::any_of(Items.begin(), Items.end(), [](const Item &i) { return !i.Chosen; });
+  }
+  // What it filters: pivot tables, by their sheets' ids and names, or a
+  // table's column.
+  std::string Cache, Field;
+  std::vector<std::pair<uint32_t, std::string>> Pivots;
+  long Table = -1, Column = -1;
 };
 
 // Something over the cells: a picture, a chart, a shape.
@@ -373,6 +409,10 @@ struct Sheet {
   uint32_t TallestMerge = 0;
   void IndexMerged(); // After Merged was changed
 };
+
+// Whether a cell stays with a filter of its column; nothing if there's no
+// telling. shown: what it says, folded.
+std::optional<bool> Passes(const ColumnFilter &filter, const Cell *cell, const std::string &shown);
 
 // A text with what XML can't have in it ("_x000D_") read.
 std::string Unmarked(std::string text);

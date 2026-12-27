@@ -4,10 +4,16 @@
 #include "XLSX/Nodes.h"
 #include "XLSX/Workbook.h"
 
+#include <glib.h>
+
 #include <algorithm>
+#include <cstdio>
+#include <tuple>
 #include <cmath>
 
 namespace XLSX {
+
+static ColumnFilter ReadColumnFilter(const xmlNode *column, bool from1904);
 
 void Workbook::ReadExtras(Sheet &sheet) {
   const DOCX::Relationships &rels = Package.RelationshipsOf(sheet.Part);
@@ -49,6 +55,12 @@ void Workbook::ReadExtras(Sheet &sheet) {
         t.ColumnIds.push_back(Whole(c, "id").value_or(0));
       }
       ReadFilter(sheet, Sub(root, "autoFilter"));
+      for (const xmlNode *f = Sub(Sub(root, "autoFilter"), "filterColumn"); f; f = After(f, "filterColumn"))
+        if (const size_t at = static_cast<size_t>(std::max(0l, Whole(f, "colId").value_or(0))); at < t.ColumnIds.size())
+          if (ColumnFilter filter = ReadColumnFilter(f, From1904); filter.Type != ColumnFilter::None) {
+            filter.Column = t.ColumnIds[at];
+            t.Filters.push_back(std::move(filter));
+          }
       t.Header = Whole(root, "headerRowCount").value_or(1) > 0;
       t.Totals = Whole(root, "totalsRowCount").value_or(0) > 0;
       const xmlNode *style = Sub(root, "tableStyleInfo");
@@ -90,6 +102,83 @@ void Workbook::ReadExtras(Sheet &sheet) {
   }
 }
 
+static ColumnFilter ReadColumnFilter(const xmlNode *column, bool from1904) {
+  ColumnFilter out;
+  if (const xmlNode *values = Sub(column, "filters")) {
+    out.Type = ColumnFilter::Values;
+    out.Blank = Flag(values, "blank", false);
+    for (const xmlNode *f = Sub(values, "filter"); f; f = After(f, "filter"))
+      out.Texts.push_back(Folded(Unmarked(Text(f, "val").value_or(""))));
+    for (const xmlNode *d = Sub(values, "dateGroupItem"); d; d = After(d, "dateGroupItem")) {
+      const std::string by = Text(d, "dateTimeGrouping").value_or("day");
+      long y = Whole(d, "year").value_or(1900), m = Whole(d, "month").value_or(1), day = Whole(d, "day").value_or(1);
+      const long clock = Whole(d, "hour").value_or(0) * 3600 + Whole(d, "minute").value_or(0) * 60 + Whole(d, "second").value_or(0);
+      auto serial = [&](long year, long month, long dayOf) {
+        year += (month - 1) / 12, month = (month - 1) % 12 + 1;
+        char iso[40];
+        std::snprintf(iso, sizeof iso, "%04ld-%02ld-01T00:00:00", year, month);
+        return IsoDate(iso, from1904) + double(dayOf - 1);
+      };
+      const double from = serial(y, m, day) + double(clock) / 86400;
+      const double to = by == "year" ? serial(y + 1, 1, 1) : by == "month" ? serial(y, m + 1, 1) : from + (by == "hour" ? 3600.0 : by == "minute" ? 60.0 : by == "second" ? 1.0 : 86400.0) / 86400;
+      out.Dates.emplace_back(from, to);
+    }
+  } else if (const xmlNode *tests = Sub(column, "customFilters")) {
+    out.Type = ColumnFilter::Tests;
+    out.Both = Flag(tests, "and", false);
+    for (const xmlNode *f = Sub(tests, "customFilter"); f; f = After(f, "customFilter"))
+      out.Compared.emplace_back(Text(f, "operator").value_or("equal"), Text(f, "val").value_or(""));
+  } else {
+    for (const xmlNode *n = column->children; n; n = n->next)
+      if (n->type == XML_ELEMENT_NODE && !Named(n, "extLst"))
+        out.Type = ColumnFilter::Other;
+  }
+  return out;
+}
+
+std::optional<bool> Passes(const ColumnFilter &filter, const Cell *cell, const std::string &shown) {
+  const bool empty = !cell || cell->Kind == CellKind::Empty || shown.empty();
+  switch (filter.Type) {
+  case ColumnFilter::None: return true;
+  case ColumnFilter::Other: return {};
+  case ColumnFilter::Values:
+    if (empty)
+      return filter.Blank;
+    if (std::find(filter.Texts.begin(), filter.Texts.end(), shown) != filter.Texts.end())
+      return true;
+    return cell->Kind == CellKind::Number && std::any_of(filter.Dates.begin(), filter.Dates.end(), [&](const auto &d) {
+             return cell->Number > d.first - 1e-6 && cell->Number < d.second - 1e-6;
+           });
+  case ColumnFilter::Tests: break;
+  }
+  bool any = false, all = true;
+  for (const auto &[how, what] : filter.Compared) {
+    const auto number = DOCX::Real(what);
+    bool is = false;
+    if (how == "equal" || how == "notEqual") {
+      // (A space is how "not empty" is said.)
+      if (what == " " || what.empty())
+        is = empty;
+      else if (cell && cell->Kind == CellKind::Number && number)
+        is = cell->Number == *number;
+      else
+        is = g_pattern_match_simple(Folded(what).c_str(), shown.c_str());
+      is = is == (how == "equal");
+    } else if (!empty) {
+      int order = 0;
+      if (cell->Kind == CellKind::Number && number)
+        order = cell->Number < *number ? -1 : cell->Number > *number;
+      else if (cell->Kind == CellKind::Number || number)
+        order = 2; // Never
+      else
+        order = std::clamp(g_utf8_collate(shown.c_str(), Folded(what).c_str()), -1, 1);
+      is = order != 2 && (how == "lessThan" ? order < 0 : how == "lessThanOrEqual" ? order <= 0 : how == "greaterThan" ? order > 0 : order >= 0);
+    }
+    any |= is, all &= is;
+  }
+  return filter.Both ? all : any;
+}
+
 void Workbook::ReadPivot(uint32_t sheet, const std::string &part) {
   const DOCX::ParsedPart parsed(Package, part);
   const xmlNode *root = parsed ? xmlDocGetRootElement(parsed.Doc()) : nullptr;
@@ -102,6 +191,8 @@ void Workbook::ReadPivot(uint32_t sheet, const std::string &part) {
   Pivot p;
   p.Sheet = sheet;
   p.Where = *where;
+  p.Part = part;
+  p.Name = Text(root, "name").value_or("");
   p.FirstRow = static_cast<uint32_t>(std::clamp<long>(Whole(location, "firstDataRow").value_or(1), 0, 1000));
   p.FirstColumn = static_cast<uint32_t>(std::clamp<long>(Whole(location, "firstDataCol").value_or(1), 0, 1000));
   std::vector<std::vector<std::string>> shared;
@@ -145,6 +236,7 @@ void Workbook::ReadPivot(uint32_t sheet, const std::string &part) {
       line.Data = static_cast<int>(Whole(i, "i").value_or(0));
       const std::string type = Text(i, "t").value_or("data");
       line.Total = type != "data";
+      line.Type = type == "data" ? 'd' : type == "grand" ? 'g' : type == "blank" ? 'b' : 's';
       // As many as r are the same as the line before's.
       size_t k = static_cast<size_t>(std::clamp<long>(Whole(i, "r").value_or(0), 0, long(of.size())));
       if (!lines.empty())
@@ -250,6 +342,18 @@ std::shared_ptr<Slicer> Workbook::ReadSlicer(const Sheet &sheet, const std::stri
     if (Text(root, "name").value_or("") != cache)
       continue;
     const std::string field = Text(root, "sourceName").value_or("");
+    out->Cache = rel.Target;
+    out->Field = field;
+    if (const xmlNode *pivots = Sub(root, "pivotTables")) {
+      // (Sheets' own numbers, in the file's order.)
+      const DOCX::ParsedPart book(Package, Package.MainPart());
+      for (const xmlNode *p = Sub(pivots, "pivotTable"); p; p = After(p, "pivotTable")) {
+        uint32_t place = 0;
+        for (const xmlNode *s = book ? Sub(Sub(xmlDocGetRootElement(book.Doc()), "sheets"), "sheet") : nullptr; s; s = After(s, "sheet"), ++place)
+          if (Text(s, "sheetId") == Text(p, "tabId"))
+            out->Pivots.emplace_back(place, Text(p, "name").value_or(""));
+      }
+    }
     if (const xmlNode *items = Sub(Sub(Sub(root, "data"), "tabular"), "items")) {
       // A pivot table's: numbers of its cache's values.
       std::vector<std::string> values;
@@ -276,8 +380,21 @@ std::shared_ptr<Slicer> Workbook::ReadSlicer(const Sheet &sheet, const std::stri
       for (const xmlNode *i = Sub(items, "i"); i; i = After(i, "i")) {
         const long x = Whole(i, "x").value_or(-1);
         if (x >= 0 && static_cast<size_t>(x) < values.size())
-          out->Items.push_back({values[static_cast<size_t>(x)], Flag(i, "s", false), Flag(i, "nd", false)});
+          out->Items.push_back({values[static_cast<size_t>(x)], Flag(i, "s", false), Flag(i, "nd", false), static_cast<int>(x), {}, false});
       }
+      // As it was filtered since.
+      for (const Pivot &p : Pivots)
+        if (p.Refiltered && std::find(out->Pivots.begin(), out->Pivots.end(), std::pair(Sheets[p.Sheet].Id, p.Name)) != out->Pivots.end())
+          for (size_t f = 0; f < p.Fields.size(); ++f)
+            if (p.Fields[f].Name == field) {
+              const auto hidden = p.Hidden.find(f), idle = p.Idle.find(f);
+              for (Slicer::Item &i : out->Items) {
+                i.Chosen = hidden == p.Hidden.end() || !hidden->second.count(i.Value);
+                i.Empty = idle != p.Idle.end() && idle->second.count(i.Value);
+              }
+            }
+      if (Text(Sub(Sub(root, "data"), "tabular"), "crossFilter").value_or("showItemsWithDataAtTop") == "showItemsWithDataAtTop")
+        std::stable_partition(out->Items.begin(), out->Items.end(), [](const Slicer::Item &i) { return !i.Empty; });
       return out;
     }
     // A table's: what's in its column, chosen where it isn't filtered out.
@@ -289,17 +406,45 @@ std::shared_ptr<Slicer> Workbook::ReadSlicer(const Sheet &sheet, const std::stri
           if (!of || t.Id != id || column < 1 || static_cast<size_t>(column) > t.Columns.size())
             continue;
           const size_t at = t.Where.Column0 + static_cast<size_t>(std::find(t.ColumnIds.begin(), t.ColumnIds.end(), column) - t.ColumnIds.begin());
-          std::map<std::string, Slicer::Item> found;
-          for (const Row &row : s.Rows)
-            for (const Cell &cell : row.Cells)
-              if (cell.Column == at && row.Index >= t.Where.Row0 + t.Header && row.Index + t.Totals <= t.Where.Row1 &&
-                  cell.Kind != CellKind::Empty) {
-                const std::string text = ShownOf(s, cell, Looks[cell.Look]).Text;
-                Slicer::Item &item = found.try_emplace(Folded(text), Slicer::Item{text, false, false}).first->second;
-                item.Chosen |= !row.Hidden;
+          out->Table = id, out->Column = column;
+          const ColumnFilter *own = nullptr;
+          for (const ColumnFilter &f : t.Filters)
+            if (f.Column == column)
+              own = &f;
+          // Numbers and dates in their order, before texts; what's empty last.
+          std::map<std::tuple<int, double, std::string>, Slicer::Item> found;
+          for (uint32_t r = t.Where.Row0 + t.Header; r + t.Totals <= t.Where.Row1; ++r) {
+            const Row *row = s.RowAt(r);
+            const Cell *cell = s.CellAt({r, static_cast<uint32_t>(at)});
+            const std::string text = cell && cell->Kind != CellKind::Empty ? ShownOf(s, *cell, Looks[cell->Look]).Text : "";
+            const std::string folded = Folded(text);
+            const bool number = cell && cell->Kind == CellKind::Number && !text.empty();
+            Slicer::Item *item = nullptr;
+            const std::tuple key{text.empty() ? 2 : number ? 0 : 1, number ? cell->Number : 0.0, folded};
+            // (Those that say the same are one, whatever they're exactly.)
+            for (auto &[k, i] : found)
+              if (number && std::get<0>(k) == 0 && std::get<2>(k) == folded) {
+                item = &i;
+                break;
               }
+            if (!item)
+              item = &found.try_emplace(key, Slicer::Item{text.empty() ? "(blank)" : text, false, true, -1, {}, text.empty()}).first->second;
+            if (number && Formats[Looks[cell->Look].Format].IsDate())
+              item->Dates.push_back(cell->Number);
+            item->Chosen |= own ? Passes(*own, cell, folded).value_or(!row || !row->Hidden) : true;
+            bool others = true;
+            for (const ColumnFilter &f : t.Filters)
+              if (&f != own) {
+                const auto c = std::find(t.ColumnIds.begin(), t.ColumnIds.end(), f.Column) - t.ColumnIds.begin();
+                const Cell *other = s.CellAt({r, t.Where.Column0 + static_cast<uint32_t>(c)});
+                others = others && Passes(f, other, other && other->Kind != CellKind::Empty ? Folded(ShownOf(s, *other, Looks[other->Look]).Text) : "").value_or(true);
+              }
+            item->Empty = item->Empty && !others;
+          }
           for (auto &[key, item] : found)
             out->Items.push_back(std::move(item));
+          if (Text(of, "crossFilter").value_or("showItemsWithDataAtTop") == "showItemsWithDataAtTop")
+            std::stable_partition(out->Items.begin(), out->Items.end(), [](const Slicer::Item &i) { return !i.Empty; });
           return out;
         }
     }

@@ -65,6 +65,8 @@ public:
             std::vector<DocumentCore::GridMatch> &found) override;
   std::vector<DocumentCore::GridObject> GetObjects(uint32_t sheet) override;
   bool ScrollObject(uint32_t sheet, uint32_t id, double by) override;
+  bool GetSlicer(uint32_t sheet, uint32_t id, DocumentCore::GridSlicer &out) override;
+  int SlicerItemAt(uint32_t sheet, uint32_t id, double x, double y) override;
 
   // What some cells a chart names have in them, hidden ones left out: false
   // if it's no cells.

@@ -2,7 +2,9 @@
 
 #include "XLSX/Formula.h"
 #include "XLSX/Nodes.h"
+#include "XLSX/NumberFormat.h"
 #include "XLSX/SheetScan.h"
+#include "XLSXEdit/PivotMake.h"
 #include "XLSXEdit/SheetWriter.h"
 
 #include <algorithm>
@@ -627,6 +629,60 @@ std::optional<std::string> SheetAfter(const std::string &xml, const Follower &fo
 // ---------------------------------------------------------------------------
 // Tables
 
+// A column's filter as it is now, in place of the one there.
+static void WriteFilter(xmlNode *filter, long column, const XLSX::ColumnFilter &now, bool from1904) {
+  xmlNode *own = nullptr, *before = nullptr;
+  for (const xmlNode *f = Sub(filter, "filterColumn"); f; f = After(f, "filterColumn")) {
+    const long at = Whole(f, "colId").value_or(0);
+    if (at == column)
+      own = Mutable(f);
+    else if (at > column && !before)
+      before = Mutable(f);
+  }
+  if (now.Type == XLSX::ColumnFilter::None) {
+    if (own && (Text(own, "hiddenButton") || Text(own, "showButton")))
+      while (own->children)
+        Remove(own->children);
+    else if (own)
+      Remove(own);
+    return;
+  }
+  if (!own) {
+    own = xmlNewNode(filter->ns, X("filterColumn"));
+    xmlSetProp(own, X("colId"), X(std::to_string(column)));
+    if (!before)
+      for (const char *name : {"sortState", "extLst"})
+        if (const xmlNode *n = Sub(filter, name); n && !before)
+          before = Mutable(n);
+    before ? xmlAddPrevSibling(before, own) : xmlAddChild(filter, own);
+  }
+  while (own->children)
+    Remove(own->children);
+  xmlNode *values = xmlNewChild(own, own->ns, X("filters"), nullptr);
+  if (now.Blank)
+    xmlSetProp(values, X("blank"), X("1"));
+  for (const std::string &text : now.Written)
+    xmlSetProp(xmlNewChild(values, own->ns, X("filter"), nullptr), X("val"), X(text));
+  for (const auto &[from, to] : now.Dates) {
+    xmlNode *d = xmlNewChild(values, own->ns, X("dateGroupItem"), nullptr);
+    XLSX::Date parts;
+    if (!XLSX::DateOf(from, from1904, 0, parts)) {
+      Remove(d);
+      continue;
+    }
+    const bool day = to - from > 0.5;
+    xmlSetProp(d, X("year"), X(std::to_string(parts.Year)));
+    xmlSetProp(d, X("month"), X(std::to_string(parts.Month)));
+    xmlSetProp(d, X("day"), X(std::to_string(parts.Day)));
+    if (!day) {
+      xmlSetProp(d, X("hour"), X(std::to_string(parts.Hour)));
+      xmlSetProp(d, X("minute"), X(std::to_string(parts.Minute)));
+      xmlSetProp(d, X("second"), X(std::to_string(static_cast<int>(parts.Second))));
+    }
+    xmlSetProp(d, X("dateTimeGrouping"), X(day ? "day" : "second"));
+  }
+}
+
 std::optional<std::string> TableAfter(const std::string &xml, const Follower &follower, const TablePart &how,
                                       const std::function<bool(xmlNode *, uint32_t)> &total) {
   Tree tree(xml);
@@ -725,6 +781,9 @@ std::optional<std::string> TableAfter(const std::string &xml, const Follower &fo
         const auto it = std::find(t.ColumnIds.begin(), t.ColumnIds.end(), ids[static_cast<size_t>(id)]);
         return it == t.ColumnIds.end() ? std::nullopt : std::optional(long(it - t.ColumnIds.begin()));
       });
+    for (const XLSX::ColumnFilter &f : t.Filters)
+      if (const auto it = std::find(t.ColumnIds.begin(), t.ColumnIds.end(), f.Column); f.Ours && it != t.ColumnIds.end())
+        WriteFilter(filter, long(it - t.ColumnIds.begin()), f, how.From1904), tree.Changed = true;
   }
   for (const xmlNode *state : {Sub(root, "sortState"), Sub(Sub(root, "autoFilter"), "sortState")}) {
     if (!state)
@@ -1053,13 +1112,134 @@ std::optional<std::string> NotesDrawingAfter(const std::string &vml, const Follo
   return out;
 }
 
-std::optional<std::string> PivotAfter(const std::string &xml, const Follower &follower) {
+// What a pivot table's lines are, as its part says them.
+static void WriteLines(xmlNode *root, const char *name, const std::vector<XLSX::Pivot::Line> &lines) {
+  xmlNode *list = Mutable(Sub(root, name));
+  if (!list)
+    return;
+  while (list->children)
+    Remove(list->children);
+  if (lines.empty()) {
+    Remove(list);
+    return;
+  }
+  xmlSetProp(list, X("count"), X(std::to_string(lines.size())));
+  for (size_t n = 0; n < lines.size(); ++n) {
+    const XLSX::Pivot::Line &line = lines[n];
+    xmlNode *i = xmlNewChild(list, list->ns, X("i"), nullptr);
+    if (line.Type != 'd')
+      xmlSetProp(i, X("t"), X(line.Type == 'g' ? "grand" : line.Type == 'b' ? "blank" : "default"));
+    const size_t same = line.Type == 'g' ? 0 : LineStart(lines, n);
+    if (same)
+      xmlSetProp(i, X("r"), X(std::to_string(same)));
+    if (line.Data)
+      xmlSetProp(i, X("i"), X(std::to_string(line.Data)));
+    for (size_t k = same; k < line.Items.size() && (line.Items[k] >= 0 || (line.Type == 'g' && k == 0)); ++k) {
+      xmlNode *x = xmlNewChild(i, list->ns, X("x"), nullptr);
+      if (line.Items[k] > 0)
+        xmlSetProp(x, X("v"), X(std::to_string(line.Items[k])));
+    }
+  }
+}
+
+// What's filtered out of a pivot table, and what it shows for that.
+static void Refilter(Tree &tree, const XLSX::Pivot &pivot) {
+  xmlNode *root = tree.Root();
+  tree.Changed = true;
+  if (xmlNode *location = Mutable(Sub(root, "location")))
+    xmlSetProp(location, X("ref"), X(RangeName(pivot.Where)));
+  size_t at = 0;
+  for (const xmlNode *n = Sub(Sub(root, "pivotFields"), "pivotField"); n; n = After(n, "pivotField"), ++at) {
+    xmlNode *field = Mutable(n);
+    const auto it = pivot.Hidden.find(at);
+    const bool some = it != pivot.Hidden.end() && !it->second.empty();
+    xmlNode *items = Mutable(Sub(field, "items"));
+    const auto idle = pivot.Idle.find(at);
+    if (!items && some && idle != pivot.Idle.end()) {
+      // (Its items weren't listed: nothing was asked of them yet.)
+      items = xmlNewNode(field->ns, X("items"));
+      if (field->children)
+        xmlAddPrevSibling(field->children, items);
+      else
+        xmlAddChild(field, items);
+      const size_t count = at < pivot.Counts.size() ? pivot.Counts[at] : 0;
+      for (size_t i = 0; i < count; ++i)
+        xmlSetProp(xmlNewChild(items, field->ns, X("item"), nullptr), X("x"), X(std::to_string(i)));
+      const bool total = DOCX::IsTrue(Text(field, "defaultSubtotal").value_or("1"));
+      if (total)
+        xmlSetProp(xmlNewChild(items, field->ns, X("item"), nullptr), X("t"), X("default"));
+      xmlSetProp(items, X("count"), X(std::to_string(count + total)));
+    }
+    if (!items)
+      continue;
+    xmlNode *page = nullptr;
+    for (const xmlNode *p = Sub(Sub(root, "pageFields"), "pageField"); p; p = After(p, "pageField"))
+      if (Whole(p, "fld") == static_cast<long>(at))
+        page = Mutable(p);
+    long place = 0, shown = 0, only = -1;
+    for (const xmlNode *i = Sub(items, "item"); i; i = After(i, "item"), ++place)
+      if (Text(i, "t").value_or("data") == "data" && (!some || !it->second.count(static_cast<int>(Whole(i, "x").value_or(-1)))))
+        ++shown, only = place;
+    // A page's field that shows one item says just which.
+    const bool one = page && some && shown == 1;
+    if (page) {
+      if (one)
+        xmlSetProp(page, X("item"), X(std::to_string(only)));
+      else
+        xmlUnsetProp(page, X("item"));
+      if (one)
+        xmlUnsetProp(field, X("multipleItemSelectionAllowed"));
+      else if (some)
+        xmlSetProp(field, X("multipleItemSelectionAllowed"), X("1"));
+    }
+    for (const xmlNode *i = Sub(items, "item"); i; i = After(i, "item"))
+      if (some && !one && Text(i, "t").value_or("data") == "data" && it->second.count(static_cast<int>(Whole(i, "x").value_or(-1))))
+        xmlSetProp(Mutable(i), X("h"), X("1"));
+      else
+        xmlUnsetProp(Mutable(i), X("h"));
+  }
+  WriteLines(root, "rowItems", pivot.Rows);
+  WriteLines(root, "colItems", pivot.Columns);
+}
+
+std::optional<std::string> SlicerCacheAfter(const std::string &xml, const std::function<const XLSX::Pivot *(long, const std::string &)> &pivots) {
+  Tree tree(xml);
+  const xmlNode *root = tree.Root();
+  const std::string field = Text(root, "sourceName").value_or("");
+  for (const xmlNode *p = Sub(Sub(root, "pivotTables"), "pivotTable"); p; p = After(p, "pivotTable")) {
+    const XLSX::Pivot *pivot = pivots(Whole(p, "tabId").value_or(-1), Text(p, "name").value_or(""));
+    if (!pivot || !pivot->Refiltered)
+      continue;
+    for (size_t f = 0; f < pivot->Fields.size(); ++f) {
+      if (pivot->Fields[f].Name != field)
+        continue;
+      const auto hidden = pivot->Hidden.find(f), idle = pivot->Idle.find(f);
+      auto flag = [&](xmlNode *n, const char *name, bool on) {
+        if (on == DOCX::IsTrue(Text(n, name).value_or("0")))
+          return;
+        on ? (void)xmlSetProp(n, X(name), X("1")) : (void)xmlUnsetProp(n, X(name));
+        tree.Changed = true;
+      };
+      for (const xmlNode *i = Sub(Sub(Sub(Sub(root, "data"), "tabular"), "items"), "i"); i; i = After(i, "i")) {
+        const int x = static_cast<int>(Whole(i, "x").value_or(-1));
+        flag(Mutable(i), "s", hidden == pivot->Hidden.end() || !hidden->second.count(x));
+        if (idle != pivot->Idle.end())
+          flag(Mutable(i), "nd", idle->second.count(x) > 0);
+      }
+    }
+  }
+  return tree.Written();
+}
+
+std::optional<std::string> PivotAfter(const std::string &xml, const Follower &follower, const XLSX::Pivot *pivot) {
   Tree tree(xml);
   xmlNode *location = Mutable(Sub(tree.Root(), "location"));
   const auto at = DocumentCore::ReadCellName(Text(location, "ref").value_or(""));
   if (at)
     if (const auto now = follower.Range(*at); now && !(*now == *at))
       xmlSetProp(location, X("ref"), X(RangeName(*now))), tree.Changed = true;
+  if (pivot && pivot->Refiltered && tree.Root())
+    Refilter(tree, *pivot);
   return tree.Written();
 }
 

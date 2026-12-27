@@ -130,7 +130,7 @@ public:
 //     filled, sorted and formatted
 // 27: what's over spreadsheets' cells: IGrid's GetObjects and ScrollObject,
 //     IGridEdit's objects, charts and SetPanes
-#define DOCUMENT_MODULE_API_VERSION 27
+#define DOCUMENT_MODULE_API_VERSION 28
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

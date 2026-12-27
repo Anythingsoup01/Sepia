@@ -202,6 +202,12 @@ private:
   int ObjectAt(Spot p) const;
   int ObjectHandleAt(Spot p) const;
   bool ScrollObjectAt(ImVec2 mouse, float wheel);
+  int SlicerItemAt(const DocumentCore::GridObject &object, Spot at) const; // IGrid's
+  bool PressSlicer(uint32_t id, Spot at); // False if it isn't one of its buttons
+  DocumentCore::GridSlicer SlicerOf(uint32_t id) const;
+  void PickSlicer(const DocumentCore::GridSlicer &slicer, const std::string &from, const std::string &to, bool toggle);
+  void FilterSlicer(uint32_t id, const std::vector<bool> &chosen);
+  void ClearSlicer(uint32_t id);
   void PlaceObjects(const std::vector<DocumentCore::GridObject> &objects, bool join);
   void FormatObjects(const DocumentCore::GridFormat &format);
   bool CopyObjects(bool cut);
@@ -360,6 +366,11 @@ private:
   std::vector<DocumentCore::GridObject> m_Objects; // The sheet's
   bool m_ObjectsStale = true;
   std::vector<uint32_t> m_Chosen; // Their ids
+  struct { // A slicer's buttons, pressed last
+    uint32_t Sheet = 0, Object = 0;
+    std::string From, To; // What they say
+    bool Pressed = false;
+  } m_Slicing;
   std::optional<ObjectDrag> m_ObjectDrag;
   std::optional<ObjectText> m_ObjectText;
   std::string m_NewObject; // The outline to be drawn

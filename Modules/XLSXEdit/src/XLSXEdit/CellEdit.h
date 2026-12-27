@@ -2,7 +2,9 @@
 
 #include "XLSX/Calculate.h"
 #include "XLSX/XLSXDocument.h"
+#include "XLSXEdit/ChartEdit.h"
 #include "XLSXEdit/Moves.h"
+#include "XLSXEdit/PivotMake.h"
 
 #include <algorithm>
 #include <map>
@@ -67,6 +69,7 @@ public:
   bool SetPanes(uint32_t sheet, uint32_t rows, uint32_t columns, float splitX, float splitY, std::string &error) override;
   bool PlaceObjects(uint32_t sheet, const std::vector<DocumentCore::GridObject> &objects, bool join, std::string &error) override;
   bool RemoveObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) override;
+  bool FilterSlicer(uint32_t sheet, uint32_t id, const std::vector<bool> &chosen, std::string &error) override; // SlicerEdit.cpp
   bool DuplicateObjects(uint32_t sheet, const std::vector<uint32_t> &ids, uint32_t to, double right, double down,
                         std::vector<uint32_t> &copies, std::string &error) override;
   bool CopyObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) override;
@@ -285,6 +288,20 @@ private:
   size_t MovesMade() const { return static_cast<size_t>(std::count_if(m_Log.begin(), m_Log.end(), [](const Move &m) { return !m.IsObject(); })); }
   std::string ChartPart(uint32_t sheet, uint32_t id) const;
   std::string ChartXml(uint32_t sheet, const std::string &part) const; // As it is now
+
+  // SlicerEdit.cpp
+  struct Repivot { // A pivot table filtered otherwise, not put in yet
+    size_t At = 0; // In m_Book.Pivots
+    XLSX::Pivot Now;
+    std::vector<Entry> Cells;
+  };
+  bool Filtered(size_t at, const std::string &field, const std::set<int> &hidden, Repivot &out, std::string &error);
+  bool FilterTable(uint32_t sheet, const XLSX::Slicer &slicer, const std::vector<bool> &chosen, std::string &error);
+  void Rechart(const XLSX::Pivot &was, const XLSX::Pivot &now, std::vector<std::pair<uint32_t, Move>> &out);
+  std::vector<uint32_t> SlicerSheets() const;
+  std::map<std::string, std::shared_ptr<PivotCache>> m_PivotCaches; // By their parts
+  std::map<std::pair<uint32_t, std::string>, std::map<std::string, uint16_t>> m_PivotLooks; // Of tables' cells, by sheet and part
+  std::map<std::pair<uint32_t, std::string>, SeriesSeen> m_SeriesSeen;
 
   struct Clip { // What was copied
     uint32_t Sheet = 0; // Its id

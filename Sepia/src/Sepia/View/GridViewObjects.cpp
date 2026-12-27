@@ -467,6 +467,78 @@ void GridView::FinishObjectDrag() {
 }
 
 // True when the mouse is the objects' this frame, not the cells'.
+int GridView::SlicerItemAt(const GridObject &o, Spot at) const {
+  if (o.Type != GridObject::Slicer || !m_Worker)
+    return -1;
+  std::unique_lock pause = m_Worker->Pause();
+  return m_Grid.SlicerItemAt(m_Sheet, o.Id, at.X - o.X, at.Y - o.Y);
+}
+
+// Only what's pressed; with Ctrl also that, or not that; with Shift, or
+// dragged, all from the one pressed before.
+bool GridView::PressSlicer(uint32_t id, Spot at) {
+  const auto object = std::find_if(m_Objects.begin(), m_Objects.end(), [&](const GridObject &o) { return o.Id == id; });
+  const int item = object == m_Objects.end() ? -1 : SlicerItemAt(*object, at);
+  if (item == -1)
+    return false;
+  ImGui::SetWindowFocus();
+  if (m_Typing && !CommitTyping())
+    return true;
+  if (!m_Edit) {
+    Say("Turn on editing to filter with this slicer");
+    return true;
+  }
+  if (item == DocumentCore::IGrid::SlicerClear) {
+    ClearSlicer(id);
+    return true;
+  }
+  const ImGuiIO &io = ImGui::GetIO();
+  DocumentCore::GridSlicer slicer = SlicerOf(id);
+  if (static_cast<size_t>(item) >= slicer.Items.size())
+    return true;
+  const std::string text = slicer.Items[static_cast<size_t>(item)].Text;
+  if (io.KeyShift && m_Slicing.Object == id && m_Slicing.Sheet == m_Sheet) {
+    PickSlicer(slicer, m_Slicing.From, text, false);
+  } else {
+    m_Slicing = {m_Sheet, id, text, text, true};
+    PickSlicer(slicer, text, text, io.KeyCtrl);
+  }
+  return true;
+}
+
+DocumentCore::GridSlicer GridView::SlicerOf(uint32_t id) const {
+  DocumentCore::GridSlicer out;
+  std::unique_lock pause = m_Worker->Pause();
+  m_Grid.GetSlicer(m_Sheet, id, out);
+  return out;
+}
+
+// By what they say: what has nothing goes last, so their order changes.
+void GridView::PickSlicer(const DocumentCore::GridSlicer &slicer, const std::string &from, const std::string &to, bool toggle) {
+  std::vector<bool> chosen;
+  auto place = [&](const std::string &text) {
+    return std::find_if(slicer.Items.begin(), slicer.Items.end(), [&](const auto &i) { return i.Text == text; }) - slicer.Items.begin();
+  };
+  const auto [low, high] = std::minmax(place(from), place(to));
+  const bool all = std::all_of(slicer.Items.begin(), slicer.Items.end(), [](const auto &i) { return i.Chosen; });
+  for (long i = 0; i < static_cast<long>(slicer.Items.size()); ++i) {
+    const bool in = i >= low && i <= high;
+    // (With none left out yet, Ctrl takes out the one pressed.)
+    chosen.push_back(toggle ? slicer.Items[static_cast<size_t>(i)].Chosen != in : in);
+  }
+  if (toggle && !all && std::find(chosen.begin(), chosen.end(), true) == chosen.end())
+    chosen.assign(chosen.size(), true);
+  FilterSlicer(m_Slicing.Object, chosen);
+}
+
+void GridView::FilterSlicer(uint32_t id, const std::vector<bool> &chosen) {
+  Make([&](DocumentCore::IGridEdit &edit, std::string &why) { return edit.FilterSlicer(m_Sheet, id, chosen, why); });
+}
+
+void GridView::ClearSlicer(uint32_t id) {
+  FilterSlicer(id, std::vector<bool>(SlicerOf(id).Items.size(), true));
+}
+
 bool GridView::HandleObjectMouse(ImVec2 mouse, bool overCells, bool pressed) {
   ImGuiIO &io = ImGui::GetIO();
   if (m_ObjectDrag) {
@@ -498,6 +570,29 @@ bool GridView::HandleObjectMouse(ImVec2 mouse, bool overCells, bool pressed) {
     else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
       FinishObjectDrag();
     return true;
+  }
+  if (m_Slicing.Pressed) {
+    // Dragged over its buttons: all from the first to there.
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_Slicing.Sheet != m_Sheet) {
+      m_Slicing.Pressed = false;
+      return false;
+    }
+    const auto object = std::find_if(m_Objects.begin(), m_Objects.end(), [&](const GridObject &o) { return o.Id == m_Slicing.Object; });
+    if (const int item = object == m_Objects.end() ? -1 : SlicerItemAt(*object, PlaceAt(mouse)); item >= 0) {
+      const DocumentCore::GridSlicer slicer = SlicerOf(m_Slicing.Object);
+      if (const std::string &text = slicer.Items[static_cast<size_t>(item)].Text; text != m_Slicing.To) {
+        m_Slicing.To = text;
+        PickSlicer(slicer, m_Slicing.From, text, false);
+      }
+    }
+    return true;
+  }
+  if (!m_Edit && overCells && !m_Dragging && !m_Sizing) {
+    const int over = ObjectAt(PlaceAt(mouse));
+    if (over >= 0 && SlicerItemAt(m_Objects[static_cast<size_t>(over)], PlaceAt(mouse)) != -1) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      return pressed && PressSlicer(m_Objects[static_cast<size_t>(over)].Id, PlaceAt(mouse));
+    }
   }
   if (!m_Edit || !overCells || m_Dragging || m_Sizing || m_Filling || (m_Typing && CanPoint()))
     return false;
@@ -532,10 +627,13 @@ bool GridView::HandleObjectMouse(ImVec2 mouse, bool overCells, bool pressed) {
   const int hit = ObjectAt(at);
   if (hit < 0)
     return false;
-  ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+  // A slicer's buttons are for pressing: it's picked up by the rest of it.
+  ImGui::SetMouseCursor(SlicerItemAt(m_Objects[static_cast<size_t>(hit)], at) == -1 ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_Hand);
   if (!pressed && !right)
     return true;
   const uint32_t id = m_Objects[static_cast<size_t>(hit)].Id;
+  if (pressed && PressSlicer(id, at))
+    return true;
   // What's being typed goes in first; that may have changed them.
   if (m_Typing && !CommitTyping())
     return true;
@@ -593,6 +691,10 @@ bool GridView::HandleObjectKeys() {
   } else if (io.KeyCtrl && (pressed(ImGuiKey_RightBracket) || pressed(ImGuiKey_LeftBracket))) {
     const bool up = pressed(ImGuiKey_RightBracket);
     OrderObjects(up ? (io.KeyShift ? ShapeOrder::ToFront : ShapeOrder::Forward) : (io.KeyShift ? ShapeOrder::ToBack : ShapeOrder::Backward));
+  } else if (io.KeyAlt && pressed(ImGuiKey_C)) {
+    for (const GridObject &o : GetChosenObjects())
+      if (o.Type == GridObject::Slicer)
+        ClearSlicer(o.Id);
   } else if (io.KeyCtrl && pressed(ImGuiKey_D)) {
     DuplicateObjects(12, 12);
   } else if (io.KeyCtrl && pressed(ImGuiKey_R)) {
@@ -791,6 +893,8 @@ void GridView::DrawObjectMenu() {
     BeginObjectText(chosen[0].Id, {});
   if (chosen.size() == 1 && chosen[0].Type == GridObject::Chart && ImGui::MenuItem("Edit Data..."))
     OpenChartData();
+  if (chosen.size() == 1 && chosen[0].Type == GridObject::Slicer && ImGui::MenuItem("Clear Filter", "Alt+C"))
+    ClearSlicer(chosen[0].Id);
   if (ImGui::MenuItem("Cut", "Ctrl+X"))
     CopyObjects(true);
   if (ImGui::MenuItem("Copy", "Ctrl+C"))

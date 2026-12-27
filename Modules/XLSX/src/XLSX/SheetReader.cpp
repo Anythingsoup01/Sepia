@@ -640,11 +640,14 @@ void Workbook::PlaceRows(Sheet &sheet) {
 
 void Workbook::ReadFilter(Sheet &sheet, const xmlNode *filter) {
   const auto where = DocumentCore::ReadCellName(Text(filter, "ref").value_or(""));
-  if (!where || !Sub(filter, "filterColumn"))
+  if (!where)
     return;
   FilteredRows rows{*where, {}};
   for (const xmlNode *f = Sub(filter, "filterColumn"); f; f = After(f, "filterColumn"))
-    rows.Columns.push_back(where->Column0 + static_cast<uint32_t>(std::max(0l, Whole(f, "colId").value_or(0))));
+    if (xmlFirstElementChild(const_cast<xmlNode *>(f))) // (Else only its button is hidden.)
+      rows.Columns.push_back(where->Column0 + static_cast<uint32_t>(std::max(0l, Whole(f, "colId").value_or(0))));
+  if (rows.Columns.empty())
+    return;
   sheet.Filtered.push_back(std::move(rows));
 }
 

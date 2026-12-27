@@ -172,6 +172,7 @@ public:
       Chain();
     if (changed)
       Sources();
+    Slicers();
     if (changed || m_Edit.SheetsChanged())
       Book();
     if (any)
@@ -691,7 +692,12 @@ private:
     else if (type == "vmlDrawing")
       now = NotesDrawingAfter(*bytes, follower);
     else if (type == "pivotTable")
-      now = PivotAfter(*bytes, follower);
+      now = PivotAfter(*bytes, follower, [&]() -> const XLSX::Pivot * {
+        for (const XLSX::Pivot &p : m_Book.Pivots)
+          if (p.Part == part && m_Book.Sheets[p.Sheet].Id == follower.Id())
+            return &p;
+        return nullptr;
+      }());
     else if (type == "ctrlProp")
       now = ControlAfter(*bytes, follower);
     if (now)
@@ -720,7 +726,7 @@ private:
         }
         const std::string at = copy ? FreshPart(rel.Target) : rel.Target;
         const auto bytes = m_Book.Package.Read(rel.Target);
-        TablePart is{*t, "", copy};
+        TablePart is{*t, "", copy, m_Book.From1904};
         if (copy) {
           const DOCX::ParsedPart parsed(m_Book.Package, rel.Target);
           is.Was = parsed ? XLSX::Text(xmlDocGetRootElement(parsed.Doc()), "displayName").value_or("") : "";
@@ -803,6 +809,25 @@ private:
     Drawn(*now, "", at, follower, copy);
     Declare(at, "", "application/vnd.openxmlformats-officedocument.drawing+xml");
     how.Drawing = RelateTo(own, "drawing", at, false);
+  }
+
+  // What's chosen in the slicers of pivot tables that were filtered.
+  void Slicers() {
+    if (std::none_of(m_Book.Pivots.begin(), m_Book.Pivots.end(), [](const XLSX::Pivot &p) { return p.Refiltered; }))
+      return;
+    std::vector<long> numbers; // The sheets' own, in the file's order
+    const DOCX::ParsedPart book(m_Book.Package, m_Main);
+    for (const xmlNode *s = book ? XLSX::Sub(XLSX::Sub(xmlDocGetRootElement(book.Doc()), "sheets"), "sheet") : nullptr; s; s = XLSX::After(s, "sheet"))
+      numbers.push_back(XLSX::Whole(s, "sheetId").value_or(-1));
+    for (const auto &[id, rel] : m_Book.Package.RelationshipsOf(m_Main))
+      if (rel.Type == "slicerCache" && !rel.External)
+        if (const auto bytes = Bytes(rel.Target))
+          Put(rel.Target, SlicerCacheAfter(*bytes, [&](long sheet, const std::string &name) -> const XLSX::Pivot * {
+                for (const XLSX::Pivot &p : m_Book.Pivots)
+                  if (const uint32_t place = m_Book.Sheets[p.Sheet].Id; p.Name == name && place < numbers.size() && numbers[place] == sheet)
+                    return &p;
+                return nullptr;
+              }));
   }
 
   // Where pivot tables read what they show from.

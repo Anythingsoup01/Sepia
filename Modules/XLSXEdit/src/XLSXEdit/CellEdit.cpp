@@ -726,6 +726,12 @@ std::vector<CellEdit::Place> CellEdit::Settle() {
     if (const Cell *cell = m_Book.Sheets[sheet].CellAt(f.At); f.Free && cell && cell->Formula == f.Formula && cell->Kind == CellKind::Error &&
                                                               m_Book.Texts[cell->Text].Text == "#SPILL!")
       m_Changed.push_back({sheet, f.At});
+  // Rows hidden or shown count as changed: SUBTOTAL leaves out hidden ones.
+  for (const Step::RowChange &r : m_Step.Rows)
+    if (r.Before.Hidden != r.After.Hidden)
+      if (const XLSX::Row *row = m_Book.Sheets[r.Sheet].RowAt(r.Row))
+        for (const Cell &cell : row->Cells)
+          m_Changed.push_back({r.Sheet, {r.Row, cell.Column}});
   std::vector<Place> circle = m_Calc.Update(m_Changed);
   m_Calc.Changed = nullptr;
   m_Calc.Refilled = nullptr;

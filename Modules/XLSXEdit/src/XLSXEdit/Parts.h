@@ -48,6 +48,7 @@ struct TablePart {
   const XLSX::Table &Table;           // As it is
   std::string Was;                    // What it's called in its part
   bool Copy = false;
+  bool From1904 = false;
 };
 // Whether to change a column's total is asked of total, with the column.
 std::optional<std::string> TableAfter(const std::string &xml, const Follower &follower, const TablePart &how,
@@ -68,7 +69,10 @@ std::string AnchorXml(const xmlNode *anchor);
 std::optional<std::string> ChartAfter(const std::string &xml, const Follower &follower, const std::string &part);
 std::optional<std::string> CommentsAfter(const std::string &xml, const Follower &follower); // Of both kinds
 std::optional<std::string> NotesDrawingAfter(const std::string &vml, const Follower &follower);
-std::optional<std::string> PivotAfter(const std::string &xml, const Follower &follower);
+// pivot: as it is now.
+std::optional<std::string> PivotAfter(const std::string &xml, const Follower &follower, const XLSX::Pivot *pivot);
+// A slicer's items, chosen as the pivot tables it's for are filtered.
+std::optional<std::string> SlicerCacheAfter(const std::string &xml, const std::function<const XLSX::Pivot *(long sheet, const std::string &name)> &pivots);
 std::optional<std::string> PivotSourceAfter(const std::string &xml, const std::vector<Move> &log);
 std::optional<std::string> ControlAfter(const std::string &xml, const Follower &follower);
 

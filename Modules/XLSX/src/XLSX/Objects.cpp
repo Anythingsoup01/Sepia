@@ -69,6 +69,59 @@ bool XLSXDocument::ScrollObject(uint32_t sheet, uint32_t id, double by) {
   return false;
 }
 
+// Where a slicer's buttons are: their columns' width, and how far they're
+// scrolled.
+struct SlicerButtons {
+  double Top = 0, Room = 0, Length = 0, From = 0, Each = 0;
+  bool More = false;
+};
+static constexpr double SlicerGap = 2, ClearSize = 16;
+static SlicerButtons ButtonsOf(const Object &o, double scrolled) {
+  SlicerButtons b;
+  SlicerRoom(o, b.Top, b.Room, b.Length);
+  b.More = b.Length > b.Room;
+  b.From = b.More ? std::clamp(scrolled, 0.0, b.Length - b.Room) : 0;
+  const double columns = double(o.Buttons->Columns);
+  b.Each = (o.Width - 14 - (b.More ? 10 : 0) - SlicerGap * (columns - 1)) / columns;
+  return b;
+}
+
+bool XLSXDocument::GetSlicer(uint32_t sheet, uint32_t id, DocumentCore::GridSlicer &out) {
+  if (sheet >= m_Book.Sheets.size())
+    return false;
+  for (const Object &o : m_Book.Sheets[sheet].Objects)
+    if (o.Key == id && o.Type == Object::Slicer) {
+      out.Caption = o.Buttons->Caption;
+      out.Items.clear();
+      for (const Slicer::Item &i : o.Buttons->Items)
+        out.Items.push_back({i.Text, i.Chosen, i.Empty});
+      return true;
+    }
+  return false;
+}
+
+int XLSXDocument::SlicerItemAt(uint32_t sheet, uint32_t id, double x, double y) {
+  if (sheet >= m_Book.Sheets.size())
+    return -1;
+  for (const Object &o : m_Book.Sheets[sheet].Objects) {
+    if (o.Key != id || o.Type != Object::Slicer)
+      continue;
+    const Slicer &s = *o.Buttons;
+    if (!s.Caption.empty() && x >= o.Width - 6 - ClearSize && x <= o.Width - 4 && y >= 4 && y <= 4 + ClearSize + 2)
+      return SlicerClear;
+    const auto scrolled = m_Scrolled.find({m_Book.Sheets[sheet].Id, id});
+    const SlicerButtons b = ButtonsOf(o, scrolled == m_Scrolled.end() ? 0 : scrolled->second);
+    if (b.Each <= 4 || y < b.Top || y > b.Top + b.Room || x < 7)
+      return -1;
+    const double column = (x - 7) / (b.Each + SlicerGap), row = (y - b.Top + b.From) / (s.RowHeight + SlicerGap);
+    if (column >= double(s.Columns) || (column - std::floor(column)) * (b.Each + SlicerGap) > b.Each)
+      return -1;
+    const size_t at = static_cast<size_t>(row) * static_cast<size_t>(s.Columns) + static_cast<size_t>(column);
+    return at < s.Items.size() ? static_cast<int>(at) : -1;
+  }
+  return -1;
+}
+
 std::vector<DocumentCore::GridObject> XLSXDocument::GetObjects(uint32_t sheet) {
   using DocumentCore::GridObject;
   std::vector<GridObject> out;
@@ -392,14 +445,31 @@ void XLSXDocument::DrawSlicer(const Canvas &c, uint32_t sheet, const Object &o) 
     Show(c, x * c.Scale, (y + (height - double(h) / PANGO_SCALE) / 2) * c.Scale, colour);
     pango_layout_set_ellipsize(m_Layout, PANGO_ELLIPSIZE_NONE);
   };
-  double top = 0, room = 0, length = 0;
-  SlicerRoom(o, top, room, length);
+  const auto scrolled = m_Scrolled.find({m_Book.Sheets[sheet].Id, o.Key});
+  const auto [top, room, length, from, each, more] = ButtonsOf(o, scrolled == m_Scrolled.end() ? 0 : scrolled->second);
   if (!slicer.Caption.empty()) {
     Font bold = font;
     bold.Bold = true;
-    write(slicer.Caption, bold, 8, 3, o.Width - 16, 20, 0x000000);
+    write(slicer.Caption, bold, 8, 3, o.Width - 18 - ClearSize, 20, 0x000000);
     cairo_save(cr);
     cairo_scale(cr, c.Scale, c.Scale);
+    // A funnel crossed out, to take the filter off.
+    if (o.Width > 60) {
+      const double x = o.Width - 6 - ClearSize, y = 6;
+      const bool on = slicer.Filtered();
+      ink(on ? 0x404040 : 0xC8C8C8);
+      cairo_set_line_width(cr, 1);
+      cairo_move_to(cr, x + 1, y + 1.5);
+      for (const auto &[px, py] : {std::pair(12.0, 1.5), {7.8, 6.5}, {7.8, 12.0}, {5.2, 10.0}, {5.2, 6.5}})
+        cairo_line_to(cr, x + px, y + py);
+      cairo_close_path(cr);
+      cairo_stroke(cr);
+      ink(on ? 0xC00000 : 0xC8C8C8);
+      cairo_set_line_width(cr, 1.4);
+      cairo_move_to(cr, x + 10, y + 8), cairo_line_to(cr, x + 14.5, y + 12.5);
+      cairo_move_to(cr, x + 14.5, y + 8), cairo_line_to(cr, x + 10, y + 12.5);
+      cairo_stroke(cr);
+    }
     ink(Tinted(accent, 0.4));
     cairo_set_line_width(cr, 0.75);
     cairo_move_to(cr, 6, 25);
@@ -407,12 +477,8 @@ void XLSXDocument::DrawSlicer(const Canvas &c, uint32_t sheet, const Object &o) 
     cairo_stroke(cr);
     cairo_restore(cr);
   }
-  const double gap = 2;
+  const double gap = SlicerGap;
   const size_t columns = static_cast<size_t>(slicer.Columns);
-  const bool more = length > room;
-  const auto scrolled = m_Scrolled.find({m_Book.Sheets[sheet].Id, o.Key});
-  const double from = more && scrolled != m_Scrolled.end() ? std::clamp(scrolled->second, 0.0, length - room) : 0;
-  const double width = o.Width - 14 - (more ? 10 : 0), each = (width - gap * double(columns - 1)) / double(columns);
   if (room > 4 && each > 4) {
     cairo_rectangle(cr, 0, top * c.Scale, o.Width * c.Scale, room * c.Scale);
     cairo_clip(cr);

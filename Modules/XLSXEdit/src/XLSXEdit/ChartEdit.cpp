@@ -783,6 +783,200 @@ bool ChangeGridChart(xmlDoc *doc, const GridChart &was, const GridChart &now, co
   return true;
 }
 
+bool FollowPivot(xmlDoc *doc, const XLSX::Pivot &was, const XLSX::Pivot &now, const std::function<Point(DocumentCore::CellRef)> &read, SeriesSeen &seen) {
+  using Lines = std::vector<XLSX::Pivot::Line>;
+  const Maker make(doc);
+  xmlNode *area = Child(Child(xmlDocGetRootElement(doc), "chart"), "plotArea");
+  const std::vector<xmlNode *> all = SeriesOf(PlotsOf(area));
+  if (all.empty())
+    return false;
+  // Those that aren't headings or totals of others.
+  auto leaves = [](const Lines &lines) {
+    std::vector<uint32_t> out;
+    for (uint32_t n = 0; n < lines.size(); ++n) {
+      const auto &line = lines[n];
+      bool heads = false;
+      for (size_t k = 0; k < line.Items.size() && n + 1 < lines.size() && lines[n + 1].Type == 'd'; ++k) {
+        if (line.Items[k] < 0) {
+          heads = k > 0 && lines[n + 1].Items[k] >= 0;
+          break;
+        }
+        if (lines[n + 1].Items[k] != line.Items[k])
+          break;
+      }
+      if (line.Type == 'd' && !heads)
+        out.push_back(n);
+    }
+    return out;
+  };
+  auto key = [](const XLSX::Pivot::Line &line) {
+    std::string out(1, line.Type);
+    for (int i : line.Items)
+      out += "," + std::to_string(i);
+    return out + "/" + std::to_string(line.Data);
+  };
+  const std::vector<uint32_t> rows = leaves(now.Rows), columns = leaves(now.Columns);
+  auto cells = [](const xmlNode *source, std::string &sheet) -> std::optional<DocumentCore::CellRange> {
+    std::string f = FormulaOf(source);
+    const size_t mark = f.rfind('!');
+    if (mark == std::string::npos)
+      return {};
+    sheet = f.substr(0, mark + 1);
+    f = f.substr(mark + 1);
+    std::erase(f, '$');
+    return DocumentCore::ReadCellName(f);
+  };
+  auto name = [](const std::string &sheet, const DocumentCore::CellRange &r) {
+    auto one = [](uint32_t row, uint32_t column) { return "$" + DocumentCore::ColumnName(column) + "$" + std::to_string(row + 1); };
+    return sheet + one(r.Row0, r.Column0) + (r.Row0 == r.Row1 && r.Column0 == r.Column1 ? "" : ":" + one(r.Row1, r.Column1));
+  };
+  const uint32_t body = was.Where.Row0 + was.FirstRow, first = was.Where.Column0 + was.FirstColumn;
+  struct One {
+    xmlNode *Node;
+    std::string Key;
+  };
+  std::vector<One> mine;
+  std::string sheet;
+  int tail = 0; // How far past the table's last row its values go
+  for (xmlNode *series : all) {
+    const auto where = cells(Sub(series, "val"), sheet);
+    if (!where || !was.Where.Contains({where->Row0, where->Column0}) || where->Row0 < body || where->Column0 < first ||
+        where->Column0 - first >= std::max<size_t>(1, was.Columns.size()))
+      continue;
+    tail = static_cast<int>(where->Row1) - static_cast<int>(was.Where.Row1);
+    mine.push_back({series, was.Columns.empty() ? "" : key(was.Columns[where->Column0 - first])});
+  }
+  if (mine.empty())
+    return false;
+  {
+    xmlChar *text = nullptr;
+    int size = 0;
+    xmlDocDumpMemoryEnc(doc, &text, &size, "UTF-8");
+    const std::string whole(reinterpret_cast<const char *>(text), static_cast<size_t>(size));
+    xmlFree(text);
+    for (const One &one : mine)
+      seen[one.Key] = {whole, static_cast<size_t>(std::find(all.begin(), all.end(), one.Node) - all.begin())};
+  }
+  // Which series there are now, each by its column: those there were, those
+  // there have been, or ones like the last.
+  std::vector<One> next;
+  for (uint32_t c : columns) {
+    const std::string k = now.Columns.empty() ? "" : key(now.Columns[c]);
+    const auto it = std::find_if(mine.begin(), mine.end(), [&](const One &o) { return o.Key == k; });
+    next.push_back({it == mine.end() ? nullptr : it->Node, k});
+  }
+  if (next.empty())
+    next.push_back({mine[0].Node, mine[0].Key});
+  xmlNode *after = mine.back().Node;
+  for (One &one : next)
+    if (!one.Node) {
+      if (const auto it = seen.find(one.Key); it != seen.end()) {
+        const std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> old(DOCX::Parse(it->second.first), xmlFreeDoc);
+        const auto there = SeriesOf(PlotsOf(Child(Child(xmlDocGetRootElement(old.get()), "chart"), "plotArea")));
+        if (it->second.second < there.size())
+          one.Node = xmlDocCopyNode(there[it->second.second], doc, 1);
+      }
+      if (!one.Node) {
+        one.Node = xmlDocCopyNode(after, doc, 1);
+        RemoveAll(one.Node, {"spPr", "dPt", "marker"});
+      }
+      xmlAddNextSibling(after, one.Node);
+      Adopt(one.Node);
+      after = one.Node;
+    }
+  for (const One &one : mine)
+    if (std::none_of(next.begin(), next.end(), [&](const One &o) { return o.Node == one.Node; }))
+      Remove(one.Node);
+  auto refill = [&](xmlNode *source, const DocumentCore::CellRange &range, const std::vector<Point> &points) {
+    if (!source)
+      return;
+    xmlNode *reference = nullptr;
+    for (const char *kind : {"strRef", "numRef", "multiLvlStrRef"})
+      if (xmlNode *n = Child(source, kind))
+        reference = n;
+    if (!reference)
+      return;
+    if (xmlNode *f = Child(reference, "f"))
+      xmlNodeSetContent(f, X(Escaped(name(sheet, range), false)));
+    for (const char *kind : {"strCache", "numCache"})
+      if (xmlNode *cache = Child(reference, kind)) {
+        RemoveAll(cache, {"ptCount", "pt"});
+        const std::string wrapped = "<c:strCache>" + Points(points, !std::strcmp(kind, "numCache")) + "</c:strCache>";
+        xmlNode *made = make.One(wrapped);
+        xmlNode *extra = Child(cache, "extLst");
+        for (xmlNode *n = made->children; n;) {
+          xmlNode *then = n->next;
+          xmlUnlinkNode(n);
+          extra ? xmlAddPrevSibling(extra, n) : xmlAddChild(cache, n);
+          Adopt(n);
+          n = then;
+        }
+        xmlFreeNode(made);
+      }
+    // Labels inside others: the innermost first, the others' where they start.
+    if (xmlNode *cache = Child(reference, "multiLvlStrCache")) {
+      RemoveAll(cache, {"ptCount", "lvl"});
+      std::string xml = "<c:multiLvlStrCache><c:ptCount val=\"" + std::to_string(rows.size()) + "\"/>";
+      for (uint32_t c = range.Column1 + 1; c-- > range.Column0;) {
+        xml += "<c:lvl>";
+        for (size_t i = 0; i < rows.size(); ++i)
+          if (const Point p = read({now.Where.Row0 + now.FirstRow + rows[i], c}); !p.Text.empty())
+            xml += "<c:pt idx=\"" + std::to_string(i) + "\"><c:v>" + Escaped(p.Text, false) + "</c:v></c:pt>";
+        xml += "</c:lvl>";
+      }
+      xmlNode *made = make.One(xml + "</c:multiLvlStrCache>");
+      xmlReplaceNode(cache, made);
+      xmlFreeNode(cache);
+      Adopt(made);
+    }
+  };
+  long number = 0;
+  for (const xmlNode *series : SeriesOf(PlotsOf(area)))
+    if (std::none_of(next.begin(), next.end(), [&](const One &o) { return o.Node == series; }))
+      number = std::max(number, XLSX::Whole(Sub(series, "idx"), "val").value_or(0) + 1);
+  const uint32_t start = now.Where.Row0 + now.FirstRow, end = std::max(start, static_cast<uint32_t>(std::max(0, static_cast<int>(now.Where.Row1) + tail)));
+  std::set<long> taken;
+  for (size_t i = 0; i < next.size(); ++i) {
+    xmlNode *series = next[i].Node;
+    const uint32_t column = now.Where.Column0 + now.FirstColumn + (i < columns.size() ? columns[i] : 0);
+    long index = XLSX::Whole(Sub(series, "idx"), "val").value_or(0);
+    while (taken.count(index) || (index < number && number > 0 && all.size() > mine.size()))
+      ++index;
+    taken.insert(index);
+    if (xmlNode *n = Child(series, "idx"))
+      xmlSetProp(n, X("val"), X(std::to_string(index)));
+    if (xmlNode *n = Child(series, "order"))
+      xmlSetProp(n, X("val"), X(std::to_string(number + long(i))));
+    std::string of;
+    if (auto title = cells(Sub(series, "tx"), of)) {
+      title->Row0 = title->Row0 - was.Where.Row0 + now.Where.Row0, title->Row1 = title->Row1 - was.Where.Row0 + now.Where.Row0;
+      title->Column0 = title->Column1 = column;
+      std::vector<Point> points;
+      for (uint32_t r = title->Row0; r <= title->Row1; ++r)
+        points.push_back(read({r, column}));
+      // (One that was there keeps its name: a lone one's is "Total", which no
+      // cell says.)
+      const bool there = std::any_of(mine.begin(), mine.end(), [&](const One &o) { return o.Node == series; });
+      if (xmlNode *f = there ? Child(Child(Child(series, "tx"), "strRef"), "f") : nullptr)
+        xmlNodeSetContent(f, X(Escaped(name(sheet, *title), false)));
+      else
+        refill(Child(series, "tx"), *title, points);
+    }
+    if (auto labels = cells(Sub(series, "cat"), of)) {
+      labels->Row0 = start, labels->Row1 = end;
+      std::vector<Point> points;
+      for (uint32_t r : rows)
+        points.push_back(read({start + r, labels->Column0}));
+      refill(Child(series, "cat"), *labels, points);
+    }
+    std::vector<Point> points;
+    for (uint32_t r : rows)
+      points.push_back(read({start + r, column}));
+    refill(Child(series, "val"), {start, column, end, column}, points);
+  }
+  return true;
+}
+
 std::string EmptyChart(ChartType type, bool strict) {
   return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace" + Maker::Declared(strict) +
          "><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart><c:autoTitleDeleted val=\"1\"/><c:plotArea><c:layout/>" + PlotXml(type, false) +

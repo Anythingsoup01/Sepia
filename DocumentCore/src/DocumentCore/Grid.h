@@ -173,6 +173,18 @@ struct GridChart {
   bool OfPivot = false; // From a pivot table, which says what's in it
 };
 
+// A slicer over the cells: a button for each value of a field, that a table
+// or pivot tables are filtered by.
+struct GridSlicer {
+  std::string Caption;
+  struct Item {
+    std::string Text;
+    bool Chosen = true;
+    bool Empty = false; // Nothing has it that isn't filtered out otherwise
+  };
+  std::vector<Item> Items;
+};
+
 class IGrid {
 public:
   virtual ~IGrid() = default;
@@ -209,6 +221,11 @@ public:
   virtual std::vector<GridObject> GetObjects(uint32_t sheet) = 0;
   // Scrolls a slicer's buttons by some points; false if it's at its end.
   virtual bool ScrollObject(uint32_t sheet, uint32_t id, double by) = 0;
+  virtual bool GetSlicer(uint32_t sheet, uint32_t id, GridSlicer &out) = 0;
+  // Which of a slicer's buttons is at a place in it, in points from its
+  // corner: SlicerClear for the one that takes its filter off, or -1.
+  static constexpr int SlicerClear = -2;
+  virtual int SlicerItemAt(uint32_t sheet, uint32_t id, double x, double y) = 0;
 };
 
 // Where something was changed: shown after it, and after undoing it.
@@ -320,6 +337,9 @@ public:
   // placed the same ones (nudging).
   virtual bool PlaceObjects(uint32_t sheet, const std::vector<GridObject> &objects, bool join, std::string &error) = 0;
   virtual bool RemoveObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) = 0;
+  // Filters what a slicer is for: only what has one of these of its values
+  // (GetSlicer's, in their order) stays. All of them, or none: not at all.
+  virtual bool FilterSlicer(uint32_t sheet, uint32_t id, const std::vector<bool> &chosen, std::string &error) = 0;
   // Copies, on any sheet, that much farther right and down.
   virtual bool DuplicateObjects(uint32_t sheet, const std::vector<uint32_t> &ids, uint32_t to, double right, double down,
                                 std::vector<uint32_t> &copies, std::string &error) = 0;
