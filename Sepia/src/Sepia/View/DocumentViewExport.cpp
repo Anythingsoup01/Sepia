@@ -319,8 +319,10 @@ void DocumentView::DrawSplitDialog() {
 // Exporting
 
 void DocumentView::OpenExport() {
-  if (HasDocument() && !m_Export)
-    m_ExportRequested = true;
+  if (!HasDocument() || m_Export || !CommitGrid())
+    return;
+  UpdateGridPages();
+  m_ExportRequested = true;
 }
 
 void DocumentView::DrawExportDialog() {

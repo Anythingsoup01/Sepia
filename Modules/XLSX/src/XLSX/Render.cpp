@@ -817,13 +817,13 @@ void XLSXDocument::Draw(const Canvas &c, uint32_t sheet) {
         cairo_fill(cr);
       }
   }
-  DrawObjects(c, s);
+  DrawObjects(c, sheet);
 }
 
 // ---------------------------------------------------------------------------
 // Over the cells
 
-const XLSXDocument::KeptChart &XLSXDocument::ChartIn(const std::string &part) {
+const XLSXDocument::KeptChart &XLSXDocument::ChartIn(uint32_t sheet, const std::string &part) {
   const auto [it, isNew] = m_Charts.try_emplace(part);
   KeptChart &kept = it->second;
   if (!isNew)
@@ -832,8 +832,13 @@ const XLSXDocument::KeptChart &XLSXDocument::ChartIn(const std::string &part) {
   if (!parsed)
     return kept;
   auto chart = std::make_unique<DOCX::Chart>();
-  if (DOCX::ReadChart(parsed.Doc(), m_Book.Theme, *chart))
+  if (DOCX::ReadChart(parsed.Doc(), m_Book.Theme, *chart)) {
+    if (!chart->Pivot)
+      FollowCells(sheet, *chart);
     kept.Drawn = std::move(chart);
+  } else if (ReadHistogram(sheet, xmlDocGetRootElement(parsed.Doc()), *chart)) {
+    kept.Drawn = std::move(chart);
+  }
   const xmlNode *look = Sub(xmlDocGetRootElement(parsed.Doc()), "spPr");
   auto ink = [&](const xmlNode *from, int32_t &to) {
     if (Sub(from, "noFill"))
@@ -847,7 +852,8 @@ const XLSXDocument::KeptChart &XLSXDocument::ChartIn(const std::string &part) {
   return kept;
 }
 
-void XLSXDocument::DrawObjects(const Canvas &c, const Sheet &s) {
+void XLSXDocument::DrawObjects(const Canvas &c, uint32_t sheet) {
+  const Sheet &s = m_Book.Sheets[sheet];
   cairo_t *cr = c.Cr;
   for (const Object &o : s.Objects) {
     const double x = o.X * c.Scale - double(c.X), y = o.Y * c.Scale - double(c.Y);
@@ -881,7 +887,7 @@ void XLSXDocument::DrawObjects(const Canvas &c, const Sheet &s) {
         cairo_paint(cr);
       }
     } else if (o.Type == Object::Chart) {
-      const KeptChart &chart = ChartIn(o.Part);
+      const KeptChart &chart = ChartIn(sheet, o.Part);
       cairo_scale(cr, c.Scale, c.Scale);
       cairo_rectangle(cr, 0, 0, o.Width, o.Height);
       if (chart.Back >= 0) {
@@ -896,6 +902,8 @@ void XLSXDocument::DrawObjects(const Canvas &c, const Sheet &s) {
       cairo_new_path(cr);
       if (chart.Drawn && o.Width > 10 && o.Height > 10)
         DOCX::DrawChart(cr, m_ChartContext, *chart.Drawn, 0, 0, o.Width, o.Height);
+    } else if (o.Type == Object::Slicer) {
+      DrawSlicer(c, o);
     } else {
       cairo_save(cr);
       cairo_scale(cr, c.Scale, c.Scale);

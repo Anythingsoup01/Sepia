@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 // A workbook as read from its file: sheets of cells, and what they look
@@ -68,11 +69,13 @@ struct Look {
   Fill Back;
   Borders Edges;
   uint32_t Format = 0; // In Workbook::Formats
+  uint32_t FormatId = 0; // Its number in the file
   Across H = Across::General;
   Down V = Down::Bottom;
   uint8_t Indent = 0;
   int16_t Turn = 0; // Degrees anticlockwise, or 255 for letters stacked
   bool Wrap = false, Shrink = false;
+  bool Locked = true; // On a protected sheet
 };
 
 // What's changed by a rule or a table's style: only what it says.
@@ -110,6 +113,8 @@ struct Cell {
 struct Row {
   uint32_t Index = 0;
   float Height = -1; // Points; -1 as tall as its contents
+  bool Measured = false; // Height is only what its contents came to
+  bool Fixed = false;    // Someone chose it
   int32_t Look = -1; // Of its cells that aren't there, or -1
   bool Hidden = false;
   std::vector<Cell> Cells; // By column
@@ -119,6 +124,10 @@ struct Formula {
   std::string Text; // Without its "="
   int32_t Shared = -1; // One of a group: Text only in the first
   CellRef At;
+  int32_t Group = -1;  // The group's number in the file
+  bool Array = false;  // Gives a value to each cell of Fills
+  bool Spills = false; // As many as it has, where there's room
+  CellRange Fills;
 };
 
 struct ColumnLook {
@@ -152,6 +161,10 @@ struct RuleSet {
 
 struct Table {
   CellRange Where;
+  std::string Name, Part;
+  long Id = 0;
+  std::vector<std::string> Columns;
+  std::vector<long> ColumnIds;
   std::string Style;
   bool Header = true, Totals = false;
   bool RowBands = false, ColumnBands = false, First = false, Last = false;
@@ -166,15 +179,71 @@ struct Link {
   std::string Uri, Place; // An address, or a place in the workbook
 };
 
+// What can be put in some cells, and what's said when something else is.
+struct Validation {
+  std::vector<CellRange> Where;
+  std::string Type, Operator; // "list", "whole", "decimal", "date", "time", "textLength", "custom"
+  std::string First, Second;  // Formulas, or a list's items in quotes
+  bool Blank = true, Shown = true; // Empty is fine; a list has a button
+  bool Stops = false;              // What's wrong isn't let in
+  std::string Title, Message;      // Then
+};
+
+// A pivot table as it was last worked out: what each of its rows and
+// columns is of. (Its values are in the cells.)
+struct Pivot {
+  uint32_t Sheet = 0;
+  CellRange Where;
+  uint32_t FirstRow = 1, FirstColumn = 1; // Of its values, in Where
+  struct Field {
+    std::string Name;
+    std::vector<std::string> Items;
+  };
+  std::vector<Field> Fields;
+  struct Datum {
+    std::string Name;
+    size_t Field = 0;
+  };
+  std::vector<Datum> Data;
+  std::vector<int> RowFields, ColumnFields; // -2 where the data fields are
+  struct Line {
+    std::vector<int> Items; // Of those fields, -1 for all of one
+    int Data = 0;
+    bool Total = false;
+  };
+  std::vector<Line> Rows, Columns;
+};
+
+// What a cell stands for (a currency, a stock): its fields.
+struct RichField {
+  std::string Name, Text;
+  double Number = 0;
+  char Type = 'd'; // d, s, b, e
+};
+
+// Buttons to filter a table or a pivot table with, one for each of a
+// field's values.
+struct Slicer {
+  std::string Caption;
+  int Columns = 1;
+  double RowHeight = 20.25; // Points
+  struct Item {
+    std::string Text;
+    bool Chosen = true, Empty = false; // Empty: nothing has it now
+  };
+  std::vector<Item> Items;
+};
+
 // Something over the cells: a picture, a chart, a shape.
 struct Object {
-  enum Kind : uint8_t { Picture, Chart, Shape } Type = Picture;
+  enum Kind : uint8_t { Picture, Chart, Shape, Slicer } Type = Picture;
   // Its box, in points of the sheet.
   double X = 0, Y = 0, Width = 0, Height = 0;
   float Turn = 0;
   bool FlipH = false, FlipV = false;
   std::string Part; // The picture's or the chart's
   float Crop[4] = {0, 0, 0, 0}; // Shares cut off: left, top, right, bottom
+  std::shared_ptr<XLSX::Slicer> Buttons; // A slicer's
   // A shape's.
   std::shared_ptr<PPTX::Outline> Outline;
   int32_t Fill = -1, Line = -1;
@@ -208,12 +277,17 @@ struct Sheet {
   float DefaultHeight = 15, DefaultWidth = 48;
   std::vector<Row> Rows;             // Those that say anything, in order
   std::vector<ColumnLook> Columns;   // In order
+  std::vector<std::pair<uint32_t, uint32_t>> FixedColumns; // As wide as someone made them
   std::vector<Formula> Formulas = std::vector<Formula>(1);
   std::vector<CellRange> Merged;
   std::vector<RuleSet> Rules;
   std::vector<Table> Tables;
   std::vector<Comment> Comments;
   std::vector<Link> Links;
+  std::vector<Validation> Validations;
+  std::vector<CellRange> Filtered; // Rows of these are hidden by a filter
+  std::map<std::string, std::string> Names; // Its own defined names, folded
+  bool Protected = false;
   std::vector<Object> Objects;
   PageSetup Page;
   DocumentCore::GridAxis Down, Along; // Where its rows and columns are
@@ -221,6 +295,10 @@ struct Sheet {
 
   const Row *RowAt(uint32_t row) const;
   const XLSX::Cell *CellAt(CellRef at) const;
+  // The cells an array formula there gives values to, or only its own.
+  CellRange SpreadFrom(CellRef at) const;
+  // Puts a cell there (its Column set to it), or takes it out.
+  void Put(CellRef at, const std::optional<XLSX::Cell> &cell);
   // Which merged cell a cell is part of, or null.
   const CellRange *MergedAt(CellRef at) const;
   // Its merged cells in some rows, to go through them fast: indexes of
@@ -228,6 +306,9 @@ struct Sheet {
   std::vector<uint32_t> MergedByRow;
   uint32_t TallestMerge = 0;
 };
+
+// A text with what XML can't have in it ("_x000D_") read.
+std::string Unmarked(std::string text);
 
 class Workbook {
 public:
@@ -249,19 +330,48 @@ public:
   std::vector<Look> Looks;
   std::vector<NumberFormat> Formats;
   std::vector<CellText> Texts;
+  uint32_t SharedTexts = 0; // The first of them are the file's shared ones, in order
   std::vector<LookChange> Changes; // The styles sheet's dxfs
   // The workbook's own table styles: their parts by name ("headerRow").
   std::map<std::string, std::map<std::string, LookChange>> TableStyles;
   std::map<std::string, std::string> Names; // Defined names, workbook wide
+  std::map<std::string, std::string> FoldedNames; // The same, to find
+  std::vector<Pivot> Pivots;
+  std::map<uint32_t, std::vector<RichField>> Rich; // Of cells, by their texts
+  std::string FileName;
+  bool Iterates = false; // Formulas going round in a circle are meant to
   float DigitWidth = 7; // Pixels at 96 to the inch, of the usual font's
 
   // The look of a cell that's there or not, by its row's and column's.
+  uint16_t LookIdAt(const Sheet &sheet, CellRef at) const;
   const Look &LookAt(const Sheet &sheet, CellRef at, const Row *row, const Cell *cell) const;
   Shown ShownOf(const Sheet &sheet, const Cell &cell, const Look &look) const;
   // A cell's formula, with its references moved for one of a group.
   std::string FormulaOf(const Sheet &sheet, const Cell &cell) const;
   std::string InputOf(const Sheet &sheet, const Cell &cell) const;
   int32_t ThemeColour(int index) const;
+  // A look like another but for its number format (by its number in the
+  // file) or its text going onto more lines, added if there's none yet.
+  uint16_t LookLike(uint16_t base, std::optional<uint32_t> format, bool wrap);
+  // Those added: what they're like, and what's different.
+  struct MadeLook {
+    uint16_t Base = 0; // Always one of the file's
+    std::optional<uint32_t> Format;
+    bool Wrap = false;
+    friend auto operator<=>(const MadeLook &, const MadeLook &) = default;
+  };
+  std::vector<MadeLook> MadeLooks; // Looks from the file's last on
+  // Where a plain text is in Texts, added if it isn't.
+  uint32_t TextId(const std::string &text);
+  // The file\'s own shared texts found by TextId too, so that what\'s typed
+  // again isn\'t stored twice.
+  void InternShared();
+  // A row as tall as what's in it now, if it's to be. True if it changed.
+  bool MeasureRow(Sheet &sheet, Row &row, const Measuring &measured);
+  // A sheet's part, as UTF-8 whatever it's in.
+  std::optional<std::string> SheetXml(const Sheet &sheet) const;
+  // Where the rows are, from their heights; and what's used.
+  void PlaceRows(Sheet &sheet);
 
 private:
   void ReadStyles();
@@ -273,6 +383,11 @@ private:
   void ReadExtras(Sheet &sheet); // Tables, comments, drawings
   void ReadDrawing(Sheet &sheet, const std::string &part);
   void ReadNames(const xmlNode *names);
+  void ReadRich();
+  void ReadPivot(uint32_t sheet, const std::string &part);
+  bool IsHistogram(const std::string &part) const;
+  std::shared_ptr<Slicer> ReadSlicer(const Sheet &sheet, const std::string &name);
+  void ReadValidations(Sheet &sheet, const xmlNode *root);
   void Measure(Sheet &sheet, const Measuring &measured);
   uint32_t AddText(std::string text);
   int32_t ColourOf(const xmlNode *node) const;
@@ -282,9 +397,15 @@ private:
   uint32_t FormatOf(const std::string &code);
 
   std::vector<int32_t> m_Palette;
+  std::map<long, std::string> m_Codes; // The file's own number formats
   std::map<std::string, uint32_t> m_FormatIds;
   std::map<std::tuple<uint32_t, uint16_t, float>, float> m_Heights; // Of texts, by look and width, while opening
   std::map<std::string, uint32_t> m_Errors; // Where each is in Texts
+  std::unordered_map<std::string, uint32_t> m_Interned; // TextId's
+  bool m_SharedInterned = false;
+  std::vector<float> m_Lines; // A line's height, by look
+  // What values stand for, by their number in the file: shown as, fields.
+  std::vector<std::pair<std::string, std::vector<RichField>>> m_RichValues;
 };
 
 // A formula's references moved by some rows and columns, those with a $
@@ -295,5 +416,7 @@ std::string Shift(const std::string &formula, int64_t rows, int64_t columns);
 LookChange BuiltInTablePart(const Workbook &book, const std::string &style, const std::string &part);
 
 int32_t Tinted(int32_t colour, double tint);
+// "2024-03-05T10:00:00" as Excel counts days.
+double IsoDate(const std::string &text, bool from1904);
 
 } // namespace XLSX

@@ -79,7 +79,7 @@ const Format Formats[] = {
     {"EPUB", {".epub"}, "EPUBModule", "EPUBEditModule"},
     {"Word", {".docx", ".docm", ".dotx", ".dotm"}, "DOCXModule", "DOCXEditModule"},
     {"PowerPoint", {".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm"}, "PPTXModule", "PPTXEditModule"},
-    {"Excel", {".xlsx", ".xlsm", ".xltx", ".xltm"}, "XLSXModule", nullptr},
+    {"Excel", {".xlsx", ".xlsm", ".xltx", ".xltm"}, "XLSXModule", "XLSXEditModule"},
 };
 
 double Ms(Clock::time_point a, Clock::time_point b) {
@@ -352,6 +352,64 @@ void EditTest(const Options &options, const Format &format, const fs::path &file
       ++undone;
     report("undo_avg_ms", undone ? Ms(t0, Clock::now()) / undone : 0.0);
     report("pages_after_edit", std::to_string(doc->GetPageCount()));
+  }
+  DocumentCore::IGrid *grid = opened.Document->AsGrid();
+  if (DocumentCore::IGridEdit *cells = grid ? doc->AsGridEdit() : nullptr; cells && options.Typing > 0) {
+    // Cells typed in at the top, the middle and the end of the first sheet,
+    // each followed by drawing a screenful there, as the app shows it.
+    const DocumentCore::GridSheet sheet = grid->GetSheet(0);
+    const uint32_t rows = std::max(sheet.UsedRows, 3u);
+    const std::pair<const char *, uint32_t> places[] = {{"start", 1}, {"middle", rows / 2}, {"end", rows - 1}};
+    PageBitmap bitmap;
+    double worst = 0, total = 0;
+    int typed = 0;
+    for (const auto &[name, row] : places) {
+      double here = 0, render = 0;
+      int count = 0;
+      for (int i = 0; i < options.Typing; ++i) {
+        const DocumentCore::CellRef at{row, static_cast<uint32_t>(i) % std::max(sheet.UsedColumns, 1u)};
+        t0 = Clock::now();
+        if (!cells->SetCells(0, {at.Row, at.Column, at.Row, at.Column}, at, std::to_string(i * 7), error)) {
+          report(std::string("type_") + name + "_error", error);
+          break;
+        }
+        const double ms = Ms(t0, Clock::now());
+        here += ms;
+        worst = std::max(worst, ms);
+        ++count;
+        t0 = Clock::now();
+        grid->RenderArea(0, 0, static_cast<int64_t>(sheet.Rows.StartOf(row) * options.Scale), 1400, 900, options.Scale, bitmap);
+        render += Ms(t0, Clock::now());
+      }
+      if (count) {
+        report(std::string("type_") + name + "_avg_ms", here / count);
+        report(std::string("type_") + name + "_render_ms", render / count);
+      }
+      total += here;
+      typed += count;
+    }
+    if (typed) {
+      report("type_avg_ms", total / typed);
+      report("type_worst_ms", worst);
+    }
+    // A sum of everything beside it, and a cell it depends on changed.
+    const DocumentCore::CellRef beside{0, sheet.UsedColumns + 1};
+    const std::string all = "=SUM(A1:" + DocumentCore::CellName({rows - 1, std::max(sheet.UsedColumns, 1u) - 1}) + ")";
+    t0 = Clock::now();
+    if (cells->SetCells(0, {beside.Row, beside.Column, beside.Row, beside.Column}, beside, all, error))
+      report("sum_ms", Ms(t0, Clock::now()));
+    t0 = Clock::now();
+    if (cells->SetCells(0, {1, 0, 1, 0}, {1, 0}, "42", error))
+      report("recalculate_ms", Ms(t0, Clock::now()));
+    // A whole column emptied, then everything undone.
+    t0 = Clock::now();
+    if (cells->ClearCells(0, {0, 0, rows - 1, 0}, error))
+      report("delete_ms", Ms(t0, Clock::now()));
+    int undone = 0;
+    t0 = Clock::now();
+    while (doc->CanUndo() && undone < 10 && doc->Undo(error))
+      ++undone;
+    report("undo_avg_ms", undone ? Ms(t0, Clock::now()) / undone : 0.0);
   }
   // Saving, as autosave and recovery do (a copy on the side).
   const fs::path copy = fs::temp_directory_path() /

@@ -60,6 +60,8 @@ void GridView::Detach() {
   m_Bytes = 0;
   m_Hovered.reset();
   m_Dragging = false;
+  m_Typing.reset();
+  m_Message.clear();
 }
 
 void GridView::ColoursChanged() {
@@ -106,6 +108,7 @@ void GridView::Select(CellRef anchor, CellRef active, bool follow) {
   s.Range = Grown({std::min(anchor.Row, active.Row), std::min(anchor.Column, active.Column),
                    std::max(anchor.Row, active.Row), std::max(anchor.Column, active.Column)});
   m_SearchFrom = {m_Sheet, active};
+  m_Message.clear();
   if (follow)
     m_Follow = active;
   Selected();
@@ -120,6 +123,10 @@ void GridView::Selected() {
   m_Current = m_Grid.GetCell(m_Sheet, s.Anchor);
   const CellRange *merged = MergedAt(s.Anchor);
   const bool one = s.Range.Row0 == s.Range.Row1 && s.Range.Column0 == s.Range.Column1;
+  m_Choices.clear();
+  m_HasList = false;
+  if (m_Edit)
+    m_Choices = m_Edit->GetChoices(m_Sheet, s.Anchor, m_HasList);
   m_Totals = one || (merged && *merged == s.Range) ? DocumentCore::GridTotals{} : m_Grid.GetTotals(m_Sheet, s.Range);
 }
 
@@ -419,6 +426,8 @@ void GridView::DrawChosen(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, i
         draw->AddRectFilled(a, ImVec2(b.x - 1, b.y - 1), it - m_Matches.begin() == m_Match ? MatchNowFill : MatchFill);
     }
   }
+  if (m_Typing)
+    DrawReferences(draw, box);
   box(s.Range, a, b);
   const CellRange *merged = MergedAt(s.Anchor);
   const CellRange anchor = merged ? *merged : CellRange{s.Anchor.Row, s.Anchor.Column, s.Anchor.Row, s.Anchor.Column};
@@ -457,6 +466,7 @@ void GridView::Draw(float &zoom, float unitsPerPoint) {
   }
   if (m_Stale)
     Selected();
+  HandleTyping();
   DrawBar();
   const float tabs = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
   DrawCells(zoom, unitsPerPoint, ImGui::GetContentRegionAvail().y - tabs);
@@ -469,8 +479,8 @@ void GridView::DrawBar() {
   const Sheet &s = Now();
   const CellRange *merged = MergedAt(s.Anchor);
   const bool one = (s.Range.Row0 == s.Range.Row1 && s.Range.Column0 == s.Range.Column1) || (merged && *merged == s.Range);
-  std::string name = DocumentCore::CellName(s.Anchor);
-  if (!one && m_Dragging)
+  std::string name = DocumentCore::CellName(m_Typing ? m_Typing->At : s.Anchor);
+  if (!one && m_Dragging && !m_Typing)
     name = std::to_string(s.Range.Row1 - s.Range.Row0 + 1) + "R x " +
            std::to_string(s.Range.Column1 - s.Range.Column0 + 1) + "C";
   ImGui::SetNextItemWidth(font * 7.0f);
@@ -496,6 +506,34 @@ void GridView::DrawBar() {
   }
   ImGui::SetItemTooltip("Type a cell to go to, such as B12 or A1:D8");
   ImGui::SameLine();
+  if (m_Edit) {
+    // To type in as well as the cell. On a line of its own, one that has
+    // more than one is typed in its cell.
+    const bool here = m_Typing && (m_Typing->InBar || m_Typing->Sheet != m_Sheet);
+    if (!here)
+      m_BarText = m_Typing ? m_Typing->Text : m_Current.Input;
+    const bool lines = m_BarText.find('\n') != std::string::npos;
+    if (!here)
+      std::replace(m_BarText.begin(), m_BarText.end(), '\n', ' ');
+    ImGui::SetNextItemWidth(-Widgets::EdgePadding);
+    if (DrawTyping("##typing", here ? m_Typing->Text : m_BarText, false, ImVec2(0.0f, 0.0f)) && !here) {
+      if (lines) {
+        ImGui::ClearActiveID();
+        if (!m_Typing)
+          BeginTyping(m_Current.Input, true);
+      } else if (m_Typing) {
+        m_Typing->InBar = true;
+        m_Typing->Focus = false;
+      } else if (BeginTyping(m_Current.Input, true, true)) {
+        m_Typing->Focus = false; // It has it
+      } else {
+        ImGui::ClearActiveID();
+      }
+    }
+    if (here && m_Typing)
+      DrawHints(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f));
+    return;
+  }
   // On one line; the whole of it when the mouse is over.
   std::string line = m_Current.Input;
   std::replace(line.begin(), line.end(), '\n', ' ');
@@ -576,6 +614,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   // (Not until where the cells are is known: another sheet has other rows
   // and columns frozen.)
   HandleKeys();
+  HandleEditKeys();
   if (m_Follow)
     Follow(*std::exchange(m_Follow, std::nullopt));
   // The scrollbars go as far as there's anything, and a screen more; past
@@ -616,11 +655,42 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   const bool overCells = inside && !overColumns && !overRows;
   const uint32_t lastR = info.Rows.GetCount() - 1, lastC = info.Columns.GetCount() - 1;
 
-  if (inside && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+  // The button for a cell's list is over the cells beside it.
+  ImVec2 cellMin, cellMax;
+  CellBox(s.Anchor, cellMin, cellMax);
+  const float button = std::floor(ImGui::GetFontSize() * 1.2f);
+  const bool overButton = m_HasList && !m_Typing && overCells && mouse.x >= cellMax.x && mouse.x < cellMax.x + button &&
+                          mouse.y >= cellMax.y - button - 1 && mouse.y < cellMax.y;
+  bool pressed = inside && !overButton && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  if (inside && overButton && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+    m_OpenList = true;
+  const bool pointing = pressed && m_Typing && CanPoint();
+  if (pressed && m_Typing && !pointing) {
+    // In its own cell the box takes the mouse; anywhere else ends it.
+    const uint32_t clicked = m_Sheet;
+    pressed = CommitTyping();
+    // (It goes back to the sheet it was typed on, but this one's chosen.)
+    if (pressed)
+      ShowSheet(clicked);
+  }
+  if (pressed) {
     ImGui::SetWindowFocus();
     m_Press = mouse;
+    m_TabColumn.reset();
     const CellRef at = cellAt(mouse);
-    if (overColumns && overRows) {
+    if (pointing) {
+      m_Dragging = m_Pointing = true;
+      m_Picking = overColumns ? Pick::Columns : overRows ? Pick::Rows : Pick::Cells;
+      const CellRef from = io.KeyShift && m_Typing->Pointed ? m_Typing->PointAnchor : at;
+      if (m_Picking == Pick::Cells)
+        Point(from, at);
+      else if (m_Picking == Pick::Columns)
+        Point({0, from.Column}, {lastR, at.Column});
+      else
+        Point({from.Row, 0}, {at.Row, lastC});
+    } else if (m_Edit && overCells && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !io.KeyShift && !io.KeyCtrl) {
+      BeginTyping(m_Current.Input, true);
+    } else if (overColumns && overRows) {
       SelectAll();
     } else {
       m_Dragging = true;
@@ -637,7 +707,8 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   if (m_Dragging && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     m_Dragging = false;
     // A click on a link, not a drag from it.
-    if (m_Picking == Pick::Cells && std::abs(mouse.x - m_Press.x) < 4 && std::abs(mouse.y - m_Press.y) < 4 && !io.KeyShift &&
+    if (std::exchange(m_Pointing, false)) {
+    } else if (m_Picking == Pick::Cells && std::abs(mouse.x - m_Press.x) < 4 && std::abs(mouse.y - m_Press.y) < 4 && !io.KeyShift &&
         (!m_Current.Uri.empty() || m_Current.Target))
       FollowLink(m_Current);
   } else if (m_Dragging && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || mouse.x > m_CellsMax.x || mouse.y > m_CellsMax.y ||
@@ -654,8 +725,12 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
       at.Row = lastR;
     else if (m_Picking == Pick::Rows)
       at.Column = lastC;
-    if (moved && !(at == s.Active))
+    if (m_Pointing) {
+      if (moved && m_Typing && !(at == m_Typing->PointActive))
+        Point(m_Typing->PointAnchor, at);
+    } else if (moved && !(at == s.Active)) {
       Select(s.Anchor, at, false);
+    }
   }
 
   // Four parts: what's frozen both ways, one way, and what scrolls.
@@ -726,9 +801,13 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     draw->AddLine(ImVec2(m_GridMin.x - 0.5f, min.y), ImVec2(m_GridMin.x - 0.5f, m_CellsMax.y), HeadingLine);
   }
   FinishTiles();
+  if (m_Typing && !m_Typing->InBar && m_Typing->Sheet == m_Sheet)
+    DrawTypingInCell(m_GridMin, m_CellsMax);
+  else if (!m_Typing)
+    DrawChoices(m_GridMin, m_CellsMax);
 
   // A comment, or where a link goes, beside the cell.
-  if (overCells && !m_Dragging) {
+  if (overCells && !m_Dragging && !m_Typing && !overButton) {
     const CellRef at = cellAt(mouse);
     if (!m_Hovered || !(*m_Hovered == at)) {
       m_Hovered = at;
@@ -757,15 +836,27 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     m_Hovered.reset();
   }
 
-  if (inside && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (inside && !m_Typing && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     const CellRef at = cellAt(mouse);
     if (overCells && !s.Range.Contains(at))
       Select(at, at, false);
     ImGui::OpenPopup("##cells");
   }
   if (ImGui::BeginPopup("##cells")) {
+    if (m_Edit && ImGui::MenuItem("Cut", "Ctrl+X")) {
+      ImGui::SetClipboardText(GetSelectedText().c_str());
+      ClearCells();
+    }
     if (ImGui::MenuItem("Copy", "Ctrl+C"))
       ImGui::SetClipboardText(GetSelectedText().c_str());
+    if (m_Edit) {
+      const char *held = ImGui::GetClipboardText();
+      if (ImGui::MenuItem("Paste", "Ctrl+V", false, held && *held))
+        Paste(held);
+      if (ImGui::MenuItem("Clear", "Del"))
+        ClearCells();
+      ImGui::Separator();
+    }
     if (ImGui::MenuItem("Select All", "Ctrl+A"))
       SelectAll();
     if (!m_Current.Uri.empty() || m_Current.Target) {
@@ -791,7 +882,7 @@ void GridView::FollowLink(const DocumentCore::GridCell &cell) {
 
 void GridView::HandleKeys() {
   ImGuiIO &io = ImGui::GetIO();
-  if (io.WantTextInput || io.KeyAlt || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
+  if (m_Typing || (io.WantTextInput && !m_TypingEnded) || io.KeyAlt || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
     return;
   Sheet &s = Now();
   const DocumentCore::GridSheet &info = s.Info;
@@ -815,9 +906,13 @@ void GridView::HandleKeys() {
   else if (pressed(ImGuiKey_LeftArrow))
     go(0, -1);
   else if ((pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter)) && !io.KeyCtrl) {
-    const CellRef next = Step(s.Anchor, io.KeyShift ? -1 : 1, 0);
+    CellRef next = Step(s.Anchor, io.KeyShift ? -1 : 1, 0);
+    if (const auto column = std::exchange(m_TabColumn, std::nullopt); column && !io.KeyShift)
+      next.Column = *column;
     Select(next, next);
   } else if (pressed(ImGuiKey_Tab) && !io.KeyCtrl) {
+    if (!m_TabColumn)
+      m_TabColumn = s.Anchor.Column;
     const CellRef next = Step(s.Anchor, 0, io.KeyShift ? -1 : 1);
     Select(next, next);
   } else if (pressed(ImGuiKey_Home)) {
@@ -836,8 +931,10 @@ void GridView::HandleKeys() {
   } else if (pressed(ImGuiKey_Space) && io.KeyShift) {
     Select({s.Range.Row0, 0}, {s.Range.Row1, info.Columns.GetCount() - 1}, false);
   }
-  if (to)
+  if (to) {
+    m_TabColumn.reset();
     Select(io.KeyShift ? s.Anchor : *to, *to);
+  }
 }
 
 // The sheets, as tabs under the cells.
@@ -845,13 +942,14 @@ void GridView::DrawTabs() {
   const ImGuiStyle &style = ImGui::GetStyle();
   if (Widgets::IconButton(Icons::List, "All sheets"))
     ImGui::OpenPopup("##sheets");
+  std::optional<uint32_t> chosenInMenu;
   if (ImGui::BeginPopup("##sheets")) {
     for (uint32_t i = 0; i < m_Sheets.size(); ++i) {
       if (m_Sheets[i].Info.Hidden)
         continue;
       ImGui::PushID(static_cast<int>(i));
       if (ImGui::MenuItem(m_Sheets[i].Info.Name.c_str(), nullptr, i == m_Sheet))
-        ShowSheet(i);
+        chosenInMenu = i;
       ImGui::PopID();
     }
     ImGui::EndPopup();
@@ -868,7 +966,7 @@ void GridView::DrawTabs() {
       ImGui::SetScrollX(ImGui::GetScrollX() - wheel * ImGui::GetFontSize() * 4.0f);
   ImDrawList *draw = ImGui::GetWindowDrawList();
   bool first = true;
-  uint32_t chosen = m_Sheet;
+  uint32_t chosen = chosenInMenu.value_or(m_Sheet);
   for (uint32_t i = 0; i < m_Sheets.size(); ++i) {
     const DocumentCore::GridSheet &info = m_Sheets[i].Info;
     if (info.Hidden)
@@ -895,6 +993,8 @@ void GridView::DrawTabs() {
     ImGui::PopID();
   }
   ImGui::EndChild();
+  if (chosen != m_Sheet && m_Typing && !CanPoint() && !CommitTyping())
+    return;
   ShowSheet(chosen);
 }
 

@@ -152,6 +152,46 @@ public:
   virtual bool Find(const std::string &text, bool matchCase, GridSearch &place, std::vector<GridMatch> &found) = 0;
 };
 
+// Where something was changed: shown after it, and after undoing it.
+struct GridChange {
+  uint32_t Sheet = 0;
+  CellRange Range;
+};
+
+// A function to put in a formula, for a menu of them.
+struct GridFunction {
+  std::string Group, Name, Use, About; // "Math", "SUM", "SUM(number, ...)", "Adds numbers"
+};
+
+// Changing what's in a spreadsheet's cells. Each call that succeeds is one
+// undo step, with everything that depends on those cells worked out again.
+// One that fails changes nothing, and says why in error, for the user.
+class IGridEdit {
+public:
+  virtual ~IGridEdit() = default;
+
+  // Whether a cell can be changed at all, before anything's typed in it.
+  virtual bool CanChange(uint32_t sheet, CellRef cell, std::string &error) = 0;
+  // Puts what was typed in every cell of some: a number, a date, a text or
+  // a formula, whose references are for the cell at, and are moved for the
+  // others.
+  virtual bool SetCells(uint32_t sheet, const CellRange &range, CellRef at, const std::string &typed,
+                        std::string &error) = 0;
+  // Puts rows of texts in, each as if it were typed, from a cell on.
+  virtual bool SetTexts(uint32_t sheet, CellRef from, const std::vector<std::vector<std::string>> &rows,
+                        std::string &error) = 0;
+  // Empties cells; how they look stays.
+  virtual bool ClearCells(uint32_t sheet, const CellRange &range, std::string &error) = 0;
+  // What a cell is to be chosen from, if it has a list; hasList is set for
+  // one that's empty too.
+  virtual std::vector<std::string> GetChoices(uint32_t sheet, CellRef cell, bool &hasList) = 0;
+  virtual std::vector<GridFunction> GetFunctions() = 0;
+  // Of the last change made, undone or redone.
+  virtual GridChange GetLastChange() const = 0;
+  // Undo steps there are: one more after a change that made a difference.
+  virtual size_t GetStepCount() const = 0;
+};
+
 // "B1" for row 0, column 1; "AA" for column 26.
 std::string ColumnName(uint32_t column);
 std::string CellName(CellRef cell);

@@ -2,17 +2,31 @@ add_library(XLSXModule SHARED)
 
 set_property(TARGET XLSXModule PROPERTY CXX_STANDARD 20)
 target_sources(XLSXModule PRIVATE
+src/XLSX/Calculate.cpp
+src/XLSX/Dates.cpp
 src/XLSX/Exports.cpp
+src/XLSX/FormulaParse.cpp
+src/XLSX/Functions.cpp
+src/XLSX/Input.cpp
 src/XLSX/Looks.cpp
+src/XLSX/Lookups.cpp
+src/XLSX/Money.cpp
 src/XLSX/NumberFormat.cpp
+src/XLSX/Objects.cpp
 src/XLSX/Pages.cpp
 src/XLSX/Render.cpp
 src/XLSX/Rules.cpp
 src/XLSX/SheetExtras.cpp
 src/XLSX/SheetReader.cpp
+src/XLSX/Statistics.cpp
+src/XLSX/Texts.cpp
 src/XLSX/Workbook.cpp
 src/XLSX/XLSXDocument.cpp
+src/XLSX/Calculate.h
+src/XLSX/Formula.h
+src/XLSX/FunctionHelp.h
 src/XLSX/Nodes.h
+src/XLSX/SheetScan.h
 src/XLSX/NumberFormat.h
 src/XLSX/Workbook.h
 src/XLSX/XLSXDocument.h

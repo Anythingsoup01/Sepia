@@ -88,7 +88,7 @@ ModuleLoader::ModuleLoader() {
                        "Excel spreadsheets",
                        {".xlsx", ".xlsm", ".xltx", ".xltm"},
                        {"XLSXModule", {}},
-                       {}});
+                       {"XLSXEditModule", {}}});
 
   // Where to look for module libraries, in order:
   //  1. SEPIA_MODULE_PATH, colon separated, to test other builds

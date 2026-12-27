@@ -117,7 +117,7 @@ public:
   // A spreadsheet: shown as sheets of cells, its pages only for printing.
   bool HasGrid() const { return m_Grid != nullptr; }
   void NextSheet(int direction) {
-    if (m_Grid)
+    if (m_Grid && CommitGrid())
       m_Grid->NextSheet(direction);
   }
   // The page at the top of the view and how far down it, in points; and
@@ -186,6 +186,8 @@ public:
     return std::exchange(m_EditRequest, std::nullopt);
   }
   // True once after the toolbar's Open button was pressed.
+  // Asked for while typing in a cell, whose box has the keys.
+  bool TakeSaveRequest() { return m_Grid && m_Grid->TakeSaveRequest(); }
   bool TakePrintRequest() { return std::exchange(m_PrintRequested, false); }
   bool TakeOpenRequest() {
     return std::exchange(m_OpenRequested, false);
@@ -507,6 +509,14 @@ private:
   void HandleTextShortcuts();
   void OpenTextEdit(int index, const DocumentCore::PageItem &item);
   void CommitText();
+  // Spreadsheets: a change to cells, one undo step if it made a difference;
+  // what's typed in a cell put there (false if it can't be); and the pages
+  // they'd print on, laid out again only when they're needed.
+  bool EditGrid(const EditFunction &edit, std::string &error);
+  bool CommitGrid() { return !m_Grid || m_Grid->CommitTyping(); }
+  void UpdateGridPages();
+  void DrawGridSection();
+  bool m_GridPagesOld = false;
   void DrawPageItems(ImDrawList *drawList, float scale);
   void DrawTextEditor(float scale);
   void DrawPictureDialog();

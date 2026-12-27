@@ -99,6 +99,32 @@ Font Workbook::FontOf(const xmlNode *n) const {
   return f;
 }
 
+uint16_t Workbook::LookLike(uint16_t base, std::optional<uint32_t> format, bool wrap) {
+  const size_t own = Looks.size() - MadeLooks.size();
+  MadeLook wanted{base, format, wrap};
+  if (base >= own) {
+    wanted = MadeLooks[base - own];
+    if (format)
+      wanted.Format = format;
+    wanted.Wrap |= wrap;
+  }
+  for (size_t i = 0; i < MadeLooks.size(); ++i)
+    if (MadeLooks[i] == wanted)
+      return static_cast<uint16_t>(own + i);
+  if (Looks.size() >= 65000)
+    return base;
+  Look look = Looks[base];
+  if (format) {
+    const auto code = m_Codes.find(*format);
+    look.Format = FormatOf(code != m_Codes.end() ? code->second : NumberFormat::BuiltIn(*format));
+    look.FormatId = *format;
+  }
+  look.Wrap |= wrap;
+  Looks.push_back(std::move(look));
+  MadeLooks.push_back(wanted);
+  return static_cast<uint16_t>(Looks.size() - 1);
+}
+
 uint32_t Workbook::FormatOf(const std::string &code) {
   const auto [it, isNew] = m_FormatIds.emplace(code, static_cast<uint32_t>(Formats.size()));
   if (isNew)
@@ -177,10 +203,9 @@ void Workbook::ReadStyles() {
        c = After(c, "rgbColor"), ++at)
     m_Palette[at] = ColourOf(c);
 
-  std::map<long, std::string> codes;
   for (const xmlNode *f = Sub(Sub(root, "numFmts"), "numFmt"); f; f = After(f, "numFmt"))
     if (const auto id = Whole(f, "numFmtId"))
-      codes[*id] = Text(f, "formatCode").value_or("General");
+      m_Codes[*id] = Text(f, "formatCode").value_or("General");
   std::vector<Font> fonts;
   for (const xmlNode *f = Sub(Sub(root, "fonts"), "font"); f; f = After(f, "font"))
     fonts.push_back(FontOf(f));
@@ -241,8 +266,8 @@ void Workbook::ReadStyles() {
     pick(fills, "fillId", look.Back);
     pick(borders, "borderId", look.Edges);
     const long id = Whole(x, "numFmtId").value_or(0);
-    const auto code = codes.find(id);
-    look.Format = FormatOf(code != codes.end() ? code->second : NumberFormat::BuiltIn(static_cast<uint32_t>(id)));
+    const auto code = m_Codes.find(id);
+    look.Format = FormatOf(code != m_Codes.end() ? code->second : NumberFormat::BuiltIn(static_cast<uint32_t>(id)));
     if (const xmlNode *a = Sub(x, "alignment")) {
       const std::string h = Text(a, "horizontal").value_or(""), v = Text(a, "vertical").value_or("");
       look.H = h == "left"               ? Across::Left
@@ -262,6 +287,8 @@ void Workbook::ReadStyles() {
       const long turn = Whole(a, "textRotation").value_or(0);
       look.Turn = static_cast<int16_t>(turn == 255 ? 255 : turn > 90 ? 90 - turn : turn);
     }
+    look.FormatId = static_cast<uint32_t>(std::max(0l, id));
+    look.Locked = Flag(Sub(x, "protection"), "locked", true);
     Looks.push_back(std::move(look));
   }
   if (Looks.empty())

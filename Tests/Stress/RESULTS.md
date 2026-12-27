@@ -60,6 +60,19 @@ is for a text that isn't there, so it reads every cell.
 | xlsx-B few packed | 12 000 | 41 | 3.5 (5.4) | 5 | 1.4 | 48 MB |
 | xlsx-C many packed | 4 000 000 | 1590 | 3.6 (17) | 1623 | 3.0 | 257 MB |
 
+### Excel, typing in cells (2026-12-27, stage 7)
+
+`--pages 2`, Release build. Typing is one cell put in and everything that
+depends on it worked out again; the slowest is the first, which finds out
+what depends on what. The sum is of the whole first sheet, then worked out
+again after changing one of its cells.
+
+| File | Cells | Open | Typing avg (worst) | Sum | Again | Empty a column | Save | Peak memory |
+|------|------:|-----:|-------------------:|----:|------:|---------------:|-----:|------------:|
+| xlsx-A many rows | 1 000 000 | 346 | 0.0 (0.5) | 14 | 7.4 | 64 | 1017 | 182 MB |
+| xlsx-B few packed | 12 000 | 39 | 0.0 (1.3) | 0.2 | 0.1 | 0.3 | 12 | 43 MB |
+| xlsx-C many packed | 4 000 000 | 1644 | 8.6 (507) | 3.3 | 1.6 | 11 | 512 | 636 MB |
+
 ### Worth fixing
 
 - **Word, many packed pages (tables):** each keystroke takes about a

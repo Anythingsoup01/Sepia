@@ -33,6 +33,7 @@ src/Sepia/View/DocumentViewShapes.cpp
 src/Sepia/View/DocumentViewSign.cpp
 src/Sepia/View/DocumentViewToolbar.cpp
 src/Sepia/View/GridView.cpp
+src/Sepia/View/GridViewEdit.cpp
 src/Sepia/View/PageCache.cpp
 src/Sepia/View/PageRanges.cpp
 src/Sepia/View/PageSidebar.cpp

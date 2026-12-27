@@ -13,6 +13,8 @@ using DocumentCore::PageBitmap;
 static constexpr size_t MostPages = 50000; // A sheet styled to its last cell has millions
 
 void XLSXDocument::Paginate() {
+  m_Pages.clear();
+  m_PagesOld = false;
   for (uint32_t i = 0; i < m_Book.Sheets.size(); ++i) {
     const Sheet &s = m_Book.Sheets[i];
     if (s.Hidden)
@@ -295,7 +297,7 @@ void XLSXDocument::DrawPage(cairo_t *cr, const Page &page, double scale, std::ve
     c.Height = static_cast<int>(p.Height * scale);
     cairo_save(cr);
     cairo_translate(cr, p.Left * scale, p.Top * scale);
-    DrawObjects(c, s);
+    DrawObjects(c, page.Sheet);
     cairo_restore(cr);
     return;
   }

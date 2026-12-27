@@ -45,11 +45,13 @@ seconds is reported, and the run goes on), and is timed for:
   spread through the document instead of all), reading their text, the
   outline, peak memory; for Excel also drawing a screenful of each sheet at
   twenty places, and finding a text in every cell
-- **edit** (PDF, EPUB, Word, PowerPoint): opening for editing; for all but
+- **edit** (PDF, EPUB, Word, PowerPoint, Excel): opening for editing; for all but
   PDF, typing
   a character at a time at the start, middle and end (`--typing N`), with the
   caret's page rendered after each as the app does, deleting, undoing; saving
-  a copy, as autosave does
+  a copy, as autosave does. For Excel, cells are typed in instead, then a sum
+  of the whole sheet is added and one of its cells changed (`sum_ms` and
+  `recalculate_ms` in the CSV)
 
 Use the Release build for numbers to compare: the Debug build (`build/`) is
 several times slower. `--modules DIR` tests other module builds.

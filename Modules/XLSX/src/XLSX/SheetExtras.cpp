@@ -1,5 +1,6 @@
 // What goes with a sheet in parts of its own: tables, comments, and the
 // pictures, charts and shapes over its cells.
+#include "XLSX/Formula.h"
 #include "XLSX/Nodes.h"
 #include "XLSX/Workbook.h"
 
@@ -11,11 +12,16 @@ namespace XLSX {
 void Workbook::ReadExtras(Sheet &sheet) {
   const DOCX::Relationships &rels = Package.RelationshipsOf(sheet.Part);
   std::vector<Comment> threads;
+  std::string drawing; // Last: what's in it may be of the sheet's tables
   for (const auto &[id, rel] : rels) {
     if (rel.External)
       continue;
+    if (rel.Type == "pivotTable") {
+      ReadPivot(static_cast<uint32_t>(&sheet - Sheets.data()), rel.Target);
+      continue;
+    }
     if (rel.Type == "drawing") {
-      ReadDrawing(sheet, rel.Target);
+      drawing = rel.Target;
       continue;
     }
     const bool table = rel.Type == "table", thread = rel.Type == "threadedComment";
@@ -31,6 +37,20 @@ void Workbook::ReadExtras(Sheet &sheet) {
         continue;
       Table t;
       t.Where = *where;
+      t.Part = rel.Target;
+      t.Id = Whole(root, "id").value_or(0);
+      t.Name = Text(root, "displayName").value_or(Text(root, "name").value_or(""));
+      for (const xmlNode *c = Sub(Sub(root, "tableColumns"), "tableColumn"); c; c = After(c, "tableColumn")) {
+        // (A line's end in a heading is spelled out.)
+        std::string name = Text(c, "name").value_or("");
+        for (size_t i = 0; (i = name.find("_x000a_", i)) != std::string::npos; ++i)
+          name.replace(i, 7, "\n");
+        t.Columns.push_back(std::move(name));
+        t.ColumnIds.push_back(Whole(c, "id").value_or(0));
+      }
+      if (const xmlNode *filter = Sub(root, "autoFilter"); Sub(filter, "filterColumn"))
+        if (const auto rows = DocumentCore::ReadCellName(Text(filter, "ref").value_or("")))
+          sheet.Filtered.push_back(*rows);
       t.Header = Whole(root, "headerRowCount").value_or(1) > 0;
       t.Totals = Whole(root, "totalsRowCount").value_or(0) > 0;
       const xmlNode *style = Sub(root, "tableStyleInfo");
@@ -60,6 +80,8 @@ void Workbook::ReadExtras(Sheet &sheet) {
           sheet.Comments.push_back({{at->Row0, at->Column0}, RichText(Sub(c, "text")).Text});
     }
   }
+  if (!drawing.empty())
+    ReadDrawing(sheet, drawing);
   // (They're in the old kind too, with a note saying so.)
   for (Comment &t : threads) {
     auto it = std::find_if(sheet.Comments.begin(), sheet.Comments.end(), [&](const Comment &c) { return c.At == t.At; });
@@ -70,7 +92,232 @@ void Workbook::ReadExtras(Sheet &sheet) {
   }
 }
 
+void Workbook::ReadPivot(uint32_t sheet, const std::string &part) {
+  const DOCX::ParsedPart parsed(Package, part);
+  const xmlNode *root = parsed ? xmlDocGetRootElement(parsed.Doc()) : nullptr;
+  const xmlNode *location = Sub(root, "location");
+  const auto where = DocumentCore::ReadCellName(Text(location, "ref").value_or(""));
+  const DOCX::ParsedPart cache(Package, Package.Related(part, "pivotCacheDefinition"));
+  const xmlNode *fields = cache ? Sub(xmlDocGetRootElement(cache.Doc()), "cacheFields") : nullptr;
+  if (!where || !fields)
+    return;
+  Pivot p;
+  p.Sheet = sheet;
+  p.Where = *where;
+  p.FirstRow = static_cast<uint32_t>(std::clamp<long>(Whole(location, "firstDataRow").value_or(1), 0, 1000));
+  p.FirstColumn = static_cast<uint32_t>(std::clamp<long>(Whole(location, "firstDataCol").value_or(1), 0, 1000));
+  std::vector<std::vector<std::string>> shared;
+  for (const xmlNode *f = Sub(fields, "cacheField"); f; f = After(f, "cacheField")) {
+    const xmlNode *items = Sub(Sub(f, "fieldGroup"), "groupItems");
+    if (!items)
+      items = Sub(f, "sharedItems");
+    std::vector<std::string> all;
+    for (const xmlNode *i = items ? items->children : nullptr; i; i = i->next) {
+      if (i->type != XML_ELEMENT_NODE)
+        continue;
+      std::string text = Text(i, "v").value_or("");
+      if (Named(i, "n"))
+        text = NumberText(DOCX::Real(text).value_or(0));
+      else if (Named(i, "b"))
+        text = DOCX::IsTrue(text) ? "TRUE" : "FALSE";
+      else if (Named(i, "d"))
+        text = NumberText(IsoDate(text, From1904));
+      all.push_back(std::move(text));
+    }
+    shared.push_back(std::move(all));
+    p.Fields.push_back({Text(f, "name").value_or(""), {}});
+  }
+  size_t at = 0;
+  for (const xmlNode *f = Sub(Sub(root, "pivotFields"), "pivotField"); f && at < p.Fields.size(); f = After(f, "pivotField"), ++at)
+    for (const xmlNode *i = Sub(Sub(f, "items"), "item"); i; i = After(i, "item")) {
+      const long x = Whole(i, "x").value_or(-1);
+      std::string text = x >= 0 && static_cast<size_t>(x) < shared[at].size() ? shared[at][static_cast<size_t>(x)] : "";
+      if (Text(i, "t").value_or("data") != "data")
+        text = "\1"; // A subtotal: no item's
+      p.Fields[at].Items.push_back(Text(i, "n").value_or(text));
+    }
+  for (const xmlNode *d = Sub(Sub(root, "dataFields"), "dataField"); d; d = After(d, "dataField"))
+    p.Data.push_back({Text(d, "name").value_or(""), static_cast<size_t>(std::max(0l, Whole(d, "fld").value_or(0)))});
+  auto side = [&](const char *names, const char *items, std::vector<int> &of, std::vector<Pivot::Line> &lines) {
+    for (const xmlNode *f = Sub(Sub(root, names), "field"); f; f = After(f, "field"))
+      of.push_back(static_cast<int>(Whole(f, "x").value_or(0)));
+    for (const xmlNode *i = Sub(Sub(root, items), "i"); i; i = After(i, "i")) {
+      Pivot::Line line;
+      line.Items.assign(of.size(), -1);
+      line.Data = static_cast<int>(Whole(i, "i").value_or(0));
+      const std::string type = Text(i, "t").value_or("data");
+      line.Total = type != "data";
+      // As many as r are the same as the line before's.
+      size_t k = static_cast<size_t>(std::clamp<long>(Whole(i, "r").value_or(0), 0, long(of.size())));
+      if (!lines.empty())
+        std::copy_n(lines.back().Items.begin(), k, line.Items.begin());
+      for (const xmlNode *x = Sub(i, "x"); x && k < of.size() && type != "grand"; x = After(x, "x"))
+        line.Items[k++] = static_cast<int>(Whole(x, "v").value_or(0));
+      lines.push_back(std::move(line));
+    }
+  };
+  side("rowFields", "rowItems", p.RowFields, p.Rows);
+  side("colFields", "colItems", p.ColumnFields, p.Columns);
+  Pivots.push_back(std::move(p));
+}
+
+// Data types: a cell says which value it has (vm), that's one of a list,
+// and what each is and has as fields is in parts of their own.
+void Workbook::ReadRich() {
+  const std::string main = Package.MainPart();
+  const DOCX::ParsedPart metadata(Package, Package.Related(main, "sheetMetadata"));
+  const DOCX::ParsedPart values(Package, Package.Related(main, "rdRichValue"));
+  const DOCX::ParsedPart structures(Package, Package.Related(main, "rdRichValueStructure"));
+  if (!metadata || !values || !structures)
+    return;
+  std::vector<std::vector<std::pair<std::string, std::string>>> kinds;
+  for (const xmlNode *s = Sub(xmlDocGetRootElement(structures.Doc()), "s"); s; s = After(s, "s")) {
+    kinds.emplace_back();
+    for (const xmlNode *k = Sub(s, "k"); k; k = After(k, "k"))
+      kinds.back().emplace_back(Text(k, "n").value_or(""), Text(k, "t").value_or("d"));
+  }
+  struct Raw {
+    size_t Kind = 0;
+    std::vector<std::string> Values;
+  };
+  std::vector<Raw> raw;
+  for (const xmlNode *v = Sub(xmlDocGetRootElement(values.Doc()), "rv"); v; v = After(v, "rv")) {
+    raw.push_back({static_cast<size_t>(std::max(0l, Whole(v, "s").value_or(0))), {}});
+    for (const xmlNode *x = Sub(v, "v"); x; x = After(x, "v"))
+      raw.back().Values.push_back(DOCX::TextOf(x));
+  }
+  const xmlNode *root = xmlDocGetRootElement(metadata.Doc());
+  // Which kind of metadata is a value's, and which value each block is.
+  long kind = 0, at = 0;
+  for (const xmlNode *t = Sub(Sub(root, "metadataTypes"), "metadataType"); t; t = After(t, "metadataType")) {
+    ++at;
+    if (Text(t, "name") == "XLRICHVALUE")
+      kind = at;
+  }
+  std::vector<long> blocks;
+  for (const xmlNode *f = Sub(root, "futureMetadata"); f; f = After(f, "futureMetadata"))
+    if (Text(f, "name") == "XLRICHVALUE")
+      for (const xmlNode *b = Sub(f, "bk"); b; b = After(b, "bk"))
+        blocks.push_back(Whole(Sub(Sub(Sub(b, "extLst"), "ext"), "rvb"), "i").value_or(-1));
+  for (const xmlNode *b = Sub(Sub(root, "valueMetadata"), "bk"); b; b = After(b, "bk")) {
+    std::pair<std::string, std::vector<RichField>> out;
+    const xmlNode *rc = Sub(b, "rc");
+    const long v = Whole(rc, "v").value_or(-1);
+    long which = Whole(rc, "t") == kind && v >= 0 && static_cast<size_t>(v) < blocks.size() ? blocks[static_cast<size_t>(v)] : -1;
+    for (int hop = 0; hop < 4 && which >= 0 && static_cast<size_t>(which) < raw.size(); ++hop) {
+      const Raw &r = raw[static_cast<size_t>(which)];
+      which = -1;
+      if (r.Kind >= kinds.size())
+        break;
+      for (size_t i = 0; i < std::min(r.Values.size(), kinds[r.Kind].size()); ++i) {
+        const auto &[name, type] = kinds[r.Kind][i];
+        if (name == "%cvi") // Only says which other one it is
+          which = DOCX::Number(r.Values[i]).value_or(-1);
+        else if (name == "_DisplayString")
+          out.first = r.Values[i];
+        else if (name[0] != '%' && name[0] != '_' && (type == "d" || type == "s" || type == "b" || type == "e"))
+          out.second.push_back({name, r.Values[i], DOCX::Real(r.Values[i]).value_or(0), type[0]});
+      }
+    }
+    m_RichValues.push_back(std::move(out));
+  }
+}
+
+std::shared_ptr<Slicer> Workbook::ReadSlicer(const Sheet &sheet, const std::string &name) {
+  auto out = std::make_shared<Slicer>();
+  std::string cache;
+  for (const auto &[id, rel] : Package.RelationshipsOf(sheet.Part)) {
+    if (rel.Type != "slicer" || rel.External)
+      continue;
+    const DOCX::ParsedPart parsed(Package, rel.Target);
+    for (const xmlNode *s = parsed ? Sub(xmlDocGetRootElement(parsed.Doc()), "slicer") : nullptr; s; s = After(s, "slicer")) {
+      if (Text(s, "name").value_or("") != name)
+        continue;
+      cache = Text(s, "cache").value_or("");
+      out->Caption = Text(s, "caption").value_or(name);
+      out->Columns = static_cast<int>(std::clamp<long>(Whole(s, "columnCount").value_or(1), 1, 100));
+      out->RowHeight = std::clamp(Whole(s, "rowHeight").value_or(257175) / 12700.0, 6.0, 400.0);
+      if (!Flag(s, "showCaption", true))
+        out->Caption.clear();
+    }
+  }
+  if (cache.empty())
+    return nullptr;
+  const DOCX::Relationships &rels = Package.RelationshipsOf(Package.MainPart());
+  for (const auto &[id, rel] : rels) {
+    if (rel.Type != "slicerCache" || rel.External)
+      continue;
+    const DOCX::ParsedPart parsed(Package, rel.Target);
+    const xmlNode *root = parsed ? xmlDocGetRootElement(parsed.Doc()) : nullptr;
+    if (Text(root, "name").value_or("") != cache)
+      continue;
+    const std::string field = Text(root, "sourceName").value_or("");
+    if (const xmlNode *items = Sub(Sub(Sub(root, "data"), "tabular"), "items")) {
+      // A pivot table's: numbers of its cache's values.
+      std::vector<std::string> values;
+      const std::string id = Text(Sub(Sub(root, "data"), "tabular"), "pivotCacheId").value_or("");
+      bool right = false;
+      for (const auto &[i, r] : rels) {
+        if (r.Type != "pivotCacheDefinition" || r.External || right)
+          continue;
+        const DOCX::ParsedPart definition(Package, r.Target);
+        const xmlNode *top = definition ? xmlDocGetRootElement(definition.Doc()) : nullptr;
+        const xmlNode *f = Sub(Sub(top, "cacheFields"), "cacheField");
+        while (f && Text(f, "name").value_or("") != field)
+          f = After(f, "cacheField");
+        if (!f)
+          continue;
+        for (const xmlNode *e = Sub(Sub(top, "extLst"), "ext"); e; e = After(e, "ext"))
+          right |= Text(Sub(e, "pivotCacheDefinition"), "pivotCacheId").value_or("") == id;
+        values.clear();
+        const xmlNode *shared = Sub(f, "sharedItems");
+        for (const xmlNode *v = shared ? shared->children : nullptr; v; v = v->next)
+          if (v->type == XML_ELEMENT_NODE)
+            values.push_back(Named(v, "m") ? "(blank)" : Named(v, "b") ? (Flag(v, "v", false) ? "TRUE" : "FALSE") : Text(v, "v").value_or(""));
+      }
+      for (const xmlNode *i = Sub(items, "i"); i; i = After(i, "i")) {
+        const long x = Whole(i, "x").value_or(-1);
+        if (x >= 0 && static_cast<size_t>(x) < values.size())
+          out->Items.push_back({values[static_cast<size_t>(x)], Flag(i, "s", false), Flag(i, "nd", false)});
+      }
+      return out;
+    }
+    // A table's: what's in its column, chosen where it isn't filtered out.
+    for (const xmlNode *e = Sub(Sub(root, "extLst"), "ext"); e; e = After(e, "ext")) {
+      const xmlNode *of = Sub(e, "tableSlicerCache");
+      const long column = Whole(of, "column").value_or(0), id = Whole(of, "tableId").value_or(-1);
+      for (const Sheet &s : Sheets)
+        for (const Table &t : s.Tables) {
+          if (!of || t.Id != id || column < 1 || static_cast<size_t>(column) > t.Columns.size())
+            continue;
+          const size_t at = t.Where.Column0 + static_cast<size_t>(std::find(t.ColumnIds.begin(), t.ColumnIds.end(), column) - t.ColumnIds.begin());
+          std::map<std::string, Slicer::Item> found;
+          for (const Row &row : s.Rows)
+            for (const Cell &cell : row.Cells)
+              if (cell.Column == at && row.Index >= t.Where.Row0 + t.Header && row.Index + t.Totals <= t.Where.Row1 &&
+                  cell.Kind != CellKind::Empty) {
+                const std::string text = ShownOf(s, cell, Looks[cell.Look]).Text;
+                Slicer::Item &item = found.try_emplace(Folded(text), Slicer::Item{text, false, false}).first->second;
+                item.Chosen |= !row.Hidden;
+              }
+          for (auto &[key, item] : found)
+            out->Items.push_back(std::move(item));
+          return out;
+        }
+    }
+  }
+  return out->Items.empty() ? nullptr : out;
+}
+
 static double Points(const std::optional<long> &emu) { return emu.value_or(0) / 12700.0; }
+
+// Of the newer charts, the ones there's a way to draw here.
+bool Workbook::IsHistogram(const std::string &part) const {
+  const DOCX::ParsedPart parsed(Package, part);
+  const xmlNode *area = parsed ? Sub(Sub(Sub(xmlDocGetRootElement(parsed.Doc()), "chart"), "plotArea"), "plotAreaRegion") : nullptr;
+  const xmlNode *series = Sub(area, "series");
+  return Text(series, "layoutId").value_or("") == "clusteredColumn" && Sub(Sub(series, "layoutPr"), "binning");
+}
 
 void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
   const DOCX::ParsedPart parsed(Package, part);
@@ -135,6 +382,13 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
         sheet.Objects.push_back(std::move(box));
     } else if (name == "graphicFrame") {
       const xmlNode *data = Sub(Sub(n, "graphic"), "graphicData");
+      if (const xmlNode *slicer = Sub(data, "slicer")) {
+        box.Type = Object::Slicer;
+        box.Buttons = ReadSlicer(sheet, Text(slicer, "name").value_or(""));
+        if (box.Buttons)
+          sheet.Objects.push_back(std::move(box));
+        return;
+      }
       box.Type = Object::Chart;
       box.Part = target(Sub(data, "chart"), "id");
       if (!box.Part.empty())
@@ -224,8 +478,12 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
       // Newer things have an older one beside them: the first known.
       if (Named(n, "AlternateContent")) {
         what = Sub(Sub(n, "Choice"), "graphicFrame");
-        if (!what || target(Sub(Sub(Sub(what, "graphic"), "graphicData"), "chart"), "id").empty() ||
-            DOCX::NamespaceOf(Sub(Sub(Sub(what, "graphic"), "graphicData"), "chart")) != DOCX::Ns::C)
+        const xmlNode *data = Sub(Sub(what, "graphic"), "graphicData"), *chart = Sub(data, "chart");
+        const std::string part = target(chart, "id");
+        bool known = !part.empty() && (DOCX::NamespaceOf(chart) == DOCX::Ns::C || IsHistogram(part));
+        if (const xmlNode *slicer = Sub(data, "slicer"))
+          known = ReadSlicer(sheet, Text(slicer, "name").value_or("")) != nullptr;
+        if (!known)
           what = Sub(n, "Fallback") ? Sub(n, "Fallback")->children : nullptr;
         while (what && what->type != XML_ELEMENT_NODE)
           what = what->next;

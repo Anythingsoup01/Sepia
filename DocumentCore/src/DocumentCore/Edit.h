@@ -3,6 +3,7 @@
 #include "DocumentCore/Document.h"
 #include "DocumentCore/FlowText.h"
 #include "DocumentCore/Form.h"
+#include "DocumentCore/Grid.h"
 #include "DocumentCore/PageItem.h"
 #include "DocumentCore/SlideShapes.h"
 
@@ -53,6 +54,7 @@ enum EditFeature : uint32_t {
   // The text is slides' (IFlowText over their text boxes, each a story of
   // its own): line breaks, list levels, and IFlowText::GetPrompts.
   EditFeature_Slides = 1 << 21,
+  EditFeature_Cells = 1 << 22, // A spreadsheet's cells: AsGridEdit
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
@@ -100,6 +102,8 @@ public:
   virtual IFlowText *AsFlowText() { return nullptr; }
   // Shapes on slides (EditFeature_Slides), or null.
   virtual ISlideShapes *AsSlideShapes() { return nullptr; }
+  // A spreadsheet's cells (EditFeature_Cells), or null.
+  virtual IGridEdit *AsGridEdit() { return nullptr; }
 
   // EditFeature flags. Fixed for the document's lifetime.
   virtual uint32_t GetEditFeatures() const = 0;

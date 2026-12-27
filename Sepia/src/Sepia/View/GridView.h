@@ -8,11 +8,13 @@
 
 #include <imgui.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Sepia {
@@ -33,6 +35,28 @@ public:
   void Detach();
   void SetBudget(size_t bytes) { m_Budget = bytes; }
   void ColoursChanged(); // Night colours switched
+
+  // Lets cells be typed in. Changes are made by what's given, which has the
+  // document to itself while it does, and calls Refresh after.
+  using Change = std::function<bool(DocumentCore::IGridEdit &, std::string &error)>;
+  using Editor = std::function<bool(const Change &, std::string &error)>;
+  void SetEditor(DocumentCore::IGridEdit *edit, Editor editor);
+  bool CanEdit() const { return m_Edit != nullptr; }
+  void Refresh(); // Cells changed: read and drawn again
+  void ShowChange(const DocumentCore::GridChange &change); // One undone, say
+
+  // What's being typed: put in its cell, or left. Putting it in fails for a
+  // formula with a mistake in it, which stays open and says so.
+  bool IsTyping() const { return m_Typing.has_value(); }
+  bool HasTyped() const { return m_Typing && m_Typing->Text != m_Typing->Before; }
+  bool CommitTyping(bool wholeRange = false);
+  void CancelTyping();
+  bool TakeSaveRequest() { return std::exchange(m_SaveRequested, false); }
+  void ClearCells();
+  void Paste(const std::string &text);
+  void InsertSum();
+  void InsertFunction(const std::string &name);
+  const std::vector<DocumentCore::GridFunction> &GetFunctions() const { return m_Functions; }
 
   // Everything between the toolbar and the status bar. zoom changes with
   // Ctrl and the wheel; scale is the pixels to a point at zoom 1.
@@ -66,7 +90,7 @@ public:
   size_t GetMatchCount() const { return m_Matches.size(); }
 
   // Whether there's more to draw without anything happening.
-  bool NeedsFrame() const { return m_Dragging || IsSearching(); }
+  bool NeedsFrame() const;
 
 private:
   struct Sheet {
@@ -89,7 +113,44 @@ private:
   };
   enum class Pick : uint8_t { Cells, Rows, Columns };
 
+  // A cell being typed in, in place or in the bar above.
+  struct Typing {
+    uint32_t Sheet = 0;
+    DocumentCore::CellRef At;
+    std::string Text, Before;
+    bool InBar = false;
+    bool Arrows = false; // The arrows go through the text, not the cells
+    bool Focus = true;   // Its box is to be given the keyboard
+    bool Active = false; // It had it when last drawn
+    // Set from here rather than typed: put in the box when it's next drawn.
+    bool Replaced = false;
+    int Caret = 0;
+    // The reference last put in by choosing cells, in Text; and the cells.
+    std::optional<std::pair<int, int>> Pointed;
+    uint32_t PointedSheet = 0;
+    DocumentCore::CellRef PointAnchor, PointActive;
+    int Hint = 0; // Of the functions offered
+    bool NoHints = false;
+  };
+
   Sheet &Now() { return m_Sheets[m_Sheet]; }
+  bool BeginTyping(const std::string &text, bool arrows, bool inBar = false);
+  void SetText(std::string text, int caret);
+  void HandleTyping(); // Its keys, before its box is drawn
+  bool DrawTyping(const char *id, std::string &text, bool multiline, ImVec2 size, ImGuiInputTextFlags flags = 0);
+  void DrawTypingInCell(ImVec2 min, ImVec2 max);
+  void DrawHints(ImVec2 below); // Under the box: functions, how one's used
+  void DrawReferences(ImDrawList *draw, const std::function<void(const DocumentCore::CellRange &, ImVec2 &, ImVec2 &)> &box);
+  bool CanPoint() const; // Whether choosing cells now would name them
+  void Point(DocumentCore::CellRef anchor, DocumentCore::CellRef active);
+  void TurnReference(); // "A1" to "$A$1", and on
+  std::vector<const DocumentCore::GridFunction *> Hints(int &from) const;
+  void HandleEditKeys();
+  void DrawChoices(ImVec2 min, ImVec2 max); // The active cell's list
+  void Say(const std::string &message);
+  void DrawMessage(ImVec2 below);
+  // A cell's place on screen, the whole of one that's merged.
+  void CellBox(DocumentCore::CellRef cell, ImVec2 &min, ImVec2 &max) const;
   void DrawBar();
   void DrawCells(float &zoom, float unitsPerPoint, float height);
   void DrawTabs();
@@ -138,6 +199,22 @@ private:
   std::optional<DocumentCore::CellRef> m_Follow; // To have in sight when next drawn
 
   std::vector<std::tuple<uint32_t, DocumentCore::CellRange, double, double>> m_Back;
+
+  DocumentCore::IGridEdit *m_Edit = nullptr; // Null when only viewing
+  Editor m_Editor;
+  std::vector<DocumentCore::GridFunction> m_Functions;
+  std::optional<Typing> m_Typing;
+  int m_TypingCount = 0;       // Each has boxes of its own
+  bool m_TypingEnded = false;  // The keyboard is about to be the cells' again
+  std::optional<uint32_t> m_TabColumn; // Where Enter goes back to after Tabs
+  bool m_SaveRequested = false; // With Ctrl+S, while typing
+  bool m_Pointing = false;     // Dragging over cells for a formula
+  std::string m_BarText;
+  std::vector<std::string> m_Choices; // Of the active cell's list
+  bool m_HasList = false, m_OpenList = false;
+  char m_ChoiceFilter[128] = {};
+  std::string m_Message; // Why a change wasn't made
+  double m_MessageUntil = 0;
 
   std::shared_ptr<SearchJob> m_Search;
   std::vector<DocumentCore::GridMatch> m_Matches;

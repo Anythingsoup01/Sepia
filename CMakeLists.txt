@@ -35,6 +35,7 @@ add_subdirectory(Modules/DOCXEdit)
 add_subdirectory(Modules/PPTX)
 
 add_subdirectory(Modules/PPTXEdit)
+add_subdirectory(Modules/XLSXEdit)
 
 add_subdirectory(Modules/XLSX)
 

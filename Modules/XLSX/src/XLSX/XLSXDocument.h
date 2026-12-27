@@ -2,6 +2,7 @@
 
 #include "DOCX/Chart.h"
 #include "DocumentCore/Module.h"
+#include "XLSX/Calculate.h"
 #include "XLSX/Workbook.h"
 
 #include <cairo.h>
@@ -29,7 +30,7 @@ public:
   XLSXDocument(const XLSXDocument &) = delete;
   XLSXDocument &operator=(const XLSXDocument &) = delete;
 
-  uint32_t GetPageCount() const override { return static_cast<uint32_t>(m_Pages.size()); }
+  uint32_t GetPageCount() const override;
   DocumentCore::PageSize GetPageSize(uint32_t index) const override;
   bool RenderPage(uint32_t index, float scale, DocumentCore::PageBitmap &out) override;
   bool GetPageText(uint32_t index, std::vector<DocumentCore::TextWord> &out) override;
@@ -38,6 +39,19 @@ public:
 
   uint32_t GetSheetCount() const override { return static_cast<uint32_t>(m_Book.Sheets.size()); }
   DocumentCore::GridSheet GetSheet(uint32_t sheet) override;
+
+  // For the edit module, which changes the workbook itself and then says so.
+  Workbook &Book() { return m_Book; }
+  Calculator &Calc() { return m_Calc; }
+  // Cells were changed: what's kept of how they look is found again.
+  void CellsChanged();
+  // A row as tall as what's in it asks for, unless someone chose; grown
+  // only, or shrunk too. True if it changed (PlaceRows is to be called).
+  bool FitRow(uint32_t sheet, uint32_t row, bool shrink);
+  // How wide (in points) a column has to be to show a cell's number.
+  double WidthFor(uint32_t sheet, const Cell &cell);
+  // Formulas the file had no values for: worked out when it was opened.
+  const std::vector<Calculator::Place> &Filled() const { return m_Filled; }
   uint32_t GetActiveSheet() const override { return m_Book.Active; }
   bool RenderArea(uint32_t sheet, int64_t x, int64_t y, uint32_t width, uint32_t height, float scale,
                   DocumentCore::PageBitmap &out) override;
@@ -108,7 +122,7 @@ private:
   void Draw(const Canvas &c, uint32_t sheet);
   void DrawFill(const Canvas &c, const Seen &seen, const Box &box);
   void DrawEdge(const Canvas &c, const Edge &edge, double x0, double y0, double x1, double y1);
-  void DrawObjects(const Canvas &c, const Sheet &s);
+  void DrawObjects(const Canvas &c, uint32_t sheet);
   void DrawPage(cairo_t *cr, const Page &page, double scale, std::vector<DocumentCore::TextWord> *words);
   void DrawHeaderFooter(cairo_t *cr, const Page &page, const std::string &code, bool footer);
   Seen See(uint32_t sheet, CellRef at, const Row *row, const Cell *cell);
@@ -117,13 +131,13 @@ private:
   // The rules for any of these cells, most important first: the ones See
   // goes through until the next call.
   void FindRules(uint32_t sheet, const CellRange &cells);
-  std::optional<Cell> Operand(const Sheet &s, const std::string &formula, CellRef from, CellRef at);
+  std::optional<Value> Operand(uint32_t sheet, const RuleSet &set, const std::string &formula, CellRef at);
   void DrawText(const Canvas &c, const Sheet &s, CellRef at, const Row *row, const Seen &seen, const Box &box,
                 bool merged);
   void DrawIcon(const Canvas &c, const Seen &seen, const Box &box);
   // Empty for a text to run over: neither filled nor merged.
   bool IsFree(const Sheet &s, const Row *row, CellRef at) const;
-  bool Holds(const Sheet &s, const RuleSet &set, const Rule &rule, const RuleFacts &facts, CellRef at, const Cell *cell);
+  bool Holds(uint32_t sheet, const RuleSet &set, const Rule &rule, const RuleFacts &facts, CellRef at, const Cell *cell);
   const RuleFacts &FactsOf(uint32_t sheet, size_t set);
 
   // The one layout, set to a text in a look.
@@ -133,7 +147,13 @@ private:
   void Show(const Canvas &c, double x, double y, int32_t colour); // The layout at a place, in points
 
   cairo_surface_t *Picture(const std::string &part);
-  const KeptChart &ChartIn(const std::string &part);
+  const KeptChart &ChartIn(uint32_t sheet, const std::string &part);
+  // A chart's numbers, as its cells are now.
+  void FollowCells(uint32_t sheet, DOCX::Chart &chart);
+  bool ReadHistogram(uint32_t sheet, const xmlNode *root, DOCX::Chart &out);
+  // The cells a formula (or a name in one) is, or none.
+  std::vector<Area> CellsNamed(uint32_t sheet, const std::string &formula);
+  void DrawSlicer(const Canvas &c, const Object &o);
   void Paginate();
   CellRange Printed(const Sheet &s);
   void PaginateSheet(uint32_t index, const CellRange &area);
@@ -141,7 +161,11 @@ private:
   Workbook m_Book;
   std::string m_FileName;
   std::vector<int8_t> m_FindKnown; // Find's: whether each text matches, -1 not looked at yet
-  uint32_t m_FirstOperand = 0; // Of the texts rules compare with, in m_Book.Texts
+  Calculator m_Calc{m_Book};
+  std::map<std::pair<const Rule *, uint64_t>, bool> m_Held; // Whether rules' formulas hold for cells
+  std::vector<Calculator::Place> m_Filled;
+  Workbook::Measuring m_Measuring;
+  bool m_PagesOld = false; // To be found again when they're asked for
   std::vector<std::pair<uint32_t, uint32_t>> m_Rules; // FindRules': sets, and rules in them
   std::vector<Page> m_Pages;
   std::vector<std::vector<RuleFacts>> m_Facts;

@@ -17,6 +17,7 @@ External = "Modules/DOCXEdit"
 External = "Modules/PPTX"
 External = "Modules/PPTXEdit"
 External = "Modules/XLSX"
+External = "Modules/XLSXEdit"
 External = { path = "vendor/nativefiledialog-extended", ignore_prebuild_files = true }
 External = "Sepia"
 External = "Tests/Stress"

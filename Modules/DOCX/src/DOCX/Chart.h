@@ -20,6 +20,7 @@ enum class ChartGrouping : uint8_t { Clustered, Stacked, PercentStacked };
 
 struct ChartSeries {
   std::string Name;
+  std::string NameFrom, ValuesFrom, XFrom; // The cells they're from: "Sheet1!$B$2:$B$9"
   std::vector<double> Values;      // NaN where there's none
   std::vector<double> X;           // A scatter plot's: its X values
   int32_t Colour = -1;             // 0xRRGGBB, or -1 for the palette's
@@ -44,8 +45,10 @@ struct ChartPlot {
 
 struct Chart {
   std::string Title;
-  bool HasTitle = false;
+  bool HasTitle = false, TitleIsName = false; // The one series' name
   std::vector<std::string> Categories;
+  std::string TitleFrom, CategoriesFrom; // Cells, as a series' are
+  bool Pivot = false; // Of a pivot table: only what that was last worked out as
   std::vector<ChartPlot> Plots;
   bool Legend = false;
   char LegendAt = 'r'; // 'r', 'l', 't', 'b'

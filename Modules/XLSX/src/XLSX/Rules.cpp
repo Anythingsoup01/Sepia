@@ -119,76 +119,38 @@ const XLSXDocument::RuleFacts &XLSXDocument::FactsOf(uint32_t sheet, size_t set)
   return facts;
 }
 
-// A rule's formula, when it's only a value or a cell: anything more needs
-// formulas worked out, and the rule doesn't hold.
-std::optional<Cell> XLSXDocument::Operand(const Sheet &s, const std::string &formula, CellRef from, CellRef at) {
-  Cell out;
+// A rule's formula, as it is for a cell.
+std::optional<Value> XLSXDocument::Operand(uint32_t sheet, const RuleSet &set, const std::string &formula, CellRef at) {
   if (formula.empty())
     return {};
-  char *end = nullptr;
-  out.Number = std::strtod(formula.c_str(), &end);
-  if (!*end) {
-    out.Kind = CellKind::Number;
-    return out;
-  }
-  if (formula.size() > 1 && formula.front() == '"' && formula.back() == '"') {
-    std::string text = formula.substr(1, formula.size() - 2);
-    for (size_t i = 0; (i = text.find("\"\"", i)) != std::string::npos; ++i)
-      text.erase(i, 1);
-    // Kept among the workbook's texts, once each.
-    out.Kind = CellKind::Text;
-    for (uint32_t i = m_FirstOperand; i < m_Book.Texts.size(); ++i)
-      if (m_Book.Texts[i].Text == text) {
-        out.Text = i;
-        return out;
-      }
-    m_Book.Texts.push_back({text, {}});
-    out.Text = static_cast<uint32_t>(m_Book.Texts.size() - 1);
-    return out;
-  }
-  std::string moved = Shift(formula, int64_t(at.Row) - from.Row, int64_t(at.Column) - from.Column);
-  std::erase(moved, '$');
-  const auto range = DocumentCore::ReadCellName(moved);
-  if (!range || range->Row0 != range->Row1 || range->Column0 != range->Column1)
+  CellRef from{UINT32_MAX, UINT32_MAX}; // The cell it's written for
+  for (const CellRange &w : set.Where)
+    from = {std::min(from.Row, w.Row0), std::min(from.Column, w.Column0)};
+  auto v = m_Calc.Evaluate(formula, sheet, from, at);
+  if (!v)
     return {};
-  if (const Cell *cell = s.CellAt({range->Row0, range->Column0}))
-    return *cell;
-  return out;
+  Frame f{m_Calc, sheet, at, from};
+  Value one = m_Calc.Single(std::move(*v), f);
+  return one.Is(Value::Kind::Array) ? one.Many->Cells.empty() ? std::nullopt : std::optional(one.Many->Cells[0]) : one;
 }
 
-bool XLSXDocument::Holds(const Sheet &s, const RuleSet &set, const Rule &rule, const RuleFacts &facts, CellRef at,
+bool XLSXDocument::Holds(uint32_t sheet, const RuleSet &set, const Rule &rule, const RuleFacts &facts, CellRef at,
                          const Cell *cell) {
+  const Sheet &s = m_Book.Sheets[sheet];
   const CellKind kind = cell ? cell->Kind : CellKind::Empty;
   const std::string &type = rule.Type;
   if (type == "cellIs") {
-    CellRef from{UINT32_MAX, UINT32_MAX};
-    for (const CellRange &w : set.Where)
-      from = {std::min(from.Row, w.Row0), std::min(from.Column, w.Column0)};
-    const auto a = rule.Formulas.empty() ? std::nullopt : Operand(s, rule.Formulas[0], from, at);
-    const auto b = rule.Formulas.size() < 2 ? std::nullopt : Operand(s, rule.Formulas[1], from, at);
-    if (!a || kind == CellKind::Error)
+    const auto a = rule.Formulas.empty() ? std::nullopt : Operand(sheet, set, rule.Formulas[0], at);
+    const auto b = rule.Formulas.size() < 2 ? std::nullopt : Operand(sheet, set, rule.Formulas[1], at);
+    if (!a || a->IsError() || (b && b->IsError()) || kind == CellKind::Error)
       return false;
-    // Numbers come before texts; an empty cell is 0, or "".
-    auto compare = [&](const Cell &other) {
-      const bool text = kind == CellKind::Text, otherText = other.Kind == CellKind::Text;
-      const std::string mine = text ? m_Book.Texts[cell->Text].Text : "";
-      if (text || (otherText && kind == CellKind::Empty)) {
-        if (!otherText && other.Kind != CellKind::Empty)
-          return 1;
-        const std::string l = Lower(mine), r = Lower(otherText ? m_Book.Texts[other.Text].Text : "");
-        return l < r ? -1 : l > r ? 1 : 0;
-      }
-      if (otherText)
-        return -1;
-      const double v = cell ? cell->Number : 0;
-      return v < other.Number ? -1 : v > other.Number ? 1 : 0;
-    };
-    const int c = compare(*a);
+    const Value mine = cell ? m_Calc.ValueOf(*cell) : Value();
+    const int c = m_Calc.Compare(mine, *a);
     const std::string &op = rule.Operator;
     if (op == "between" || op == "notBetween") {
       if (!b)
         return false;
-      const int d = compare(*b);
+      const int d = m_Calc.Compare(mine, *b);
       const bool in = (c >= 0 && d <= 0) || (c <= 0 && d >= 0);
       return in == (op == "between");
     }
@@ -202,6 +164,17 @@ bool XLSXDocument::Holds(const Sheet &s, const RuleSet &set, const Rule &rule, c
            : op == "greaterThanOrEqual" ? c >= 0
            : op == "lessThanOrEqual"    ? c <= 0
                                         : false;
+  }
+  if (type == "expression") {
+    // Asked again at every drawing: kept until something changes.
+    const std::pair<const Rule *, uint64_t> key{&rule, uint64_t(at.Row) << 14 | at.Column};
+    if (const auto known = m_Held.find(key); known != m_Held.end())
+      return known->second;
+    if (m_Held.size() > 200000)
+      m_Held.clear();
+    const auto v = rule.Formulas.empty() ? std::nullopt : Operand(sheet, set, rule.Formulas[0], at);
+    std::optional<Fault> fault;
+    return m_Held[key] = v && !v->IsError() && !v->Is(Value::Kind::Text) && m_Calc.ToNumber(*v, fault) != 0 && !fault;
   }
   if (type == "containsBlanks" || type == "notContainsBlanks") {
     const bool blank = kind == CellKind::Empty ||
@@ -345,7 +318,7 @@ void XLSXDocument::ApplyRules(uint32_t sheet, CellRef at, Seen &seen) {
         seen.HideValue |= !rule.ShowValue;
       }
     } else {
-      if (!Holds(s, set, rule, facts, at, seen.What))
+      if (!Holds(sheet, set, rule, facts, at, seen.What))
         continue;
       const LookChange &c = rule.Change;
       fill(found.Colour, c.Colour);

@@ -125,7 +125,8 @@ public:
 //     ISlideShapes' AddTable, AddChart, GetChart, SetChart and SetNotes,
 //     TableEdit::SplitCells
 // 24: AsGrid: spreadsheets
-#define DOCUMENT_MODULE_API_VERSION 24
+// 25: AsGridEdit: changing spreadsheets' cells
+#define DOCUMENT_MODULE_API_VERSION 25
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

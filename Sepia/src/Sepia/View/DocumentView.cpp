@@ -127,6 +127,11 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   ReadNavigation();
   if (DocumentCore::IGrid *grid = document->AsGrid())
     m_Grid = std::make_unique<GridView>(*grid);
+  m_GridPagesOld = false;
+  if (DocumentCore::IGridEdit *cells = m_Grid && m_Editable ? m_Editable->AsGridEdit() : nullptr)
+    m_Grid->SetEditor(cells, [this, cells](const GridView::Change &change, std::string &error) {
+      return EditGrid([&](DocumentCore::IEditableDocument &, std::string &why) { return change(*cells, why); }, error);
+    });
 
   StartRendering();
 }
@@ -200,6 +205,8 @@ void DocumentView::Suspend() {
   // What's being typed is kept, as when saving.
   CommitField();
   CommitText();
+  if (!CommitGrid())
+    m_Grid->CancelTyping();
   m_SuspendedScroll = m_PendingScroll.value_or(m_Scroll);
   m_Find.Open = false;
   StopRendering();
@@ -286,8 +293,9 @@ void DocumentView::SetNight(bool night) {
 }
 
 void DocumentView::StartPresenting() {
-  if (!HasDocument())
+  if (!HasDocument() || !CommitGrid())
     return;
+  UpdateGridPages();
   m_Presenting = true;
   m_PresentFocus = true;
   m_PresentPage = m_CurrentPage;
@@ -1059,6 +1067,8 @@ bool DocumentView::CanRedo() const {
 }
 
 void DocumentView::Undo() {
+  if (m_Grid && !CommitGrid())
+    m_Grid->CancelTyping();
   if (!CanUndo())
     return;
   m_Drag.reset();
@@ -1076,6 +1086,8 @@ void DocumentView::Undo() {
   }
   m_Annotations.Undo();
   ForgetMissingSelection();
+  if (m_Grid && m_Editable->AsGridEdit())
+    m_Grid->ShowChange(m_Editable->AsGridEdit()->GetLastChange());
   if (HasSlides() && kind == AnnotationStore::StepKind::Pages) {
     m_FlowCursor.reset();
     m_ShapeChoice.reset();
@@ -1103,6 +1115,8 @@ void DocumentView::Redo() {
   }
   m_Annotations.Redo();
   ForgetMissingSelection();
+  if (m_Grid && m_Editable->AsGridEdit())
+    m_Grid->ShowChange(m_Editable->AsGridEdit()->GetLastChange());
   if (HasSlides() && kind == AnnotationStore::StepKind::Pages) {
     m_FlowCursor.reset();
     m_ShapeChoice.reset();
@@ -1120,7 +1134,7 @@ void DocumentView::ForgetMissingSelection() {
 
 bool DocumentView::IsModified() const {
   return IsEditing() &&
-         (m_Recovered || m_DocumentModified ||
+         (m_Recovered || m_DocumentModified || (m_Grid && m_Grid->HasTyped()) ||
           (m_Annotations.CanEdit() && m_Annotations.IsModified()));
 }
 
@@ -1149,6 +1163,10 @@ bool DocumentView::Save(const std::filesystem::path &path) {
   // What's being typed is part of what's saved.
   CommitField();
   CommitText();
+  if (!CommitGrid()) {
+    m_EditError = "Not saved: what's typed in the cell can't be put there yet";
+    return false;
+  }
   if (!m_Editable || !m_Worker)
     return false;
   // Saving doesn't change the pages, so rendering only pauses. The document
@@ -1179,7 +1197,16 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
 
   std::string error;
   bool ok = false;
-  if (pagesKept) {
+  if (m_Grid) {
+    // (Undo and redo: their steps are counted already.)
+    {
+      std::unique_lock pause = m_Worker->Pause();
+      ok = edit(*m_Editable, error);
+      ReadDocumentState();
+    }
+    m_GridPagesOld = true;
+    m_Grid->Refresh();
+  } else if (pagesKept) {
     // Same pages, same sizes: rendering pauses, and the pages already shown
     // stay until their new versions arrive.
     std::unique_lock pause = m_Worker->Pause();
@@ -1226,6 +1253,52 @@ bool DocumentView::EditDocument(const EditFunction &edit, bool pagesKept) {
   if (ok)
     ++m_ContentVersion;
   return ok;
+}
+
+bool DocumentView::EditGrid(const EditFunction &edit, std::string &error) {
+  DocumentCore::IGridEdit *cells = m_Editable ? m_Editable->AsGridEdit() : nullptr;
+  if (!cells || !m_Worker || m_Export)
+    return false;
+  bool ok = false, changed = false;
+  {
+    std::unique_lock pause = m_Worker->Pause();
+    const size_t before = cells->GetStepCount();
+    ok = edit(*m_Editable, error);
+    changed = cells->GetStepCount() != before;
+    ReadDocumentState();
+  }
+  if (changed) {
+    m_Annotations.ContentEdited();
+    ++m_ContentVersion;
+    m_GridPagesOld = true;
+    m_Grid->Refresh();
+  }
+  if (ok)
+    m_EditError.clear();
+  return ok;
+}
+
+void DocumentView::UpdateGridPages() {
+  if (!m_Grid || !m_Worker || !std::exchange(m_GridPagesOld, false))
+    return;
+  std::unique_lock pause = m_Worker->Pause();
+  ReadNavigation();
+  std::vector<DocumentCore::PageSize> sizes;
+  const uint32_t count = m_Document->GetPageCount();
+  sizes.reserve(count);
+  for (uint32_t i = 0; i < count; ++i)
+    sizes.push_back(m_Document->GetPageSize(i));
+  if (sizes.empty())
+    return;
+  m_ViewLayout.Build(sizes, m_TwoPages);
+  m_Layout.Build(std::move(sizes));
+  m_CurrentPage = std::min(m_CurrentPage, count - 1);
+  m_Cache->Invalidate(count);
+  m_Sidebar.InvalidatePages(count);
+  std::vector<RenderWorker::TextResult> stale;
+  m_Worker->TakeText(stale);
+  m_Text.assign(count, PageText{});
+  m_SearchText.assign(count, SearchText{});
 }
 
 void DocumentView::ReadDocumentState() {

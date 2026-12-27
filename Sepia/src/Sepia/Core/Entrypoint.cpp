@@ -167,7 +167,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
       if (ImGui::MenuItem("Copy", "Ctrl+C", false, view.HasTextSelection()))
         view.CopySelection();
       if (ImGui::MenuItem(view.HasGrid() ? "Select All" : "Select All on Page", "Ctrl+A", false,
-                          view.HasDocument() && !view.IsEditing()))
+                          view.HasDocument() && (!view.IsEditing() || view.HasGrid())))
         view.SelectAllText();
       if (ImGui::MenuItem("Find...", "Ctrl+F", false, view.HasDocument()))
         view.OpenFind();

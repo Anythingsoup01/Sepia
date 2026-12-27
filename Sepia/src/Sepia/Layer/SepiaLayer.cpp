@@ -1070,6 +1070,8 @@ void SepiaLayer::OnUIRender() {
     RequestEditMode(*edit);
   if (m_View->TakeOpenRequest())
     RequestOpenDialog();
+  if (m_View->TakeSaveRequest())
+    Save();
   if (m_View->TakePrintRequest())
     RequestPrint();
   if (m_View->TakeNewRequest())
@@ -1287,7 +1289,7 @@ bool SepiaLayer::OnKeyPressedEvent(KeyPressedEvent &e) {
     case KeyCode::A:
       if (!shift) {
         m_View->SelectAllText();
-        return !m_View->IsEditing() || m_View->WantsTextKeys();
+        return !m_View->IsEditing() || m_View->WantsTextKeys() || m_View->HasGrid();
       }
       if (m_View->IsEditing())
         return false;

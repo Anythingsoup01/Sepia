@@ -182,6 +182,10 @@ void DocumentView::DrawToolbar() {
 // Home: choosing and marking up (select, edit text, highlight, note), then
 // how text looks.
 void DocumentView::DrawHomeSection() {
+  if (m_Grid) {
+    DrawGridSection();
+    return;
+  }
   // An e-book: the caret for typing, choosing and marking up, then the
   // paragraph's style and the book's own tools.
   if (m_Flow) {
@@ -245,6 +249,39 @@ void DocumentView::DrawHomeSection() {
   }
   Widgets::Separator();
   DrawFormattingBar();
+}
+
+// A spreadsheet's: what's put in cells.
+void DocumentView::DrawGridSection() {
+  if (Widgets::IconLabelButton(Icons::Hash, "Sum",
+                               "Add up the numbers above the cell, or left of it; with several rows chosen, "
+                               "each column under them"))
+    m_Grid->InsertSum();
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::List, "Function", "Put a function in a formula"))
+    ImGui::OpenPopup("##functions");
+  if (ImGui::BeginPopup("##functions")) {
+    const auto &functions = m_Grid->GetFunctions();
+    for (size_t i = 0; i < functions.size();) {
+      const std::string &group = functions[i].Group;
+      size_t end = i;
+      while (end < functions.size() && functions[end].Group == group)
+        ++end;
+      if (ImGui::BeginMenu(group.c_str())) {
+        for (size_t k = i; k < end; ++k) {
+          if (ImGui::MenuItem(functions[k].Name.c_str()))
+            m_Grid->InsertFunction(functions[k].Name);
+          ImGui::SetItemTooltip("%s\n%s", functions[k].Use.c_str(), functions[k].About.c_str());
+        }
+        ImGui::EndMenu();
+      }
+      i = end;
+    }
+    ImGui::EndPopup();
+  }
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::Eraser, "Clear", "Empty the chosen cells (Delete)", false, !m_Grid->IsTyping()))
+    m_Grid->ClearCells();
 }
 
 // Insert: things put on pages. Tables and forms will join them.

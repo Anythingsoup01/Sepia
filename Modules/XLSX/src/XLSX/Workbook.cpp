@@ -1,4 +1,5 @@
 #include "XLSX/Workbook.h"
+#include "XLSX/Formula.h"
 #include "XLSX/Nodes.h"
 
 #include <algorithm>
@@ -29,6 +30,54 @@ const Cell *Sheet::CellAt(CellRef at) const {
   return it != row->Cells.end() && it->Column == at.Column ? &*it : nullptr;
 }
 
+CellRange Sheet::SpreadFrom(CellRef at) const {
+  if (const XLSX::Cell *cell = CellAt(at); cell && cell->Formula && Formulas[cell->Formula].Array)
+    return Formulas[cell->Formula].Fills;
+  return {at.Row, at.Column, at.Row, at.Column};
+}
+
+void Sheet::Put(CellRef at, const std::optional<XLSX::Cell> &cell) {
+  auto row = std::lower_bound(Rows.begin(), Rows.end(), at.Row, [](const Row &r, uint32_t i) { return r.Index < i; });
+  if (row == Rows.end() || row->Index != at.Row) {
+    if (!cell)
+      return;
+    Row made;
+    made.Index = at.Row;
+    made.Height = DefaultHeight;
+    made.Measured = true;
+    row = Rows.insert(row, std::move(made));
+  }
+  auto it = std::lower_bound(row->Cells.begin(), row->Cells.end(), at.Column,
+                             [](const XLSX::Cell &c, uint32_t i) { return c.Column < i; });
+  const bool there = it != row->Cells.end() && it->Column == at.Column;
+  if (!cell) {
+    if (there)
+      row->Cells.erase(it);
+    return;
+  }
+  if (!there)
+    it = row->Cells.insert(it, *cell);
+  else
+    *it = *cell;
+  it->Column = static_cast<uint16_t>(at.Column);
+}
+
+void Workbook::InternShared() {
+  if (m_SharedInterned)
+    return;
+  m_SharedInterned = true;
+  for (uint32_t i = 0; i < SharedTexts; ++i)
+    if (Texts[i].Runs.empty())
+      m_Interned.try_emplace(Texts[i].Text, i);
+}
+
+uint32_t Workbook::TextId(const std::string &text) {
+  const auto [it, isNew] = m_Interned.try_emplace(text, 0);
+  if (isNew)
+    it->second = AddText(text);
+  return it->second;
+}
+
 const CellRange *Sheet::MergedAt(CellRef at) const {
   // Those starting at or above it, and near enough to reach it.
   auto it = std::upper_bound(MergedByRow.begin(), MergedByRow.end(), at.Row,
@@ -54,10 +103,14 @@ const Look &Workbook::LookAt(const Sheet &sheet, CellRef at, const Row *row, con
   return Looks[look >= 0 && static_cast<size_t>(look) < Looks.size() ? static_cast<size_t>(look) : 0];
 }
 
+uint16_t Workbook::LookIdAt(const Sheet &sheet, CellRef at) const {
+  return static_cast<uint16_t>(&LookAt(sheet, at, sheet.RowAt(at.Row), sheet.CellAt(at)) - Looks.data());
+}
+
 Shown Workbook::ShownOf(const Sheet &sheet, const Cell &cell, const Look &look) const {
   Shown out;
   if (sheet.ShowFormulas && cell.Formula) {
-    out.Text = "=" + FormulaOf(sheet, cell);
+    out.Text = "=" + FormulaToShow(FormulaOf(sheet, cell));
     return out;
   }
   switch (cell.Kind) {
@@ -164,7 +217,7 @@ std::string Workbook::FormulaOf(const Sheet &sheet, const Cell &cell) const {
 
 std::string Workbook::InputOf(const Sheet &sheet, const Cell &cell) const {
   if (cell.Formula)
-    return "=" + FormulaOf(sheet, cell);
+    return "=" + FormulaToShow(FormulaOf(sheet, cell));
   char text[40];
   switch (cell.Kind) {
   case CellKind::Number: {
@@ -177,7 +230,15 @@ std::string Workbook::InputOf(const Sheet &sheet, const Cell &cell) const {
     std::snprintf(text, sizeof text, "%.15g", format.IsPercent() ? cell.Number * 100 : cell.Number);
     return format.IsPercent() ? std::string(text) + "%" : text;
   }
-  case CellKind::Text:
+  case CellKind::Text: {
+    // One that would be taken for something else when typed has a ' first.
+    const std::string &words = Texts[cell.Text].Text;
+    if (words.empty() || Formats[Looks[std::min<size_t>(cell.Look, Looks.size() - 1)].Format].Code() == "@")
+      return words;
+    const bool other = words[0] == '\'' || TypedFormula(words, {*this, static_cast<uint32_t>(&sheet - Sheets.data()), {}, true}) ||
+                       ReadTyped(words, From1904).Kind != CellKind::Text;
+    return other ? "'" + words : words;
+  }
   case CellKind::Error:
     return Texts[cell.Text].Text;
   case CellKind::Bool:
@@ -203,10 +264,13 @@ bool Workbook::Open(const std::filesystem::path &path, const Measuring &measured
                                                    : "This file has no Excel workbook in it.";
     return false;
   }
+  FileName = path.filename().string();
   Theme = DOCX::ReadTheme(Package);
   From1904 = Flag(Sub(root, "workbookPr"), "date1904", false);
+  Iterates = Flag(Sub(root, "calcPr"), "iterate", false);
   ReadStyles();
   ReadTexts();
+  ReadRich();
   if (const float digit = measured.Digit(Looks[0].Text); digit >= 1)
     DigitWidth = digit;
   for (const xmlNode *s = Sub(Sub(root, "sheets"), "sheet"); s; s = After(s, "sheet")) {
@@ -281,11 +345,13 @@ void Workbook::ReadNames(const xmlNode *names) {
     const auto local = Whole(n, "localSheetId");
     if (!local) {
       Names[name] = value;
+      FoldedNames[Folded(name)] = value;
       continue;
     }
     if (*local < 0 || static_cast<size_t>(*local) >= Sheets.size())
       continue;
     PageSetup &page = Sheets[static_cast<size_t>(*local)].Page;
+    Sheets[static_cast<size_t>(*local)].Names[Folded(name)] = value;
     if (name == "_xlnm.Print_Area") {
       page.Areas = ReadRanges(value);
     } else if (name == "_xlnm.Print_Titles") {
@@ -297,6 +363,21 @@ void Workbook::ReadNames(const xmlNode *names) {
       }
     }
   }
+}
+
+// _x000D_ and the like: characters XML can't have.
+std::string Unmarked(std::string text) {
+  for (size_t at = 0; (at = text.find("_x", at)) != std::string::npos; ++at) {
+    if (at + 7 > text.size() || text[at + 6] != '_')
+      continue;
+    char *end = nullptr;
+    const std::string hex = text.substr(at + 2, 4);
+    const long code = std::strtol(hex.c_str(), &end, 16);
+    if (*end || code >= 0x80)
+      continue;
+    text.replace(at, 7, code == '\r' || !code ? "" : std::string(1, static_cast<char>(code)));
+  }
+  return text;
 }
 
 CellText Workbook::RichText(const xmlNode *node) const {
@@ -321,17 +402,8 @@ CellText Workbook::RichText(const xmlNode *node) const {
   }
   if (out.Runs.size() == 1 && out.Runs[0].Style.Family.empty())
     out.Runs.clear();
-  // _x000D_ and the like: characters XML can't have.
-  for (size_t at = 0; out.Runs.empty() && (at = out.Text.find("_x", at)) != std::string::npos; ++at) {
-    if (at + 7 > out.Text.size() || out.Text[at + 6] != '_')
-      continue;
-    char *end = nullptr;
-    const std::string hex = out.Text.substr(at + 2, 4);
-    const long code = std::strtol(hex.c_str(), &end, 16);
-    if (*end || code >= 0x80)
-      continue;
-    out.Text.replace(at, 7, code == '\r' || !code ? "" : std::string(1, static_cast<char>(code)));
-  }
+  if (out.Runs.empty())
+    out.Text = Unmarked(std::move(out.Text));
   return out;
 }
 
@@ -343,6 +415,7 @@ void Workbook::ReadTexts() {
   const xmlNode *root = xmlDocGetRootElement(parsed.Doc());
   for (const xmlNode *si = Sub(root, "si"); si; si = After(si, "si"))
     Texts.push_back(RichText(si));
+  SharedTexts = static_cast<uint32_t>(Texts.size());
 }
 
 } // namespace XLSX

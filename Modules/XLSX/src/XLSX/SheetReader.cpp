@@ -1,6 +1,7 @@
 // A sheet's part read: its cells by a scanner of its own, as there can be
 // millions of them, and everything else as XML.
 #include "XLSX/Nodes.h"
+#include "XLSX/SheetScan.h"
 #include "XLSX/Workbook.h"
 
 #include <algorithm>
@@ -14,91 +15,6 @@ namespace XLSX {
 static constexpr uint32_t MostRows = 1048576, MostColumns = 16384;
 
 namespace {
-
-// One tag of the cells' XML.
-struct Tag {
-  std::string_view Name; // Without its prefix
-  bool Closes = false, Empty = false;
-  std::string_view Attributes;
-
-  std::string_view Get(std::string_view name) const {
-    size_t i = 0;
-    const std::string_view a = Attributes;
-    while (i < a.size()) {
-      while (i < a.size() && (a[i] == ' ' || a[i] == '\n' || a[i] == '\r' || a[i] == '\t'))
-        ++i;
-      const size_t equals = a.find('=', i);
-      if (equals == std::string_view::npos || equals + 1 >= a.size())
-        return {};
-      std::string_view key = a.substr(i, equals - i);
-      while (!key.empty() && key.back() == ' ')
-        key.remove_suffix(1);
-      const size_t open = a.find_first_of("\"'", equals);
-      if (open == std::string_view::npos)
-        return {};
-      const size_t close = a.find(a[open], open + 1);
-      if (close == std::string_view::npos)
-        return {};
-      if (key == name)
-        return a.substr(open + 1, close - open - 1);
-      i = close + 1;
-    }
-    return {};
-  }
-};
-
-class Scanner {
-public:
-  explicit Scanner(std::string_view xml) : m_Xml(xml) {}
-  // The next tag; Before is what came before it. False at the end.
-  bool Next(Tag &tag) {
-    for (;;) {
-      const size_t open = m_Xml.find('<', m_At);
-      if (open == std::string_view::npos || open + 1 >= m_Xml.size())
-        return false;
-      Before = m_Xml.substr(m_At, open - m_At);
-      if (m_Xml[open + 1] == '!' || m_Xml[open + 1] == '?') { // A comment, or CDATA
-        const bool data = m_Xml.compare(open, 9, "<![CDATA[") == 0;
-        const std::string_view end = data ? "]]>" : m_Xml[open + 1] == '?' ? "?>" : "-->";
-        const size_t close = m_Xml.find(end, open);
-        if (close == std::string_view::npos)
-          return false;
-        m_At = close + end.size();
-        continue;
-      }
-      // The end isn't inside an attribute's quotes.
-      size_t close = open + 1;
-      char quote = 0;
-      for (; close < m_Xml.size() && (quote || m_Xml[close] != '>'); ++close)
-        if (quote ? m_Xml[close] == quote : m_Xml[close] == '"' || m_Xml[close] == '\'')
-          quote = quote ? 0 : m_Xml[close];
-      if (close >= m_Xml.size())
-        return false;
-      std::string_view in = m_Xml.substr(open + 1, close - open - 1);
-      Start = open;
-      m_At = close + 1;
-      tag.Closes = !in.empty() && in.front() == '/';
-      if (tag.Closes)
-        in.remove_prefix(1);
-      tag.Empty = !in.empty() && in.back() == '/';
-      if (tag.Empty)
-        in.remove_suffix(1);
-      const size_t space = std::min(in.find_first_of(" \n\r\t"), in.size());
-      tag.Name = in.substr(0, space);
-      if (const size_t colon = tag.Name.find(':'); colon != std::string_view::npos)
-        tag.Name.remove_prefix(colon + 1);
-      tag.Attributes = in.substr(space);
-      return true;
-    }
-  }
-  size_t At() const { return m_At; }
-  std::string_view Before;
-  size_t Start = 0; // Of the tag
-
-private:
-  std::string_view m_Xml;
-  size_t m_At = 0;
-};
 
 void AddUtf8(std::string &out, unsigned long code) {
   if (code < 0x80) {
@@ -159,6 +75,8 @@ double Number(std::string_view s) {
   return std::isfinite(v) ? v : 0;
 }
 
+} // namespace
+
 // "2024-03-05T10:00:00" as Excel counts days.
 double IsoDate(const std::string &s, bool from1904) {
   int y = 0, m = 0, d = 0, h = 0, min = 0;
@@ -170,8 +88,6 @@ double IsoDate(const std::string &s, bool from1904) {
   const long days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 693900;
   return double(days + (days >= 60 - 0 ? 1 : 0) - (from1904 ? 1462 : 0)) + (h * 3600 + min * 60 + sec) / 86400.0;
 }
-
-} // namespace
 
 uint32_t Workbook::AddText(std::string text) {
   Texts.push_back({std::move(text), {}});
@@ -209,6 +125,7 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
       if (const std::string_view height = tag.Get("ht"); !height.empty())
         row->Height = static_cast<float>(std::clamp(Number(height), 0.0, 1000.0));
       row->Hidden = DOCX::IsTrue(std::string(tag.Get("hidden")));
+      row->Fixed = DOCX::IsTrue(std::string(tag.Get("customHeight")));
       if (DOCX::IsTrue(std::string(tag.Get("customFormat"))))
         row->Look = static_cast<int32_t>(number(tag.Get("s"), -1));
       if (tag.Empty)
@@ -229,6 +146,8 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
     cell.Column = static_cast<uint16_t>(nextColumn++);
     cell.Look = static_cast<uint16_t>(std::clamp<long>(number(tag.Get("s"), 0), 0, long(Looks.size()) - 1));
     const std::string_view type = tag.Get("t");
+    const bool spills = !tag.Get("cm").empty();
+    const long rich = number(tag.Get("vm"), 0);
     bool hasValue = false;
     std::string_view value;
     std::optional<uint32_t> inside; // An inline text's place
@@ -251,6 +170,12 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
           Formula f;
           f.At = {row->Index, cell.Column};
           const bool isShared = tag.Get("t") == "shared";
+          if (tag.Get("t") == "array")
+            if (const auto fills = DocumentCore::ReadCellName(std::string(tag.Get("ref"))); fills && fills->Contains(f.At)) {
+              f.Array = true;
+              f.Spills = spills;
+              f.Fills = *fills;
+            }
           const uint32_t group = static_cast<uint32_t>(number(tag.Get("si"), 0));
           if (!tag.Empty) {
             Tag end;
@@ -259,6 +184,7 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
             f.Text = Decoded(scan.Before);
           }
           if (isShared) {
+            f.Group = static_cast<int32_t>(group);
             if (!f.Text.empty())
               shared[group] = static_cast<uint32_t>(sheet.Formulas.size());
             else if (auto it = shared.find(group); it != shared.end())
@@ -275,11 +201,11 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
           const std::string_view in = xml.substr(start, scan.Start - start);
           CellText text;
           if (in.starts_with("<t>") && in.ends_with("</t>") && in.find("<r") == std::string_view::npos) {
-            text.Text = Decoded(in.substr(3, in.size() - 7));
+            text.Text = Unmarked(Decoded(in.substr(3, in.size() - 7)));
           } else {
             // Its prefix, whatever it is, means this here too.
             std::string root = "<is xmlns=\"x\"";
-            if (const size_t colon = in.find(':'), end = in.find('>'); !in.empty() && in[0] == '<' && colon < end)
+            if (const size_t colon = in.find(':'), end = in.find_first_of(" >\n\r\t"); !in.empty() && in[0] == '<' && colon < end)
               root += " xmlns:" + std::string(in.substr(1, colon - 1)) + "=\"x\"";
             if (xmlDoc *doc = DOCX::Parse(root + ">" + std::string(in) + "</is>")) {
               text = RichText(xmlDocGetRootElement(doc));
@@ -294,6 +220,10 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
     if (inside) {
       cell.Kind = CellKind::Text;
       cell.Text = *inside;
+    } else if (rich > 0 && static_cast<size_t>(rich) <= m_RichValues.size() && !m_RichValues[static_cast<size_t>(rich) - 1].first.empty()) {
+      cell.Kind = CellKind::Text;
+      cell.Text = AddText(m_RichValues[static_cast<size_t>(rich) - 1].first);
+      Rich[cell.Text] = m_RichValues[static_cast<size_t>(rich) - 1].second;
     } else if (hasValue) {
       if (type == "s") {
         const long i = number(value, -1);
@@ -303,7 +233,7 @@ void Workbook::ReadCells(Sheet &sheet, std::string_view xml) {
         }
       } else if (type == "str" || type == "inlineStr") {
         cell.Kind = CellKind::Text;
-        cell.Text = AddText(Decoded(value));
+        cell.Text = AddText(Unmarked(Decoded(value)));
       } else if (type == "e") {
         const auto [it, isNew] = m_Errors.emplace(Decoded(value), 0);
         if (isNew)
@@ -397,6 +327,8 @@ void Workbook::ReadSettings(Sheet &sheet, const xmlNode *root) {
              sheet.DefaultWidth};
       if (const auto width = Real(c, "width"); width && *width >= 0 && *width <= 256)
         w.Width = static_cast<float>(pixels(*width) * 0.75);
+      if (Flag(c, "customWidth", false) || Flag(c, "hidden", false))
+        sheet.FixedColumns.emplace_back(w.First, w.Last);
       if (Flag(c, "hidden", false))
         w.Width = 0;
       widths.push_back(w);
@@ -521,12 +453,10 @@ void Workbook::ReadRules(Sheet &sheet, const xmlNode *root) {
   }
 }
 
-void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
-  sheet.Along = DocumentCore::GridAxis(MostColumns, sheet.DefaultWidth);
-  sheet.Down = DocumentCore::GridAxis(MostRows, sheet.DefaultHeight);
+std::optional<std::string> Workbook::SheetXml(const Sheet &sheet) const {
   auto bytes = Package.Read(sheet.Part);
   if (!bytes)
-    return;
+    return bytes;
   // Another encoding: made this one's first.
   if (bytes->size() > 1 && (static_cast<unsigned char>((*bytes)[0]) >= 0xFE || (*bytes)[1] == 0)) {
     if (xmlDoc *doc = DOCX::Parse(*bytes)) {
@@ -539,6 +469,15 @@ void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
       xmlFreeDoc(doc);
     }
   }
+  return bytes;
+}
+
+void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
+  sheet.Along = DocumentCore::GridAxis(MostColumns, sheet.DefaultWidth);
+  sheet.Down = DocumentCore::GridAxis(MostRows, sheet.DefaultHeight);
+  auto bytes = SheetXml(sheet);
+  if (!bytes)
+    return;
   // The cells apart from the rest.
   size_t start = std::string::npos, end = 0;
   for (size_t at = 0; (at = bytes->find("sheetData", at)) != std::string::npos; at += 9)
@@ -556,6 +495,11 @@ void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
     const xmlNode *root = xmlDocGetRootElement(doc);
     ReadSettings(sheet, root);
     ReadRules(sheet, root);
+    ReadValidations(sheet, root);
+    sheet.Protected = Flag(Sub(root, "sheetProtection"), "sheet", false);
+    if (const xmlNode *filter = Sub(root, "autoFilter"); Sub(filter, "filterColumn"))
+      if (const auto where = DocumentCore::ReadCellName(Text(filter, "ref").value_or("")))
+        sheet.Filtered.push_back(*where);
     Measure(sheet, measured);
     for (const xmlNode *l = Sub(Sub(root, "hyperlinks"), "hyperlink"); l; l = After(l, "hyperlink")) {
       const auto where = DocumentCore::ReadCellName(Text(l, "ref").value_or(""));
@@ -576,57 +520,96 @@ void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
   ReadExtras(sheet);
 }
 
-// Where the rows are, those with no height of their own as tall as what's
-// in them, and how much of the sheet is used.
-void Workbook::Measure(Sheet &sheet, const Measuring &measured) {
+// Data validation: in the sheet itself, or for lists on other sheets among
+// its extensions, spelled another way.
+void Workbook::ReadValidations(Sheet &sheet, const xmlNode *root) {
+  auto read = [&](const xmlNode *list) {
+    for (const xmlNode *v = Sub(list, "dataValidation"); v; v = After(v, "dataValidation")) {
+      Validation out;
+      const xmlNode *first = Sub(v, "formula1"), *second = Sub(v, "formula2"), *where = Sub(v, "sqref");
+      out.Where = RangesOf(where ? DOCX::TextOf(where) : Text(v, "sqref").value_or(""));
+      out.First = DOCX::TextOf(Sub(first, "f") ? Sub(first, "f") : first);
+      out.Second = DOCX::TextOf(Sub(second, "f") ? Sub(second, "f") : second);
+      out.Type = Text(v, "type").value_or("none");
+      out.Operator = Text(v, "operator").value_or("between");
+      out.Blank = Flag(v, "allowBlank", false);
+      out.Shown = !Flag(v, "showDropDown", false); // (It says the opposite of its name.)
+      out.Stops = Flag(v, "showErrorMessage", false) && Text(v, "errorStyle").value_or("stop") == "stop";
+      out.Title = Text(v, "errorTitle").value_or("");
+      out.Message = Text(v, "error").value_or("");
+      if (!out.Where.empty() && out.Type != "none")
+        sheet.Validations.push_back(std::move(out));
+    }
+  };
+  read(Sub(root, "dataValidations"));
+  for (const xmlNode *e = Sub(Sub(root, "extLst"), "ext"); e; e = After(e, "ext"))
+    read(Sub(e, "dataValidations"));
+}
+
+bool Workbook::MeasureRow(Sheet &sheet, Row &row, const Measuring &measured) {
+  if (row.Height >= 0 && !row.Measured)
+    return false;
+  if (m_Lines.size() < Looks.size())
+    m_Lines.resize(Looks.size(), -1);
+  float height = sheet.DefaultHeight;
+  for (const Cell &cell : row.Cells) {
+    if (cell.Kind == CellKind::Empty)
+      continue;
+    const Look &look = Looks[cell.Look];
+    float &line = m_Lines[cell.Look];
+    if (line < 0)
+      line = look.Text.Size == Looks[0].Text.Size ? 0 : measured.Height({"0", {}}, look, 0) + 1.5f;
+    const float one = std::max(line, sheet.DefaultHeight);
+    height = std::max(height, one);
+    if (cell.Kind != CellKind::Text || (!look.Wrap && look.Turn == 0) || sheet.MergedAt({row.Index, cell.Column}))
+      continue;
+    const CellText &text = Texts[cell.Text];
+    const float width = sheet.Along.SizeOf(cell.Column);
+    // Worth laying out only if it can't fit on a line; and in a sheet
+    // of very many, reckoned instead.
+    const bool longer = text.Text.size() * look.Text.Size * 0.35f > width || text.Text.find('\n') != std::string::npos;
+    if (look.Turn == 0 && !longer)
+      continue;
+    // (The same texts come again and again, in columns as wide.)
+    const auto known = m_Heights.find({cell.Text, cell.Look, width});
+    if (known != m_Heights.end())
+      height = std::max(height, known->second);
+    else if (m_Heights.size() < 20000)
+      height = std::max(height, m_Heights[{cell.Text, cell.Look, width}] = measured.Height(text, look, width) + 1.5f);
+    else
+      height = std::max(height, std::ceil(text.Text.size() * look.Text.Size * 0.5f / std::max(width, 6.0f)) * one);
+  }
+  height = std::min(height, 409.0f);
+  const bool changed = height != row.Height;
+  row.Height = height;
+  row.Measured = true;
+  return changed;
+}
+
+void Workbook::PlaceRows(Sheet &sheet) {
   sheet.Down = DocumentCore::GridAxis(MostRows, sheet.DefaultHeight);
   uint32_t next = 0;
-  std::vector<float> lines(Looks.size(), -1); // A line's height, by look
-  for (Row &row : sheet.Rows) {
-    float height = row.Height;
-    if (height < 0) {
-      height = sheet.DefaultHeight;
-      for (const Cell &cell : row.Cells) {
-        if (cell.Kind == CellKind::Empty)
-          continue;
-        const Look &look = Looks[cell.Look];
-        float &line = lines[cell.Look];
-        if (line < 0)
-          line = look.Text.Size == Looks[0].Text.Size ? sheet.DefaultHeight : measured.Height({"0", {}}, look, 0) + 1.5f;
-        height = std::max(height, line);
-        if (cell.Kind != CellKind::Text || (!look.Wrap && look.Turn == 0) || sheet.MergedAt({row.Index, cell.Column}))
-          continue;
-        const CellText &text = Texts[cell.Text];
-        const float width = sheet.Along.SizeOf(cell.Column);
-        // Worth laying out only if it can't fit on a line; and in a sheet
-        // of very many, reckoned instead.
-        const bool longer = text.Text.size() * look.Text.Size * 0.35f > width || text.Text.find('\n') != std::string::npos;
-        if (look.Turn == 0 && !longer)
-          continue;
-        // (The same texts come again and again, in columns as wide.)
-        const auto known = m_Heights.find({cell.Text, cell.Look, width});
-        if (known != m_Heights.end())
-          height = std::max(height, known->second);
-        else if (m_Heights.size() < 20000)
-          height = std::max(height, m_Heights[{cell.Text, cell.Look, width}] = measured.Height(text, look, width) + 1.5f);
-        else
-          height = std::max(height, std::ceil(text.Text.size() * look.Text.Size * 0.5f / std::max(width, 6.0f)) * line);
-      }
-      height = std::min(height, 409.0f);
-      row.Height = height;
-    }
+  for (const Row &row : sheet.Rows) {
     sheet.Down.SizeFrom(next, sheet.DefaultHeight);
-    sheet.Down.SizeFrom(row.Index, row.Hidden ? 0 : height);
+    sheet.Down.SizeFrom(row.Index, row.Hidden ? 0 : row.Height);
     next = row.Index + 1;
     for (const Cell &cell : row.Cells) {
       const Look &look = Looks[cell.Look];
       if (cell.Kind == CellKind::Empty && look.Back.Colour < 0 && look.Back.Ink < 0 && !look.Edges.Any())
         continue;
-      sheet.UsedRows = row.Index + 1;
+      sheet.UsedRows = std::max(sheet.UsedRows, row.Index + 1);
       sheet.UsedColumns = std::max<uint32_t>(sheet.UsedColumns, cell.Column + 1);
     }
   }
   sheet.Down.SizeFrom(next, sheet.DefaultHeight);
+}
+
+// Where the rows are, those with no height of their own as tall as what's
+// in them, and how much of the sheet is used.
+void Workbook::Measure(Sheet &sheet, const Measuring &measured) {
+  for (Row &row : sheet.Rows)
+    MeasureRow(sheet, row, measured);
+  PlaceRows(sheet);
 }
 
 } // namespace XLSX

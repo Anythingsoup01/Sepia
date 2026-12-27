@@ -57,21 +57,66 @@ XLSXDocument::~XLSXDocument() {
 std::unique_ptr<XLSXDocument> XLSXDocument::Open(const std::filesystem::path &path, OpenError &error,
                                                  std::string &message) {
   std::unique_ptr<XLSXDocument> doc(new XLSXDocument());
-  Workbook::Measuring measured;
-  measured.Height = [&](const CellText &text, const Look &look, float width) {
-    return doc->HeightOf(text, look, width);
+  XLSXDocument *self = doc.get();
+  doc->m_Measuring.Height = [self](const CellText &text, const Look &look, float width) {
+    return self->HeightOf(text, look, width);
   };
-  measured.Digit = [&](const Font &font) { return doc->DigitWidth(font); };
-  if (!doc->m_Book.Open(path, measured, error, message))
+  doc->m_Measuring.Digit = [self](const Font &font) { return self->DigitWidth(font); };
+  if (!doc->m_Book.Open(path, doc->m_Measuring, error, message))
     return nullptr;
-  doc->m_FirstOperand = static_cast<uint32_t>(doc->m_Book.Texts.size());
   doc->m_FileName = path.filename().string();
+  doc->m_Book.FileName = doc->m_FileName;
+  doc->m_Calc.Changed = [self](uint32_t sheet, CellRef at, const std::optional<Cell> &) { self->m_Filled.push_back({sheet, at}); };
+  doc->m_Calc.FillMissing();
+  doc->m_Calc.Changed = nullptr;
   doc->m_Facts.resize(doc->m_Book.Sheets.size());
   for (size_t i = 0; i < doc->m_Facts.size(); ++i)
     doc->m_Facts[i].resize(doc->m_Book.Sheets[i].Rules.size());
   doc->Paginate();
   error = OpenError::None;
   return doc;
+}
+
+uint32_t XLSXDocument::GetPageCount() const {
+  if (m_PagesOld)
+    const_cast<XLSXDocument *>(this)->Paginate();
+  return static_cast<uint32_t>(m_Pages.size());
+}
+
+void XLSXDocument::CellsChanged() {
+  for (auto &sheet : m_Facts)
+    for (RuleFacts &facts : sheet)
+      facts = RuleFacts();
+  m_Charts.clear();
+  m_Held.clear();
+  m_FindKnown.clear();
+  m_PagesOld = true;
+}
+
+bool XLSXDocument::FitRow(uint32_t sheet, uint32_t index, bool shrink) {
+  Sheet &s = m_Book.Sheets[sheet];
+  auto row = std::lower_bound(s.Rows.begin(), s.Rows.end(), index, [](const Row &r, uint32_t i) { return r.Index < i; });
+  if (row == s.Rows.end() || row->Index != index || row->Fixed || row->Hidden)
+    return false;
+  const float before = row->Height;
+  const bool measured = row->Measured;
+  row->Measured = true;
+  m_Book.MeasureRow(s, *row, m_Measuring);
+  if (row->Height == before || (row->Height < before && !shrink)) {
+    row->Height = before;
+    row->Measured = measured;
+    return false;
+  }
+  return true;
+}
+
+double XLSXDocument::WidthFor(uint32_t sheet, const Cell &cell) {
+  const Look &look = m_Book.Looks[cell.Look];
+  Set(m_Book.ShownOf(m_Book.Sheets[sheet], cell, look).Text, {}, look.Text);
+  pango_layout_set_width(m_Layout, -1);
+  int width = 0;
+  pango_layout_get_size(m_Layout, &width, nullptr);
+  return double(width) / PANGO_SCALE + 2 * Pad + 1.5;
 }
 
 cairo_surface_t *XLSXDocument::Picture(const std::string &part) {

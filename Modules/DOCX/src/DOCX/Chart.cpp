@@ -75,6 +75,14 @@ static std::vector<std::string> Points(const xmlNode *source,
   return out;
 }
 
+// The cells a source names ("Sheet1!$A$1:$A$9"), or "".
+static std::string CellsOf(const xmlNode *source) {
+  for (const char *name : {"numRef", "strRef", "multiLvlStrRef"})
+    if (const xmlNode *ref = source ? Child(source, Ns::C, name) : nullptr)
+      return TextOf(Child(ref, Ns::C, "f"));
+  return {};
+}
+
 static std::vector<double> Numbers(const xmlNode *source,
                                    std::string *format = nullptr) {
   std::vector<double> out;
@@ -127,6 +135,7 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
   const xmlNode *space = doc ? xmlDocGetRootElement(doc) : nullptr;
   if (!Is(space, Ns::C, "chartSpace"))
     return false;
+  out.Pivot = Child(space, Ns::C, "pivotSource") != nullptr;
   const xmlNode *chart = Child(space, Ns::C, "chart");
   const xmlNode *plotArea = chart ? Child(chart, Ns::C, "plotArea") : nullptr;
   if (!plotArea)
@@ -147,6 +156,7 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
     out.Title = RichText(Child(title, Ns::C, "tx"));
     if (out.Title.empty()) {
       const std::vector<std::string> ref = Points(Child(title, Ns::C, "tx"));
+      out.TitleFrom = CellsOf(Child(title, Ns::C, "tx"));
       out.Title = ref.empty() ? "" : ref[0];
     }
   }
@@ -206,6 +216,7 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
       if (tx) {
         const std::vector<std::string> names = Points(tx);
         s.Name = !names.empty() ? names[0] : TextOf(Child(tx, Ns::C, "v"));
+        s.NameFrom = CellsOf(tx);
       }
       const xmlNode *spPr = Child(ser, Ns::C, "spPr");
       s.Colour = plot.Kind == ChartKind::Line ||
@@ -219,6 +230,8 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
       if (plot.Kind == ChartKind::Scatter) {
         s.X = Numbers(Child(ser, Ns::C, "xVal"));
         s.Values = Numbers(Child(ser, Ns::C, "yVal"), &format);
+        s.XFrom = CellsOf(Child(ser, Ns::C, "xVal"));
+        s.ValuesFrom = CellsOf(Child(ser, Ns::C, "yVal"));
         if (s.X.empty() || std::all_of(s.X.begin(), s.X.end(), [](double v) {
               return std::isnan(v);
             })) {
@@ -228,8 +241,10 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
         }
       } else {
         s.Values = Numbers(Child(ser, Ns::C, "val"), &format);
+        s.ValuesFrom = CellsOf(Child(ser, Ns::C, "val"));
         if (out.Categories.empty()) {
           out.Categories = Points(Child(ser, Ns::C, "cat"));
+          out.CategoriesFrom = CellsOf(Child(ser, Ns::C, "cat"));
           // Numbers as categories (dates, years) in their format.
           std::string catFormat;
           std::vector<double> nums =
@@ -280,13 +295,14 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
   if (title && out.Title.empty()) {
     // A title with no text of its own: a pie's (or one series') name, or
     // Office's placeholder.
-    out.Title = series == 1 && !out.Plots[0].Series[0].Name.empty()
+    out.TitleIsName = series == 1 && !out.Plots[0].Series[0].Name.empty();
+    out.Title = out.TitleIsName
                     ? out.Plots[0].Series[0].Name
                     : "Chart Title";
   }
   if (!title && !deleted && series == 1 &&
       !out.Plots[0].Series[0].Name.empty()) {
-    out.HasTitle = true;
+    out.HasTitle = out.TitleIsName = true;
     out.Title = out.Plots[0].Series[0].Name;
   }
   // Text sizes: the chart's own (c:txPr on the chart space), then each
@@ -969,6 +985,8 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       Text t(context, c, chart.AxisSize);
       categoryLabelW = std::max(categoryLabelW, t.W);
     }
+  double tilt = 0;     // Of the labels under an axis, when they're crowded
+  size_t eachLabel = 1; // Then only so many of them, if need be
   double plotL = left, plotR = right, plotT = top + valueLabelH / 2,
          plotB = bottom;
   Scale xscale;
@@ -989,11 +1007,25 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   } else {
     plotL += valueLabelW + 6;
     // Category labels: two lines at most, as wide as a slot.
-    double tallest = 0;
+    double tallest = 0, widest = 0;
     const double slot = (right - plotL) / categories;
     for (const std::string &c : chart.Categories) {
       Text t(context, c, chart.AxisSize, false, slot);
       tallest = std::max(tallest, t.H);
+      // The longest word, that can't be on two lines.
+      for (size_t from = 0; from < c.size();) {
+        const size_t to = std::min(c.find(' ', from), c.size());
+        widest = std::max(widest, Text(context, c.substr(from, to - from), chart.AxisSize).W);
+        from = to + 1;
+      }
+    }
+    if (widest > std::max(slot, 20.0) && !chart.Categories.empty()) {
+      // Slanted, or upright where there's less room still.
+      tilt = slot >= valueLabelH * 1.5 ? 45 : 90;
+      eachLabel = std::max<size_t>(1, static_cast<size_t>(std::ceil(valueLabelH * 0.95 / slot)));
+      tallest = std::min(categoryLabelW, (bottom - plotT) * 0.4);
+      if (tilt == 45)
+        tallest = std::min((tallest + valueLabelH) * M_SQRT1_2, (bottom - plotT) * 0.4);
     }
     categoryLabelH = std::max(categoryLabelH, tallest);
     plotB -= categoryLabelH + 4;
@@ -1077,6 +1109,23 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
         Text t(context, chart.Categories[c], chart.AxisSize, false, width,
                PANGO_ALIGN_RIGHT);
         t.Show(cr, plotL - 6 - width, categoryCentre(c) - t.H / 2);
+      } else if (tilt > 0) {
+        if (c % eachLabel)
+          continue;
+        // Its end under its place.
+        const double angle = tilt * M_PI / 180;
+        const double room = tilt == 45 ? (bottom - plotB - 4) / M_SQRT1_2 - valueLabelH : bottom - plotB - 4;
+        Text t(context, chart.Categories[c], chart.AxisSize);
+        if (t.W > room) {
+          pango_layout_set_width(t.Layout, static_cast<int>(std::max(room, 4.0) * PANGO_SCALE));
+          pango_layout_set_ellipsize(t.Layout, PANGO_ELLIPSIZE_END);
+          t.W = room;
+        }
+        cairo_save(cr);
+        cairo_translate(cr, categoryCentre(c), plotB + 4);
+        cairo_rotate(cr, -angle);
+        t.Show(cr, -t.W, tilt == 45 ? 0 : -t.H / 2);
+        cairo_restore(cr);
       } else {
         const double width = std::max(slot, 20.0);
         Text t(context, chart.Categories[c], chart.AxisSize, false, width);
