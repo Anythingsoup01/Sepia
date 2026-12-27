@@ -111,6 +111,23 @@ std::optional<std::string> SlideDeck::Read(const std::string &part, const SlideT
   return m_Slides.Parts().Read(part);
 }
 
+std::string SlideDeck::Relate(const std::string &part, const std::string &base, const std::string &type,
+                              const std::string &target, SlideText::Parts &parts) const {
+  const std::string name = Package::RelsPath(part);
+  const Doc rels = Parse(Read(name, parts).value_or("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/"
+                                                    "2006/relationships\"/>"));
+  xmlNode *list = rels ? xmlDocGetRootElement(rels.get()) : nullptr;
+  if (!list)
+    return {};
+  const std::string id = NewId(list);
+  xmlNode *rel = xmlNewChild(list, list->ns, X("Relationship"), nullptr);
+  xmlSetProp(rel, X("Id"), X(id));
+  xmlSetProp(rel, X("Type"), X(base + "/" + type));
+  xmlSetProp(rel, X("Target"), X(Relative(part, target)));
+  parts[name] = Serialize(rels.get());
+  return id;
+}
+
 std::set<std::string> SlideDeck::Reached() const {
   const Package &package = m_Slides.Parts();
   std::set<std::string> seen;
@@ -158,9 +175,13 @@ std::string SlideDeck::ContentTypes(const std::set<std::string> &gone, const std
         drop.push_back(n);
   for (xmlNode *n : drop)
     Remove(n);
-  // Pictures go by their extension.
-  static const std::map<std::string, const char *> pictures = {
-      {"png", "image/png"}, {"jpeg", "image/jpeg"}, {"gif", "image/gif"}, {"bmp", "image/bmp"}};
+  // Pictures and charts' workbooks go by their extension.
+  static const std::map<std::string, const char *> kinds = {
+      {"png", "image/png"},
+      {"jpeg", "image/jpeg"},
+      {"gif", "image/gif"},
+      {"bmp", "image/bmp"},
+      {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}};
   std::set<std::string> known;
   for (const xmlNode *n = root->children; n; n = n->next)
     if (Named(n, "Default")) {
@@ -169,8 +190,8 @@ std::string SlideDeck::ContentTypes(const std::set<std::string> &gone, const std
       known.insert(e);
     }
   for (const std::string &name : added)
-    if (auto kind = pictures.find(name.substr(name.rfind('.') + 1));
-        kind != pictures.end() && known.insert(kind->first).second) {
+    if (auto kind = kinds.find(name.substr(name.rfind('.') + 1));
+        kind != kinds.end() && known.insert(kind->first).second) {
       xmlNode *n = xmlNewDocNode(doc.get(), root->ns, X("Default"), nullptr);
       xmlSetProp(n, X("Extension"), X(kind->first));
       xmlSetProp(n, X("ContentType"), X(kind->second));
@@ -219,6 +240,15 @@ std::string SlideDeck::NewName(const std::string &like, const SlideText::Parts &
     count(name);
   for (const auto &[name, bytes] : parts)
     count(name);
+  // Nor one that's spoken for though it's not there (a damaged file): what
+  // names it would find the new part.
+  for (const auto &[id, rel] : m_Slides.Parts().RelationshipsOf(m_Slides.Parts().MainPart()))
+    count(rel.Target);
+  const Doc types = Parse(Read("[Content_Types].xml", parts));
+  if (const xmlNode *root = types ? xmlDocGetRootElement(types.get()) : nullptr)
+    for (const xmlNode *n = root->children; n; n = n->next)
+      if (Named(n, "Override"))
+        count(DOCX::ResolvePart("", DOCX::Plain(n, "PartName").value_or("")));
   return before + std::to_string(most + 1) + after;
 }
 
@@ -440,6 +470,7 @@ bool SlideDeck::Arrange(const std::vector<Entry> &entries, SlideText::Parts &par
     xmlUnlinkNode(n);
   for (xmlNode *n : order)
     xmlAddChild(list, n);
+  Settle(list);
   for (uint32_t i = 0; i < count; ++i)
     if (!taken[i])
       xmlFreeNode(listed[i]);

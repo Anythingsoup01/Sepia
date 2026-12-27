@@ -2,6 +2,7 @@
 
 #include "DocumentCore/FlowText.h"
 #include "PPTX/PPTXDocument.h"
+#include "PPTXEdit/Nodes.h"
 
 #include <libxml/tree.h>
 
@@ -27,7 +28,7 @@ namespace PPTXEdit {
 // in the same history.
 //
 // SlideText.cpp finds positions and moves the caret; SlideEdit.cpp makes
-// the changes, and undoes them.
+// the changes, and undoes them; SlideTable.cpp changes tables.
 class SlideText : public DocumentCore::IFlowText {
 public:
   using Position = DocumentCore::TextPosition;
@@ -76,7 +77,8 @@ public:
   // Parts of the presentation changed, as one step: which slides there are.
   // Nothing for a part means it's as it was in the file, or isn't there.
   using Parts = std::map<std::string, std::optional<std::string>>;
-  void ChangeParts(Parts parts);
+  // what and join are as ChangeSlide's.
+  void ChangeParts(Parts parts, const std::string &what = {}, bool join = false);
   // Puts parts in place of what's there, which parts has afterwards;
   // twice changes nothing. Not a step.
   void Exchange(Parts &parts);
@@ -104,6 +106,26 @@ public:
   std::vector<TextPlace> PlacesOf(uint32_t slide);
   // The changes edit makes, as one step.
   bool AsOneStep(const std::function<bool()> &edit);
+
+  // A text body's text (all its paragraphs) made text, a line to a
+  // paragraph, changing as little as does it, so what's the same keeps its
+  // look. False if it was the same. Any body: a slide's notes too.
+  static bool ChangeBody(xmlNode *body, uint32_t slide, const std::string &text);
+  // One paragraph left, with nothing in it, that looks as the first did.
+  static void EmptyBody(xmlNode *body, uint32_t slide);
+
+  // Tables (SlideTable.cpp). With the ends of a selection in two cells of
+  // one, everything here is done to the cells in the rectangle they make.
+  bool TableAt(Position at, DocumentCore::TableCell &out) override;
+  bool CellText(Position at, int step, Position &start, Position &end) override;
+  bool EditTable(Position from, Position to, DocumentCore::TableEdit what, Position &caret,
+                 std::string &error) override;
+  bool SetCellShading(Position from, Position to, std::optional<uint32_t> color, std::string &error) override;
+  // A table's rows made as tall as their text needs, and its frame as big
+  // as its rows and columns: as they're drawn.
+  void FitTable(uint32_t slide, xmlNode *table);
+  // Deletes a table's frame and what only it used (SlideShapes').
+  std::function<bool(uint32_t slide, xmlNode *frame, std::string &error)> RemoveFrame;
 
   uint64_t GetStepCount() const override { return m_StepCount; }
 
@@ -156,6 +178,15 @@ private:
   // from before to, both in from's story; false if there's no text at all.
   bool Order(Position &from, Position &to);
   const std::string &TextOf(uint32_t paragraph);
+  using Stretch = std::pair<Position, Position>;
+  // The text of each cell in the rectangle from and to make, when they're
+  // in different cells of a table; nothing otherwise.
+  std::vector<Stretch> CellsBetween(Position from, Position to);
+  // Those, or from..to put in order; nothing if there's no text.
+  std::vector<Stretch> StretchesOf(Position from, Position to);
+  // The table cell (a:tc) a paragraph is in, or null.
+  xmlNode *CellOf(uint32_t paragraph);
+  Stretch TextIn(uint32_t slide, const xmlNode *cell);
   // Its layout, or null if it isn't drawn.
   const PPTX::LaidParagraph *LaidOf(uint32_t paragraph, const PPTX::LaidBody **body = nullptr);
   // The start of the character (or word) after or before offset.
@@ -172,6 +203,10 @@ private:
     uint64_t State = 0; // The document's state on the step's other side
     bool Typing = false;
   };
+  // Text from an offset in one paragraph to one in another (or the same) of
+  // a body replaced: where what was put in ends, counted from the first.
+  static Position ReplaceIn(xmlNode *first, uint32_t from, xmlNode *last, uint32_t to, uint32_t slide,
+                            const std::string &text, const DocumentCore::TextFormat *format, const Palette &theme);
   // The a:p a paragraph is now.
   xmlNode *Element(uint32_t paragraph);
   Fitting FitOf(uint32_t slide, uint32_t body);

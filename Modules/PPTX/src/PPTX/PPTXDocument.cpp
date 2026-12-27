@@ -8,6 +8,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -429,6 +430,44 @@ void PPTXDocument::LayOutText(uint32_t index, std::vector<LaidBody> &out) {
 
 std::optional<std::string> PPTXDocument::EditedSlide(uint32_t index) const {
   return EditedPart(m_Slides[index].Part);
+}
+
+xmlNode *PPTXDocument::NotesBody(xmlDoc *notes) {
+  const xmlNode *tree = Child(Child(notes ? xmlDocGetRootElement(notes) : nullptr, Ns::P, "cSld"), Ns::P, "spTree");
+  for (xmlNode *sp = Child(tree, Ns::P, "sp"); sp; sp = DOCX::Next(sp, Ns::P, "sp")) {
+    const xmlNode *ph = Child(Child(Child(sp, Ns::P, "nvSpPr"), Ns::P, "nvPr"), Ns::P, "ph");
+    if (ph && Text(ph, "type").value_or("") == "body")
+      if (xmlNode *body = Child(sp, Ns::P, "txBody"))
+        return body;
+  }
+  return nullptr;
+}
+
+std::string PPTXDocument::GetPageNotes(uint32_t index) {
+  std::string out;
+  if (index >= m_Slides.size())
+    return out;
+  xmlDoc *doc = ParsePart(m_Package, m_Package.Related(m_Slides[index].Part, "notesSlide"));
+  if (!doc)
+    return out;
+  bool first = true;
+  for (const xmlNode *p = Child(NotesBody(doc), Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p")) {
+    if (!std::exchange(first, false))
+      out += '\n';
+    std::string text;
+    PiecesOf(p, index, text);
+    for (size_t at; (at = text.find("\u2028")) != std::string::npos;)
+      text.replace(at, 3, "\n");
+    out += text;
+  }
+  xmlFreeDoc(doc);
+  return out;
+}
+
+std::string PPTXDocument::NewTableStyle() const {
+  const std::string said = Text(m_TableStyles ? xmlDocGetRootElement(m_TableStyles) : nullptr, "def").value_or("");
+  // PowerPoint's own: Medium Style 2, in the first accent colour.
+  return said.size() == 38 ? said : "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 }
 
 std::optional<std::string> PPTXDocument::EditedPart(const std::string &part) const {

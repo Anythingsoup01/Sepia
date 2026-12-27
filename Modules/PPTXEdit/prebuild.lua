@@ -2,7 +2,8 @@
 -- only when a presentation is made new or opened for editing. It compiles
 -- the view module's reader and drawing in, and writes the package back out
 -- (zlib, in DocumentCore), copying every part it didn't change. It makes
--- new presentations from templates, and edits the text on slides. Only the DocumentModule_* functions are exported.
+-- new presentations from templates, and edits the text, shapes,
+-- tables, charts and notes of slides. Only the DocumentModule_* functions are exported.
 Project = {
 	name = "PPTXEditModule",
 	language = "C++",
@@ -23,6 +24,8 @@ Project = {
 		"${WORKSPACEDIR}/Modules/PPTX/src/PPTX/Text.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.h",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/ChartMake.cpp",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/ChartMake.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Package.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Package.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Pictures.cpp",

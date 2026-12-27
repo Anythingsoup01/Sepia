@@ -59,6 +59,8 @@ void Tidy(xmlNode *n) {
   }
 }
 
+void Settle(xmlNode *n) { xmlReconciliateNs(n->doc, n); }
+
 static bool IsOneOf(const xmlNode *n, std::initializer_list<const char *> names) {
   if (n->type == XML_ELEMENT_NODE)
     for (const char *name : names)

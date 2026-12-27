@@ -335,7 +335,9 @@ void SlideShapes::GetShapes(uint32_t page, std::vector<SlideShape> &out) {
     } else if (IsP(placed.Shape, "grpSp")) {
       s.Type = SlideShape::Group;
     } else if (IsP(placed.Shape, "graphicFrame")) {
-      s.Type = TableOf(placed.Shape) ? SlideShape::Table : SlideShape::Other;
+      s.Type = TableOf(placed.Shape)             ? SlideShape::Table
+               : !ChartPart(page, placed.Shape).empty() ? SlideShape::Chart
+                                                        : SlideShape::Other;
       s.Turns = false;
     } else {
       const std::string outline =
@@ -388,6 +390,19 @@ void SlideShapes::GetShapes(uint32_t page, std::vector<SlideShape> &out) {
     }
     out.push_back(std::move(s));
   }
+}
+
+SlideShapes::SlideShapes(PPTX::PPTXDocument &slides, SlideText &text, SlideDeck &deck)
+    : m_Slides(slides), m_Text(text), m_Deck(deck) {
+  m_Text.RemoveFrame = [this](uint32_t page, xmlNode *frame, std::string &error) {
+    const std::vector<PlacedShape> all = m_Slides.ShapesOn(page);
+    for (uint32_t i = 0; i < all.size(); ++i)
+      if (all[i].Shape == frame)
+        return RemoveShapes(page, {i}, error);
+    Remove(frame); // One in a group
+    m_Text.ChangeSlide(page, {});
+    return true;
+  };
 }
 
 bool SlideShapes::Find(uint32_t page, const std::vector<uint32_t> &indices, std::vector<PlacedShape> &all,
@@ -473,6 +488,9 @@ bool SlideShapes::PlaceShapes(uint32_t page, const std::vector<SlideShape> &shap
       Place(version, was, s);
     if (before.Known)
       m_Text.FitAgain(page, body, before, true);
+    // Rows can't be shorter than their text.
+    if (const xmlNode *table = resized ? TableOf(was.Shape) : nullptr)
+      m_Text.FitTable(page, const_cast<xmlNode *>(table));
   }
   m_Text.ChangeSlide(page, {}, what, join);
   return true;
@@ -789,22 +807,12 @@ bool SlideShapes::AddPicture(uint32_t page, DocumentCore::Point centre, const st
   parts[part] = std::move(bytes);
   std::string r;
   const std::string declarations = Declarations(page, &r);
-  const std::string own = m_Slides.SlidePart(page), relsPart = Package::RelsPath(own);
-  Doc rels(nullptr, xmlFreeDoc);
-  rels.reset(DOCX::Parse(m_Deck.Read(relsPart, parts)
-                             .value_or("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/"
-                                       "relationships\"/>")));
-  xmlNode *list = rels ? xmlDocGetRootElement(rels.get()) : nullptr;
-  if (!list) {
+  const std::string own = m_Slides.SlidePart(page);
+  const std::string id = m_Deck.Relate(own, r, "image", part, parts);
+  if (id.empty()) {
     error = "This slide can't have pictures put in";
     return false;
   }
-  const std::string id = SlideDeck::NewId(list);
-  xmlNode *rel = xmlNewChild(list, list->ns, X("Relationship"), nullptr);
-  xmlSetProp(rel, X("Id"), X(id));
-  xmlSetProp(rel, X("Type"), X(r + "/image"));
-  xmlSetProp(rel, X("Target"), X(SlideDeck::Relative(own, part)));
-  parts[relsPart] = Serialize(rels.get());
 
   // Its pixels at 96 to the inch, or less to leave some of the slide round
   // it.

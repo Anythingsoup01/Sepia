@@ -447,6 +447,14 @@ SlideText::Position SlideText::Move(Position from, CaretMove move, float x) {
 
 void SlideText::RangeRects(Position from, Position to, std::vector<DocumentCore::PageRect> &out) {
   out.clear();
+  if (const std::vector<Stretch> cells = CellsBetween(from, to); !cells.empty()) {
+    for (const auto &[start, end] : cells) {
+      const LaidBody *body = nullptr;
+      if (LaidOf(start.Paragraph, &body))
+        out.push_back({SlideOf(start.Paragraph), OnPage(*body, body->X, body->Y, body->X + body->W, body->Y + body->H)});
+    }
+    return;
+  }
   if (!Order(from, to) || from == to)
     return;
   const uint32_t page = SlideOf(from.Paragraph);
@@ -484,6 +492,20 @@ void SlideText::RangeRects(Position from, Position to, std::vector<DocumentCore:
 }
 
 std::string SlideText::GetText(Position from, Position to) {
+  if (const std::vector<Stretch> cells = CellsBetween(from, to); !cells.empty()) {
+    // As a spreadsheet's are copied.
+    std::string out;
+    DocumentCore::TableCell last;
+    for (const auto &[start, end] : cells) {
+      DocumentCore::TableCell cell;
+      TableAt(start, cell);
+      if (&start != &cells.front().first)
+        out += cell.Row != last.Row ? '\n' : '\t';
+      out += GetText(start, end);
+      last = cell;
+    }
+    return out;
+  }
   if (!Order(from, to))
     return {};
   std::string out;

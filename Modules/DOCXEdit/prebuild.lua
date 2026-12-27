@@ -15,6 +15,8 @@ Project = {
 		"src/**.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Chart.h",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/ChartMake.cpp",
+		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/ChartMake.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Content.cpp",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/Content.h",
 		"${WORKSPACEDIR}/Modules/DOCX/src/DOCX/DOCXDocument.cpp",

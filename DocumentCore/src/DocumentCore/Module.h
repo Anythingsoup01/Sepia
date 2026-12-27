@@ -121,7 +121,10 @@ public:
 // 20: DuplicatePages, GetSlideLayouts and InsertSlide
 // 21: AsSlideShapes
 // 22: ShapeLook; ISlideShapes' SetLook, FormatText and GetThemeColors
-#define DOCUMENT_MODULE_API_VERSION 22
+// 23: tables, charts and speaker notes on slides: IDocument::GetPageNotes,
+//     ISlideShapes' AddTable, AddChart, GetChart, SetChart and SetNotes,
+//     TableEdit::SplitCells
+#define DOCUMENT_MODULE_API_VERSION 23
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

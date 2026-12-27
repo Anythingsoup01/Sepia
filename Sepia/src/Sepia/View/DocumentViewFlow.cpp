@@ -122,7 +122,8 @@ void DocumentView::FlowCaretChanged() {
   m_FlowRects.clear();
   m_FlowTable.reset();
   m_FlowPicture.reset();
-  m_FlowChart.reset();
+  if (!HasSlides()) // Theirs is the chosen shape's
+    m_FlowChart.reset();
   if (m_Flow && m_Worker && HasReview()) {
     std::unique_lock pause = m_Worker->Pause();
     if (!std::exchange(m_FlowAuthorSet, true)) {
@@ -141,8 +142,11 @@ void DocumentView::FlowCaretChanged() {
   // Positions are kept inside the text as it is now (the caret's story).
   const TextPosition end = m_Flow->Move(m_FlowCursor->Caret, CaretMove::End, 0.0f);
   auto clampTo = [&](TextPosition &p) {
-    if (end < p)
-      p = end;
+    // On a slide each end has its own text box: cells of a table can be
+    // selected from any to any.
+    const TextPosition last = HasSlides() ? m_Flow->Move(p, CaretMove::End, 0.0f) : end;
+    if (last < p)
+      p = last;
   };
   clampTo(m_FlowCursor->Anchor);
   clampTo(m_FlowCursor->Caret);
@@ -1204,20 +1208,19 @@ void DocumentView::FlowTableEdit(DocumentCore::TableEdit what) {
   TextPosition caret = b;
   if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
         return flow.EditTable(a, b, what, caret, error);
-      }))
+      })) {
     m_FlowCursor = FlowCursor{caret, caret};
+    // A slide's table deleted: nowhere near it to type.
+    DocumentCore::TableCell cell;
+    std::unique_lock pause = m_Worker->Pause();
+    if (HasSlides() && !m_Flow->TableAt(caret, cell))
+      m_FlowCursor.reset();
+  }
   FlowCaretChanged();
 }
 
-void DocumentView::DrawFlowInsertSection() {
-  const bool ready = IsWriting() && m_FlowCursor.has_value();
-  ImGui::BeginDisabled(!ready);
-  // A table: its size picked on a grid, as in Word.
-  const bool tables = (m_EditFeatures & DocumentCore::EditFeature_Tables) != 0;
-  if (Widgets::IconLabelButton(Icons::Table, "Table",
-                               "A table at the caret: pick how many rows and columns",
-                               false, tables))
-    ImGui::OpenPopup("##table-grid");
+bool DocumentView::PickTableSize(uint32_t &rows, uint32_t &columns) {
+  bool picked = false;
   ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f),
                           ImGuiCond_Appearing);
   if (ImGui::BeginPopup("##table-grid")) {
@@ -1248,16 +1251,51 @@ void DocumentView::DrawFlowInsertSection() {
     else
       ImGui::TextDisabled("Insert Table");
     if (hoverColumns > 0 && hoverRows > 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-      TextPosition at = m_FlowCursor->Caret, caret = at;
-      if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-            return flow.InsertTable(at, static_cast<uint32_t>(hoverRows),
-                                    static_cast<uint32_t>(hoverColumns), caret, error);
-          }))
-        m_FlowCursor = FlowCursor{caret, caret};
-      FlowCaretChanged();
+      rows = static_cast<uint32_t>(hoverRows);
+      columns = static_cast<uint32_t>(hoverColumns);
+      picked = true;
       ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+  }
+  return picked;
+}
+
+std::optional<DocumentCore::ChartType> DocumentView::PickChartType() {
+  using DocumentCore::ChartType;
+  std::optional<ChartType> picked;
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f),
+                          ImGuiCond_Appearing);
+  if (ImGui::BeginPopup("##chart-types")) {
+    const std::pair<const char *, ChartType> types[] = {
+        {"Column", ChartType::Column}, {"Bar", ChartType::Bar},         {"Line", ChartType::Line},
+        {"Pie", ChartType::Pie},       {"Doughnut", ChartType::Doughnut}, {"Area", ChartType::Area},
+        {"Scatter", ChartType::Scatter}};
+    for (const auto &[label, type] : types)
+      if (ImGui::MenuItem(label))
+        picked = type;
+    ImGui::EndPopup();
+  }
+  return picked;
+}
+
+void DocumentView::DrawFlowInsertSection() {
+  const bool ready = IsWriting() && m_FlowCursor.has_value();
+  ImGui::BeginDisabled(!ready);
+  // A table: its size picked on a grid, as in Word.
+  const bool tables = (m_EditFeatures & DocumentCore::EditFeature_Tables) != 0;
+  if (Widgets::IconLabelButton(Icons::Table, "Table",
+                               "A table at the caret: pick how many rows and columns",
+                               false, tables))
+    ImGui::OpenPopup("##table-grid");
+  uint32_t rows = 0, columns = 0;
+  if (PickTableSize(rows, columns)) {
+    TextPosition at = m_FlowCursor->Caret, caret = at;
+    if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+          return flow.InsertTable(at, rows, columns, caret, error);
+        }))
+      m_FlowCursor = FlowCursor{caret, caret};
+    FlowCaretChanged();
   }
   ImGui::SameLine();
   if (Widgets::IconLabelButton(Icons::ImagePlus, "Picture",
@@ -1269,28 +1307,18 @@ void DocumentView::DrawFlowInsertSection() {
                                "A chart at the caret, with data to change", false,
                                (m_EditFeatures & DocumentCore::EditFeature_Charts) != 0))
     ImGui::OpenPopup("##chart-types");
-  if (ImGui::BeginPopup("##chart-types")) {
-    using DocumentCore::ChartType;
-    const std::pair<const char *, ChartType> types[] = {
-        {"Column", ChartType::Column}, {"Bar", ChartType::Bar},         {"Line", ChartType::Line},
-        {"Pie", ChartType::Pie},       {"Doughnut", ChartType::Doughnut}, {"Area", ChartType::Area},
-        {"Scatter", ChartType::Scatter}};
-    for (const auto &[label, type] : types)
-      if (ImGui::MenuItem(label)) {
-        const TextPosition from = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
-        const TextPosition to = std::max(m_FlowCursor->Anchor, m_FlowCursor->Caret);
-        TextPosition caret = from;
-        const DocumentCore::ChartType chosen = type;
-        if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-              return flow.InsertChart(from, to, chosen, caret, error);
-            })) {
-          // Selected, for its tools.
-          m_FlowCursor = FlowCursor{TextPosition{caret.Paragraph, caret.Offset - 3}, caret};
-          m_Section = ToolbarSection::Picture;
-        }
-        FlowCaretChanged();
-      }
-    ImGui::EndPopup();
+  if (const std::optional<DocumentCore::ChartType> type = PickChartType()) {
+    const TextPosition from = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+    const TextPosition to = std::max(m_FlowCursor->Anchor, m_FlowCursor->Caret);
+    TextPosition caret = from;
+    if (FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+          return flow.InsertChart(from, to, *type, caret, error);
+        })) {
+      // Selected, for its tools.
+      m_FlowCursor = FlowCursor{TextPosition{caret.Paragraph, caret.Offset - 3}, caret};
+      m_Section = ToolbarSection::Picture;
+    }
+    FlowCaretChanged();
   }
   ImGui::SameLine();
   if (m_EditFeatures & DocumentCore::EditFeature_Contents) {
@@ -1409,10 +1437,19 @@ void DocumentView::DrawTableSection() {
                           HasFlowSelection()))
     FlowTableEdit(TableEdit::MergeCells);
   ImGui::SameLine(0.0f, 4.0f);
+  if (HasSlides()) {
+    if (Widgets::IconButton(Icons::TableCellsSplit, "Split cells: merged cells as they were before"))
+      FlowTableEdit(TableEdit::SplitCells);
+    ImGui::SameLine(0.0f, 4.0f);
+  }
+  const std::vector<uint32_t> &theme = SlideColors(); // A slide's; else empty
   bool none = false;
   if (Widgets::ColorButton("##cell-shading", Icons::PaintBucket,
                            "Cell shading: the background of the selected cells",
-                           m_TableShading, CellShadings, "No Colour", &none)) {
+                           m_TableShading,
+                           theme.empty() ? std::span<const uint32_t>(CellShadings)
+                                         : std::span<const uint32_t>(theme),
+                           "No Colour", &none, theme.empty() ? "Standard" : "Theme")) {
     const TextPosition a = m_FlowCursor->Anchor, b = m_FlowCursor->Caret;
     const std::optional<uint32_t> color =
         none ? std::nullopt : std::optional<uint32_t>(m_TableShading);
@@ -1451,6 +1488,16 @@ void DocumentView::FlowInsertPicture(const std::filesystem::path &file) {
 }
 
 void DocumentView::DrawPictureSection() {
+  if (HasSlides()) {
+    // A chart chosen; its size and place are its frame's to drag.
+    if (!m_FlowChart)
+      return;
+    DrawChartTools();
+    Widgets::Separator();
+    if (Widgets::IconLabelButton(Icons::Trash2, "Delete", "Delete the chart (Delete)"))
+      RemoveChosenShapes();
+    return;
+  }
   if (!m_FlowPicture || !m_FlowCursor) {
     ImGui::TextDisabled("Click a picture to change it");
     return;
@@ -1716,6 +1763,15 @@ void DocumentView::FlowReplaceAll() {
 // Charts
 
 void DocumentView::FlowSetChart(const DocumentCore::ChartData &data) {
+  if (HasSlides()) {
+    if (!m_ShapeChoice || m_ShapeChoice->Items.size() != 1)
+      return;
+    const ShapeChoice choice = *m_ShapeChoice;
+    EditShapes(choice.Page, [&](DocumentCore::ISlideShapes &slides, std::string &error) {
+      return slides.SetChart(choice.Page, choice.Items[0], data, error);
+    });
+    return;
+  }
   if (!m_FlowCursor)
     return;
   const TextPosition at = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
@@ -1774,7 +1830,13 @@ void DocumentView::DrawChartTools() {
     return;
   }
   ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::Table, "Edit Data", "The chart's numbers, in a table")) {
+  if (Widgets::IconLabelButton(Icons::Table, "Edit Data", "The chart's numbers, in a table"))
+    OpenChartEditor();
+}
+
+void DocumentView::OpenChartEditor() {
+  if (m_FlowChart) {
+    const DocumentCore::ChartData &chart = *m_FlowChart;
     ChartEditor &e = m_ChartEditor;
     e = ChartEditor();
     e.Requested = true;

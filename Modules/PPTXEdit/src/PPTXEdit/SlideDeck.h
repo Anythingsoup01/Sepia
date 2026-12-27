@@ -48,6 +48,13 @@ public:
   // notes); pictures, layouts and the like are shared.
   std::string CopyPart(const std::string &part, std::map<std::string, std::string> &copied,
                        SlideText::Parts &parts);
+  // What kind of part a new one is, where its extension doesn't say.
+  void SetType(const std::string &part, const std::string &type) { m_Types[part] = type; }
+  // A relationship from a part to another; its id, or empty if there can't
+  // be one. base is the namespace relationships' types are in ("http://…
+  // /relationships"), type which it is ("image").
+  std::string Relate(const std::string &part, const std::string &base, const std::string &type,
+                     const std::string &target, SlideText::Parts &parts) const;
   // Whether parts related this way can be more than one part's.
   static bool Shared(const std::string &type);
   static std::string Relative(const std::string &base, const std::string &target);

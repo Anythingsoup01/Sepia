@@ -25,6 +25,7 @@ src/Sepia/View/DocumentViewFlow.cpp
 src/Sepia/View/DocumentViewForms.cpp
 src/Sepia/View/DocumentViewItems.cpp
 src/Sepia/View/DocumentViewNavigation.cpp
+src/Sepia/View/DocumentViewNotes.cpp
 src/Sepia/View/DocumentViewOCR.cpp
 src/Sepia/View/DocumentViewRedact.cpp
 src/Sepia/View/DocumentViewShapes.cpp

@@ -119,10 +119,17 @@ public:
   bool GetPageText(uint32_t index, std::vector<DocumentCore::TextWord> &out) override;
   bool GetLinks(std::vector<DocumentCore::PageLink> &out) override;
   bool GetOutline(std::vector<DocumentCore::OutlineItem> &out) override;
+  std::string GetPageNotes(uint32_t index) override;
+  bool HasPageNotes() const override { return true; }
 
   // For the edit module, which changes slides' XML in place.
   //
   const DOCX::Package &Parts() const { return m_Package; }
+  // The text body with what a notes page says (its body placeholder's), or
+  // null.
+  static xmlNode *NotesBody(xmlDoc *notes);
+  // The style new tables are given.
+  std::string NewTableStyle() const;
   // A slide's XML, parsed. Kept until a few other slides have been used.
   xmlDoc *SlideXml(uint32_t index) { return SlideDoc(index); }
   // The text bodies on a slide that can be edited, in drawing order:

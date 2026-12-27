@@ -126,6 +126,7 @@ enum class TableEdit : uint8_t {
   DeleteColumns, // ... its columns
   DeleteTable,
   MergeCells,    // The cells the selection covers, one cell
+  SplitCells,    // Merged cells it touches, as they were (slides only)
 };
 
 // A field put in the text: what Word works out as the document is laid out.

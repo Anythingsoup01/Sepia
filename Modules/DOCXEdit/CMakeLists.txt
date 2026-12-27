@@ -22,6 +22,8 @@ src/DOCXEdit/EditDocument.h
 src/DOCXEdit/Wml.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.h
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/ChartMake.cpp
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/ChartMake.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Content.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Content.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/DOCXDocument.cpp

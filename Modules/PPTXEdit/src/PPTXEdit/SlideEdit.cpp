@@ -316,6 +316,7 @@ xmlNode *SplitParagraph(const Paragraph &p, uint32_t offset) {
     xmlAddChild(next, copy);
     Tidy(copy);
   }
+  Settle(next);
   return next;
 }
 
@@ -344,6 +345,7 @@ void Join(const Paragraph &first, xmlNode *last) {
     xmlUnlinkNode(mark);
     xmlAddChild(first.Node, mark);
   }
+  Settle(first.Node);
   Remove(last);
 }
 
@@ -478,6 +480,10 @@ void SlideText::ChangeSlide(uint32_t slide, Parts others, const std::string &wha
 }
 
 void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before, bool resized) {
+  if (xmlNode *cell = m_Slides.TextBodies(slide)[body]->parent; IsA(cell, "tc")) {
+    FitTable(slide, cell->parent->parent);
+    return;
+  }
   if (!before.Known)
     return;
   auto laid = [&]() -> const LaidBody * {
@@ -630,8 +636,17 @@ void SlideText::Exchange(Parts &parts) {
   CountAll();
 }
 
-void SlideText::ChangeParts(Parts parts) {
+void SlideText::ChangeParts(Parts parts, const std::string &what, bool join) {
   Exchange(parts);
+  if (join && !what.empty() && what == m_What && !m_Undo.empty() && m_Undo.back().Deck) {
+    // What each part was before the step's first change is what undoing it
+    // puts back.
+    for (auto &[part, was] : parts)
+      m_Undo.back().Was.emplace(part, std::move(was));
+    m_State = m_NextState++;
+    m_Redo.clear();
+    return;
+  }
   Undone step;
   step.Was = std::move(parts);
   step.Deck = true;
@@ -643,7 +658,7 @@ void SlideText::ChangeParts(Parts parts) {
   m_State = m_NextState++;
   m_Redo.clear();
   m_Typing = false;
-  m_What.clear();
+  m_What = what;
   m_Pending.reset();
 }
 
@@ -682,10 +697,141 @@ bool SlideText::Redo(std::string &error) {
 // ---------------------------------------------------------------------------
 // Text
 
+SlideText::Position SlideText::ReplaceIn(xmlNode *first, uint32_t from, xmlNode *last, uint32_t to, uint32_t slide,
+                                         const std::string &text, const TextFormat *format, const Palette &theme) {
+  Paragraph p{first, slide};
+  Look look = LookAt(p, from, first != last || from != to);
+  if (format)
+    look.Change(*format, theme, p.Node);
+  if (first == last) {
+    DeleteText(p, from, to);
+  } else {
+    DeleteText(p, from, p.Length());
+    DeleteText({last, slide}, 0, to);
+    while (xmlNode *between = DOCX::Next(first, Ns::A, "p")) {
+      if (between == last)
+        break;
+      Remove(between);
+    }
+    Join(p, last);
+  }
+
+  Position end{0, from};
+  for (size_t at = 0;;) {
+    const size_t stop = std::min(text.find('\n', at), text.size());
+    InsertText(p, end.Offset, text.substr(at, stop - at), look);
+    end.Offset += static_cast<uint32_t>(stop - at);
+    if (stop == text.size())
+      break;
+    xmlNode *next = SplitParagraph(p, end.Offset);
+    // An empty line keeps the look of the text it came from.
+    if (p.Length() == 0)
+      SetMark(p.Node, look);
+    p.Node = next;
+    end = {end.Paragraph + 1, 0};
+    at = stop + 1;
+  }
+  if (p.Length() == 0)
+    SetMark(p.Node, look);
+  return end;
+}
+
+void SlideText::EmptyBody(xmlNode *body, uint32_t slide) {
+  xmlNode *first = Child(body, Ns::A, "p"), *last = first;
+  while (xmlNode *next = last ? DOCX::Next(last, Ns::A, "p") : nullptr)
+    last = next;
+  if (first)
+    ReplaceIn(first, 0, last, Paragraph{last, slide}.Length(), slide, "", nullptr, {});
+}
+
+bool SlideText::ChangeBody(xmlNode *body, uint32_t slide, const std::string &given) {
+  if (!Child(body, Ns::A, "p")) {
+    xmlNs *ns = nullptr;
+    for (const xmlNode *c = body->children; c && !ns; c = c->next)
+      if (c->type == XML_ELEMENT_NODE)
+        ns = c->ns;
+    if (!ns)
+      return false;
+    xmlAddChild(body, xmlNewDocNode(body->doc, ns, X("p"), nullptr));
+  }
+  std::string text = Cleaned(given);
+  static const std::string Break = "\u2028";
+  for (size_t at; (at = text.find(Break)) != std::string::npos;)
+    text.replace(at, Break.size(), "\n");
+
+  // The text as it is, a line break as a new line too, and where each of
+  // its bytes is.
+  struct Place {
+    xmlNode *P;
+    uint32_t Offset;
+  };
+  std::string was;
+  std::vector<Place> places;
+  std::vector<std::pair<size_t, size_t>> whole; // Fields: changed all at once
+  for (xmlNode *p = Child(body, Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p")) {
+    if (!places.empty() || !was.empty())
+      was += '\n';
+    std::string own;
+    for (const TextPiece &piece : Paragraph{p, slide}.Get(&own)) {
+      const size_t from = was.size();
+      if (piece.Is == TextPiece::Break) {
+        was += '\n';
+        places.push_back({p, piece.From});
+        continue;
+      }
+      for (uint32_t i = piece.From; i < piece.To; ++i) {
+        was += own[i];
+        places.push_back({p, i});
+      }
+      if (piece.Is == TextPiece::Field)
+        whole.emplace_back(from, was.size());
+    }
+    places.push_back({p, static_cast<uint32_t>(own.size())}); // Its end
+  }
+  if (was == text)
+    return false;
+
+  // What's the same at both ends stays; whole characters and fields.
+  size_t head = 0, tail = 0;
+  const size_t most = std::min(was.size(), text.size());
+  while (head < most && was[head] == text[head])
+    ++head;
+  while (tail < most - head && was[was.size() - 1 - tail] == text[text.size() - 1 - tail])
+    ++tail;
+  auto inside = [](const std::string &s, size_t at) {
+    return at < s.size() && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80;
+  };
+  while (head > 0 && (inside(was, head) || inside(text, head)))
+    --head;
+  while (tail > 0 && (inside(was, was.size() - tail) || inside(text, text.size() - tail)))
+    --tail;
+  for (const auto &[from, to] : whole) {
+    if (head > from && head < to)
+      head = from;
+    if (was.size() - tail > from && was.size() - tail < to)
+      tail = was.size() - to;
+  }
+  const Place from = places[head], to = places[was.size() - tail];
+  ReplaceIn(from.P, from.Offset, to.P, to.Offset, slide, text.substr(head, text.size() - tail - head), nullptr, {});
+  return true;
+}
+
 bool SlideText::Replace(Position from, Position to, const std::string &given, bool typing, Position &caret,
                         bool &newStep, std::string &error) {
   newStep = false;
   const std::string text = Cleaned(given);
+  if (const std::vector<Stretch> cells = CellsBetween(from, to); !cells.empty()) {
+    // Cells chosen: each is emptied, and text goes in the first.
+    const uint64_t steps = m_StepCount;
+    const bool ok = AsOneStep([&] {
+      for (auto cell = cells.rbegin(); cell != cells.rend(); ++cell)
+        if (!Replace(cell->first, cell->second, cell + 1 == cells.rend() ? text : "", typing, caret, newStep, error))
+          return false;
+      return true;
+    });
+    newStep = m_StepCount != steps;
+    return ok;
+  }
   if (!Order(from, to)) {
     error = "There's no text here to change";
     return false;
@@ -699,46 +845,13 @@ bool SlideText::Replace(Position from, Position to, const std::string &given, bo
   const bool join = typing && m_Typing && !m_Undo.empty() && m_Undo.back().Typing &&
                     m_Undo.back().Was.count(m_Slides.SlidePart(slide)) && (m_TypingAt == from || m_TypingAt == to);
 
-  Paragraph p{Element(from.Paragraph), slide};
-  Look look = LookAt(p, from.Offset, from != to);
-  if (m_Pending && from == to && m_Pending->At == from && !text.empty())
-    look.Change(m_Pending->Format, m_Slides.ThemeColours(slide), p.Node);
-  if (from.Paragraph == to.Paragraph) {
-    DeleteText(p, from.Offset, to.Offset);
-  } else {
-    std::vector<xmlNode *> between;
-    xmlNode *last = p.Node;
-    for (uint32_t k = from.Paragraph; k < to.Paragraph; ++k) {
-      last = DOCX::Next(last, Ns::A, "p");
-      if (k + 1 < to.Paragraph)
-        between.push_back(last);
-    }
-    DeleteText(p, from.Offset, p.Length());
-    DeleteText({last, slide}, 0, to.Offset);
-    for (xmlNode *n : between)
-      Remove(n);
-    Join(p, last);
-  }
-
-  uint32_t offset = from.Offset;
-  for (size_t at = 0;;) {
-    const size_t end = std::min(text.find('\n', at), text.size());
-    InsertText(p, offset, text.substr(at, end - at), look);
-    offset += static_cast<uint32_t>(end - at);
-    if (end == text.size())
-      break;
-    xmlNode *next = SplitParagraph(p, offset);
-    // An empty line keeps the look of the text it came from.
-    if (p.Length() == 0)
-      SetMark(p.Node, look);
-    p.Node = next;
-    offset = 0;
-    ++caret.Paragraph;
-    at = end + 1;
-  }
-  if (p.Length() == 0)
-    SetMark(p.Node, look);
-  caret.Offset = offset;
+  xmlNode *first = Element(from.Paragraph), *last = first;
+  for (uint32_t k = from.Paragraph; k < to.Paragraph; ++k)
+    last = DOCX::Next(last, Ns::A, "p");
+  const bool pending = m_Pending && from == to && m_Pending->At == from && !text.empty();
+  const Position end = ReplaceIn(first, from.Offset, last, to.Offset, slide, text, pending ? &m_Pending->Format : nullptr,
+                                 pending ? m_Slides.ThemeColours(slide) : Palette{});
+  caret = {from.Paragraph + end.Paragraph, end.Offset};
 
   FitAgain(slide, body, before);
   if (!Finish({slide}, typing, join, newStep, error))
@@ -825,17 +938,18 @@ bool SlideText::ReplaceAll(const std::string &find, const std::string &with, boo
 
 template <typename F>
 bool SlideText::EachParagraph(Position from, Position to, std::string &error, F &&change) {
-  if (!Order(from, to)) {
+  const std::vector<Stretch> stretches = StretchesOf(from, to);
+  if (stretches.empty()) {
     error = "There's no text here to change";
     return false;
   }
-  const uint32_t slide = SlideOf(from.Paragraph);
-  const uint32_t body = IndexOf(slide).Body[from.Paragraph - m_Starts[slide]];
+  const uint32_t slide = SlideOf(stretches.front().first.Paragraph);
+  const uint32_t body = IndexOf(slide).Body[stretches.front().first.Paragraph - m_Starts[slide]];
   const Fitting before = FitOf(slide, body);
-  for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k)
-    change(k, Paragraph{Element(k), slide}, k == from.Paragraph ? from.Offset : 0,
-           k == to.Paragraph ? to.Offset : ~0u);
-  FitAgain(slide, body, before);
+  for (const auto &[a, b] : stretches)
+    for (uint32_t k = a.Paragraph; k <= b.Paragraph; ++k)
+      change(k, Paragraph{Element(k), slide}, k == a.Paragraph ? a.Offset : 0, k == b.Paragraph ? b.Offset : ~0u);
+  FitAgain(slide, body, before); // (A table, all of it)
   bool newStep = false;
   return Finish({slide}, false, false, newStep, error);
 }
@@ -852,14 +966,13 @@ bool SlideText::SetAlignment(Position from, Position to, TextAlign align, std::s
 
 bool SlideText::ChangeIndent(Position from, Position to, int steps, std::string &error) {
   // Nothing to do (all as far as they go) isn't a step.
-  if (!Order(from, to))
-    return true;
   auto level = [](const xmlNode *p) {
     return DOCX::Number(DOCX::Plain(Child(p, Ns::A, "pPr"), "lvl")).value_or(0);
   };
   bool any = false;
-  for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k)
-    any = any || std::clamp(level(Element(k)) + steps, 0L, 8L) != level(Element(k));
+  for (const auto &[a, b] : StretchesOf(from, to))
+    for (uint32_t k = a.Paragraph; k <= b.Paragraph; ++k)
+      any = any || std::clamp(level(Element(k)) + steps, 0L, 8L) != level(Element(k));
   if (!any)
     return true;
   return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t, uint32_t) {
@@ -951,7 +1064,8 @@ bool SlideText::EachRun(Position from, Position to, std::string &error, F &&chan
 }
 
 bool SlideText::SetTextFormat(Position from, Position to, const TextFormat &format, std::string &error) {
-  if (!Order(from, to) || !format.Set)
+  const bool cells = !CellsBetween(from, to).empty();
+  if ((!cells && !Order(from, to)) || !format.Set)
     return true;
   if (from == to && !TextOf(from.Paragraph).empty()) {
     // For what's typed here next.
@@ -982,7 +1096,7 @@ bool SlideText::SetTextFormat(Position from, Position to, const TextFormat &form
 }
 
 bool SlideText::ClearFormatting(Position from, Position to, std::string &error) {
-  if (!Order(from, to))
+  if (CellsBetween(from, to).empty() && !Order(from, to))
     return true;
   if (from == to && !TextOf(from.Paragraph).empty()) {
     m_Pending.reset();

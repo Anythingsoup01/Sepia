@@ -47,7 +47,8 @@ struct SlideShape {
     Picture,
     Group,
     Table,
-    Other,   // Charts, diagrams, embedded objects
+    Chart,
+    Other,   // Diagrams, embedded objects
   } Type = Shape;
   uint32_t Index = 0; // From the back to the front
   std::string Name;   // As the presentation has it ("Rectangle 4")
@@ -110,6 +111,16 @@ public:
   // At its natural size, or less to fit the slide, about a point.
   virtual bool AddPicture(uint32_t page, Point centre, const std::filesystem::path &file,
                           uint32_t &index, std::string &error) = 0;
+  // A table of empty cells, or a chart with made-up data to change: in an
+  // empty box the slide's layout has for one, if there is one, or else in
+  // the middle.
+  virtual bool AddTable(uint32_t page, uint32_t rows, uint32_t columns, uint32_t &index,
+                        std::string &error) = 0;
+  virtual bool AddChart(uint32_t page, ChartType type, uint32_t &index, std::string &error) = 0;
+  // What a chart shows (false if it's not one that can be read), and
+  // changing it.
+  virtual bool GetChart(uint32_t page, uint32_t index, ChartData &out) = 0;
+  virtual bool SetChart(uint32_t page, uint32_t index, const ChartData &data, std::string &error) = 0;
   virtual bool RemoveShapes(uint32_t page, const std::vector<uint32_t> &indices,
                             std::string &error) = 0;
   // Copies, in front of the rest and a little down and right of what
@@ -130,6 +141,10 @@ public:
   // The slide's theme's colours, to offer. One given back as a shape's or
   // text's colour follows the theme.
   virtual std::vector<uint32_t> GetThemeColors(uint32_t page) = 0;
+  // A slide's speaker notes (IDocument::GetPageNotes) made text; what's the
+  // same in them keeps its look. join: part of the last step, if that was
+  // the same slide's notes (typing).
+  virtual bool SetNotes(uint32_t page, const std::string &text, bool join, std::string &error) = 0;
 };
 
 } // namespace DocumentCore

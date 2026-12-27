@@ -496,6 +496,10 @@ bool EditDocument::EditTable(TextPosition from, TextPosition to, TableEdit what,
     what = TableEdit::DeleteTable;
   if (what == TableEdit::MergeCells && a == b)
     return true;
+  if (what == TableEdit::SplitCells) {
+    error = "Merged cells can't be split in Word documents yet";
+    return false;
+  }
 
   // Checked before anything changes.
   if (what == TableEdit::MergeCells) {
@@ -668,6 +672,8 @@ bool EditDocument::EditTable(TextPosition from, TextPosition to, TableEdit what,
     target = next;
     break;
   }
+  case TableEdit::SplitCells: // Refused above
+    break;
   case TableEdit::MergeCells: {
     xmlNode *top = nullptr;
     for (uint32_t r = r1; r <= r2; ++r) {

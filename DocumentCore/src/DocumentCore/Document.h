@@ -117,6 +117,15 @@ public:
     return true;
   }
 
+  // What a presentation's author wrote to say with a slide (its speaker
+  // notes), a line to a paragraph. Empty for none.
+  virtual std::string GetPageNotes(uint32_t index) {
+    (void)index;
+    return {};
+  }
+  // Whether its pages can have those: a presentation.
+  virtual bool HasPageNotes() const { return false; }
+
   // Annotations the document keeps itself, outside its file (an e-book's),
   // which can be added and changed while viewing too. LoadAnnotations reads
   // them; SaveAnnotations stores them as they are now, right away.

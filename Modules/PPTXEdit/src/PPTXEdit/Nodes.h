@@ -32,6 +32,10 @@ void Each(xmlNode *n, const std::function<void(xmlNode *)> &f);
 // copy now sits in declares already are taken off.
 void Tidy(xmlNode *n);
 
+// n was moved here from elsewhere: its namespaces are those declared here
+// (or on it, if they're not), not where it was, which may be going.
+void Settle(xmlNode *n);
+
 // n put in parent before the first child with one of these names, or last:
 // the schema wants children in order.
 void PutBefore(xmlNode *parent, xmlNode *n, std::initializer_list<const char *> names);

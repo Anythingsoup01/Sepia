@@ -110,6 +110,7 @@ void SepiaLayer::OnAttach() {
   m_CacheBudgetMB = settings.Get("page-cache-mb", 256);
   m_View->SetZoom(settings.Get("zoom", 1.0f));
   m_View->ShowSidebar() = settings.Get("show-sidebar", true);
+  m_View->ShowNotes() = settings.Get("show-notes", false);
   m_View->ShowAnnotations() = settings.Get("show-annotations", false);
   m_View->SetTwoPages(settings.Get("two-pages", false));
   m_View->SetNight(settings.Get("night-colours", false));
@@ -144,6 +145,7 @@ void SepiaLayer::OnDetach() {
   settings.Set("page-cache-mb", m_CacheBudgetMB);
   settings.Set("zoom", m_View->GetZoom());
   settings.Set("show-sidebar", m_View->ShowSidebar());
+  settings.Set("show-notes", m_View->ShowNotes());
   settings.Set("show-annotations", m_View->ShowAnnotations());
   settings.Set("two-pages", m_View->GetTwoPages());
   settings.Set("night-colours", m_View->GetNight());

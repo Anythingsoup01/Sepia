@@ -7,7 +7,10 @@ src/PPTXEdit/PPTXEditModule.cpp
 src/PPTXEdit/PPTXTemplates.cpp
 src/PPTXEdit/SlideDeck.cpp
 src/PPTXEdit/SlideEdit.cpp
+src/PPTXEdit/SlideInsert.cpp
+src/PPTXEdit/SlideNotes.cpp
 src/PPTXEdit/SlideShapes.cpp
+src/PPTXEdit/SlideTable.cpp
 src/PPTXEdit/SlideText.cpp
 src/PPTXEdit/Nodes.h
 src/PPTXEdit/PPTXEditDocument.h
@@ -26,6 +29,8 @@ ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Table.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Text.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Chart.h
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/ChartMake.cpp
+${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/ChartMake.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Package.cpp
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Package.h
 ${PROJECT_SOURCE_DIR}/Modules/DOCX/src/DOCX/Pictures.cpp

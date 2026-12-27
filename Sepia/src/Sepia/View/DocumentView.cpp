@@ -206,6 +206,8 @@ void DocumentView::Resume() {
 
 void DocumentView::CopyPreferences(const DocumentView &from) {
   m_ShowSidebar = from.m_ShowSidebar;
+  m_ShowNotes = from.m_ShowNotes;
+  m_NotesHeight = from.m_NotesHeight;
   m_ShowAnnotations = from.m_ShowAnnotations;
   m_Section = from.m_Section;
   SetTwoPages(from.m_TwoPages);
@@ -484,6 +486,7 @@ void DocumentView::Draw() {
     return;
   }
 
+  UpdateSlideChart();
   HandleSlideKeys();
   HandleShapeKeys();
   HandleFlowKeys();
@@ -567,7 +570,12 @@ void DocumentView::Draw() {
     // Page edits restart the sidebar, so they wait until it has drawn.
     HandleSidebarAction(action);
   }
-  DrawPages();
+  ImGui::BeginGroup();
+  const float notes = NotesHeight();
+  DrawPages(notes);
+  if (notes > 0.0f)
+    DrawNotes(notes);
+  ImGui::EndGroup();
   ImGui::EndChild();
 
   DrawStatusBar();
@@ -676,6 +684,14 @@ void DocumentView::DrawStatusBar() {
             AnnotationsShown()))
       ToggleAnnotations();
   }
+  if (HasSpeakerNotes()) {
+    if (left)
+      ImGui::SameLine();
+    left = true;
+    if (Widgets::IconLabelButton(Icons::StickyNote, "Notes",
+                                 m_ShowNotes ? "Hide the speaker notes" : "Show what to say with each slide", m_ShowNotes))
+      m_ShowNotes = !m_ShowNotes;
+  }
   if (!left)
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetFrameHeight()));
   Widgets::SameLineRightAligned(width);
@@ -727,7 +743,7 @@ void DocumentView::DrawStatusBar() {
   ImGui::PopStyleVar();
 }
 
-void DocumentView::DrawPages() {
+void DocumentView::DrawPages(float below) {
   ImGuiIO &io = ImGui::GetIO();
   UpdateText();
 
@@ -777,7 +793,7 @@ void DocumentView::DrawPages() {
   // keyboard navigation would scroll it as well).
   if (WantsTextKeys())
     flags |= ImGuiWindowFlags_NoNav;
-  ImGui::BeginChild("##pages", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None, flags);
+  ImGui::BeginChild("##pages", ImVec2(0.0f, -below), ImGuiChildFlags_None, flags);
   ImGui::PopStyleColor();
 
   ImGuiWindow *window = ImGui::GetCurrentWindow();

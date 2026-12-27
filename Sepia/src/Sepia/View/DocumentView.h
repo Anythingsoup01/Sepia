@@ -19,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 
 namespace Sepia {
@@ -136,6 +137,9 @@ public:
   void RequestFrames();
 
   bool &ShowSidebar() { return m_ShowSidebar; }
+  // A presentation's speaker notes, under its slides.
+  bool &ShowNotes() { return m_ShowNotes; }
+  bool HasSpeakerNotes() const;
   // The sidebar open at the list of every comment and mark.
   void ShowComments();
   ToolbarSection &Section() { return m_Section; }
@@ -367,7 +371,7 @@ private:
   void DrawToolbar();
   void DrawStatusBar(); // Zoom and page number, under the pages
   void DrawEditTools();
-  void DrawPages();
+  void DrawPages(float below); // Leaving that much room under them
   void HandleShortcuts();
 
   // Annotations
@@ -539,6 +543,17 @@ private:
   std::unique_ptr<PageCache> m_Cache;
   PageSidebar m_Sidebar;
   bool m_ShowSidebar = true;
+  // Speaker notes (DocumentViewNotes.cpp): the current slide's, read again
+  // when it's another or the document has changed.
+  bool m_ShowNotes = false;
+  float m_NotesHeight = 0.0f; // 0: not dragged yet
+  std::string m_NotesText;
+  uint32_t m_NotesPage = ~0u;
+  uint64_t m_NotesVersion = 0;
+  bool m_NotesTyped = false; // Since the box was last clicked in
+  int m_NotesBox = 0;        // Another number is another box, without what was typed
+  float NotesHeight() const; // 0 when they're not shown
+  void DrawNotes(float height);
 
   float m_Zoom = 1.0f;
   uint32_t m_CurrentPage = 0;
@@ -661,6 +676,8 @@ private:
   void DrawNewShape(const std::string &outline);
   void AddDrawnShape(const ShapeDrag &drag, bool moved);
   void AddSlidePicture(const std::filesystem::path &file);
+  void AddSlideTable(uint32_t rows, uint32_t columns);
+  void AddSlideChart(DocumentCore::ChartType type);
   std::vector<DocumentCore::SlideShape> DraggedShapes(const ShapeDrag &drag) const;
   static ImVec2 Steadied(ImVec2 from, ImVec2 to);
   void FinishShapeDrag(const ShapeDrag &drag, float scale);
@@ -699,6 +716,10 @@ private:
   // section's table picker, and the Table section.
   std::optional<DocumentCore::TableCell> m_FlowTable;
   void DrawFlowInsertSection();
+  // The pop-ups "##table-grid" and "##chart-types", below the button that
+  // opens them.
+  bool PickTableSize(uint32_t &rows, uint32_t &columns);
+  std::optional<DocumentCore::ChartType> PickChartType();
   void DrawTableSection();
   void FlowTableEdit(DocumentCore::TableEdit what);
   bool FlowTableTab(bool back); // Tab in a table: false if not in one
@@ -720,6 +741,10 @@ private:
   char m_ChartTitle[256] = {};
   void DrawChartTools();
   void DrawChartEditor();
+  void OpenChartEditor();
+  // On slides: the chosen shape's, if it's a chart (page, shape, version).
+  void UpdateSlideChart();
+  std::optional<std::tuple<uint32_t, uint32_t, uint64_t>> m_SlideChart;
   void FlowSetChart(const DocumentCore::ChartData &data);
   bool m_KeepProportions = true;
   void DrawPictureSection();

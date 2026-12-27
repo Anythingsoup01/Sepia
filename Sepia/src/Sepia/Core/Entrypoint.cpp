@@ -293,6 +293,7 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.StartPresenting();
       ImGui::Separator();
       ImGui::MenuItem("Page Sidebar", "F4", &view.ShowSidebar());
+      ImGui::MenuItem("Speaker Notes", nullptr, &view.ShowNotes(), open && view.HasSpeakerNotes());
       if (ImGui::MenuItem("Comments List", nullptr, false, open))
         view.ShowComments();
       // While editing they're always shown.

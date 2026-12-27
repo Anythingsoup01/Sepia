@@ -72,7 +72,7 @@ void DocumentView::DrawToolbar() {
          CanAddItems() || (m_Flow && (HasRichText() || HasSlides()))},
         {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
         {ToolbarSection::Picture, m_FlowChart ? "Chart" : "Picture",
-         m_Flow && m_FlowPicture.has_value() && IsWriting()},
+         m_Flow && (m_FlowPicture.has_value() || (HasSlides() && m_FlowChart)) && IsWriting()},
         {ToolbarSection::Review, "Review", m_Flow && HasReview() && IsWriting()},
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||

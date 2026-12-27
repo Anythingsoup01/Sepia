@@ -375,6 +375,59 @@ void DocumentView::AddSlidePicture(const std::filesystem::path &file) {
     ChooseShapes(page, {index});
 }
 
+void DocumentView::AddSlideTable(uint32_t rows, uint32_t columns) {
+  const uint32_t page = m_CurrentPage;
+  uint32_t index = 0;
+  if (!EditShapes(page, [&](DocumentCore::ISlideShapes &slides, std::string &error) {
+        return slides.AddTable(page, rows, columns, index, error);
+      }))
+    return;
+  // In its first cell, to be filled in.
+  const std::vector<SlideShape> &shapes = ShapesOn(page);
+  if (index >= shapes.size() || !shapes[index].CanFormatText)
+    return;
+  const DocumentCore::TextPosition at = shapes[index].TextStart;
+  m_ShapeChoice.reset();
+  m_FlowCursor = FlowCursor{at, at};
+  FlowCaretChanged();
+  m_Section = ToolbarSection::Table;
+}
+
+void DocumentView::AddSlideChart(DocumentCore::ChartType type) {
+  const uint32_t page = m_CurrentPage;
+  uint32_t index = 0;
+  if (EditShapes(page, [&](DocumentCore::ISlideShapes &slides, std::string &error) {
+        return slides.AddChart(page, type, index, error);
+      })) {
+    ChooseShapes(page, {index});
+    UpdateSlideChart();
+    m_Section = ToolbarSection::Picture;
+  }
+}
+
+void DocumentView::UpdateSlideChart() {
+  if (!HasSlides())
+    return;
+  const std::vector<SlideShape> chosen = ChosenShapes();
+  if (chosen.size() != 1 || chosen[0].Type != SlideShape::Chart || !m_Worker) {
+    m_FlowChart.reset();
+    m_SlideChart.reset();
+    return;
+  }
+  const std::tuple now{m_ShapeChoice->Page, chosen[0].Index, m_ContentVersion};
+  if (m_SlideChart == now)
+    return;
+  m_SlideChart = now;
+  DocumentCore::ChartData data;
+  std::unique_lock pause = m_Worker->Pause();
+  if (SlideShapes()->GetChart(m_ShapeChoice->Page, chosen[0].Index, data)) {
+    std::snprintf(m_ChartTitle, sizeof m_ChartTitle, "%s", data.Title.c_str());
+    m_FlowChart = std::move(data);
+  } else {
+    m_FlowChart.reset(); // A newer kind that can only be looked at
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Dragging
 
@@ -570,6 +623,11 @@ bool DocumentView::HandleShapeInput(const std::optional<PagePoint> &under, float
   ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
   if (clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ShapesOn(under->Page)[item].CanType) {
     TypeInShape(under->Page, item);
+  } else if (clicked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+             ShapesOn(under->Page)[item].Type == SlideShape::Chart) {
+    ChooseShapes(under->Page, {item});
+    UpdateSlideChart();
+    OpenChartEditor();
   } else if (clicked && io.KeyShift) {
     std::vector<uint32_t> items;
     if (m_ShapeChoice && m_ShapeChoice->Page == under->Page)
@@ -811,6 +869,16 @@ void DocumentView::DrawSlideInsertSection() {
   ImGui::SameLine();
   if (Widgets::IconLabelButton(Icons::Image, "Picture", "Put a picture from a file on this slide", false, ready))
     m_PictureRequested = true;
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::Table, "Table", "A table on this slide: pick how many rows and columns", false, ready))
+    ImGui::OpenPopup("##table-grid");
+  if (uint32_t rows = 0, columns = 0; PickTableSize(rows, columns))
+    AddSlideTable(rows, columns);
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::ChartColumn, "Chart", "A chart on this slide, with data to change", false, ready))
+    ImGui::OpenPopup("##chart-types");
+  if (const std::optional<DocumentCore::ChartType> type = PickChartType())
+    AddSlideChart(*type);
   ImGui::SameLine();
   const bool drawing = !m_NewShape.empty() && m_NewShape != "text";
   if (Widgets::IconLabelButton(Icons::Shapes, "Shape",
