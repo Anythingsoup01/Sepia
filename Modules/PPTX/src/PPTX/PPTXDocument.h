@@ -114,6 +114,14 @@ public:
   // say (it's what they were made from).
   std::optional<std::string> EditedSlide(uint32_t index) const;
   void SetEditedSlide(uint32_t index, std::optional<std::string> bytes, bool parsed);
+  // The same for any part, once every part that's to change is set:
+  // Reload reads which slides there are again.
+  std::optional<std::string> EditedPart(const std::string &part) const;
+  void SetEditedPart(const std::string &part, std::optional<std::string> bytes);
+  void Reload();
+  const std::string &SlidePart(uint32_t index) const { return m_Slides[index].Part; }
+  // Its relationship's id in the presentation ("rId2").
+  const std::string &SlideId(uint32_t index) const { return m_Slides[index].Id; }
   // The kept XML forgotten, and read again from what was last set.
   void ForgetSlide(uint32_t index);
 
@@ -138,11 +146,15 @@ protected:
   };
   struct Slide {
     std::string Part;
+    std::string Id;  // The relationship that says so
     int Layout = -2; // -2: not looked up yet; -1: none
     // Read once, and again when the slide is changed.
     std::optional<std::string> Title;
     std::optional<std::vector<DocumentCore::PageLink>> Links;
   };
+
+  // The slides m_Presentation lists.
+  std::vector<Slide> ReadSlides() const;
 
   // A slide's parsed document, kept among the few most recently used.
   xmlDoc *SlideDoc(uint32_t index);

@@ -58,7 +58,8 @@ void PageSidebar::Select(uint32_t page) {
   m_Anchor = page;
 }
 
-void PageSidebar::DrawPageMenu(uint32_t page, SidebarAction &action) {
+void PageSidebar::DrawPageMenu(uint32_t page, bool slides,
+                               SidebarAction &action) {
   if (!ImGui::BeginPopupContextItem("##page-menu"))
     return;
   // The menu acts on the selection; right clicking outside it selects the
@@ -66,8 +67,29 @@ void PageSidebar::DrawPageMenu(uint32_t page, SidebarAction &action) {
   if (ImGui::IsWindowAppearing() && !m_Selected[page])
     Select(page);
   size_t count = GetSelection().size();
-  const char *pages = count == 1 ? "Page" : "Pages";
+  const char *pages = slides ? (count == 1 ? "Slide" : "Slides")
+                             : (count == 1 ? "Page" : "Pages");
 
+  if (slides) {
+    char label[48];
+    if (ImGui::MenuItem("New Slide", "Ctrl+M"))
+      action = {SidebarAction::InsertSlide, GetSelection().back() + 1};
+    std::snprintf(label, sizeof(label), "Duplicate %zu %s", count, pages);
+    if (ImGui::MenuItem(label, "Ctrl+D"))
+      action = {SidebarAction::Duplicate, page};
+    std::snprintf(label, sizeof(label), "Delete %zu %s", count, pages);
+    if (ImGui::MenuItem(label, "Delete", false, count < m_Selected.size()))
+      action = {SidebarAction::Delete, page};
+    ImGui::Separator();
+    std::snprintf(label, sizeof(label), "Extract %zu %s...", count, pages);
+    if (ImGui::MenuItem(label))
+      action = {SidebarAction::Extract, page};
+    if (ImGui::MenuItem("Split Before Selected Slides...", nullptr, false,
+                        GetSelection().back() > 0))
+      action = {SidebarAction::Split, page};
+    ImGui::EndPopup();
+    return;
+  }
   if (ImGui::MenuItem("Rotate Left"))
     action = {SidebarAction::RotateLeft, page};
   if (ImGui::MenuItem("Rotate Right"))
@@ -99,8 +121,9 @@ const PageCacheStats *PageSidebar::GetCacheStats() const {
 }
 
 SidebarAction PageSidebar::Draw(float defaultWidth, uint32_t currentPage,
-                                bool editing) {
+                                bool editing, bool slides) {
   SidebarAction action;
+  m_Clicked = false;
   if (!m_Cache || !m_Layout || m_Layout->IsEmpty())
     return action;
   if (!editing)
@@ -136,6 +159,9 @@ SidebarAction PageSidebar::Draw(float defaultWidth, uint32_t currentPage,
                     ImGuiChildFlags_ResizeX, ImGuiWindowFlags_NoScrollbar);
   ImGui::PopStyleColor();
 
+  m_Clicked = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+              (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+               ImGui::IsMouseClicked(ImGuiMouseButton_Right));
   ImGuiWindow *window = ImGui::GetCurrentWindow();
   m_InnerWidth = window->InnerRect.GetWidth();
   m_ViewHeight = window->InnerRect.GetHeight();
@@ -185,7 +211,7 @@ SidebarAction PageSidebar::Draw(float defaultWidth, uint32_t currentPage,
     bool hovered = ImGui::IsItemHovered();
 
     if (editing) {
-      DrawPageMenu(page, action);
+      DrawPageMenu(page, slides, action);
 
       // Dragging moves the selection, or this page if it isn't selected.
       if (ImGui::BeginDragDropSource()) {
@@ -193,7 +219,8 @@ SidebarAction PageSidebar::Draw(float defaultWidth, uint32_t currentPage,
           Select(page);
         ImGui::SetDragDropPayload(PagesPayload, nullptr, 0);
         size_t count = GetSelection().size();
-        ImGui::Text("Move %zu page%s", count, count == 1 ? "" : "s");
+        ImGui::Text("Move %zu %s%s", count, slides ? "slide" : "page",
+                    count == 1 ? "" : "s");
         ImGui::EndDragDropSource();
       }
       // Dropped on the top half goes before this page, the bottom half after.

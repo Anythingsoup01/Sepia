@@ -18,6 +18,8 @@ struct SidebarAction {
     RotateRight, // The selected pages
     InsertBlank, // Page: insert before this index
     InsertFile,  // Page: insert before this index
+    InsertSlide, // Page: insert before this index
+    Duplicate,   // The selected pages
     Move,        // The selected pages, to before index Page
     Extract,     // The selected pages, to a new file
     Split,       // The document, before each selected page
@@ -49,7 +51,12 @@ public:
 
   // Draws the panel as a child window of the given starting width, which the
   // user can drag to resize.
-  SidebarAction Draw(float defaultWidth, uint32_t currentPage, bool editing);
+  // slides says the pages are a presentation's: called slides, made from
+  // layouts and copied, but not rotated.
+  SidebarAction Draw(float defaultWidth, uint32_t currentPage, bool editing,
+                     bool slides = false);
+  // Whether it was clicked in this frame.
+  bool WasClicked() const { return m_Clicked; }
 
   // The selected pages, in order; empty outside edit mode.
   std::vector<uint32_t> GetSelection() const;
@@ -60,7 +67,7 @@ public:
 
 private:
   void Select(uint32_t page); // Click: only this page
-  void DrawPageMenu(uint32_t page, SidebarAction &action);
+  void DrawPageMenu(uint32_t page, bool slides, SidebarAction &action);
 
 private:
   const PageLayout *m_Layout = nullptr;
@@ -74,6 +81,7 @@ private:
   float m_InnerWidth = 0.0f;
   float m_ScrollY = 0.0f;
   float m_ViewHeight = 0.0f;
+  bool m_Clicked = false;
 };
 
 } // namespace Sepia

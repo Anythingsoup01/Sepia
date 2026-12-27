@@ -545,8 +545,9 @@ bool SlideText::Finish(const std::vector<uint32_t> &slides, bool typing, bool jo
   }
   Undone &step = m_Undo.back();
   for (uint32_t slide : slides) {
-    if (!step.Slides.count(slide))
-      step.Slides[slide] = m_Slides.EditedSlide(slide);
+    const std::string &part = m_Slides.SlidePart(slide);
+    if (!step.Was.count(part))
+      step.Was[part] = m_Slides.EditedSlide(slide);
     xmlDoc *doc = m_Slides.SlideXml(slide);
     m_Slides.SetEditedSlide(slide, doc ? Serialize(doc) : std::string(), true);
     Forget(slide);
@@ -560,14 +561,49 @@ bool SlideText::Finish(const std::vector<uint32_t> &slides, bool typing, bool jo
 }
 
 void SlideText::Swap(Undone &step) {
-  for (auto &[slide, bytes] : step.Slides) {
-    std::optional<std::string> now = m_Slides.EditedSlide(slide);
-    m_Slides.SetEditedSlide(slide, std::move(bytes), false);
-    bytes = std::move(now);
-    Forget(slide);
-    Recount(slide);
+  if (step.Deck) {
+    Exchange(step.Was);
+  } else {
+    for (uint32_t slide = 0; slide < m_Slides.GetPageCount(); ++slide) {
+      auto it = step.Was.find(m_Slides.SlidePart(slide));
+      if (it == step.Was.end())
+        continue;
+      std::optional<std::string> now = m_Slides.EditedSlide(slide);
+      m_Slides.SetEditedSlide(slide, std::move(it->second), false);
+      it->second = std::move(now);
+      Forget(slide);
+      Recount(slide);
+    }
   }
   std::swap(m_State, step.State);
+  m_Typing = false;
+}
+
+void SlideText::Exchange(Parts &parts) {
+  for (auto &[part, bytes] : parts) {
+    std::optional<std::string> now = m_Slides.EditedPart(part);
+    m_Slides.SetEditedPart(part, std::move(bytes));
+    bytes = std::move(now);
+    m_Counts.erase(part);
+  }
+  m_Slides.Reload();
+  m_Indexes.clear();
+  m_Views.clear();
+  CountAll();
+}
+
+void SlideText::ChangeParts(Parts parts) {
+  Exchange(parts);
+  Undone step;
+  step.Was = std::move(parts);
+  step.Deck = true;
+  step.State = m_State;
+  m_Undo.push_back(std::move(step));
+  if (m_Undo.size() > MaxSteps)
+    m_Undo.erase(m_Undo.begin());
+  ++m_StepCount;
+  m_State = m_NextState++;
+  m_Redo.clear();
   m_Typing = false;
 }
 
@@ -613,7 +649,7 @@ bool SlideText::Replace(Position from, Position to, const std::string &given, bo
   const uint32_t body = IndexOf(slide).Body[from.Paragraph - m_Starts[slide]];
   const Fitting before = FitOf(slide, body);
   const bool join = typing && m_Typing && !m_Undo.empty() && m_Undo.back().Typing &&
-                    m_Undo.back().Slides.count(slide) && (m_TypingAt == from || m_TypingAt == to);
+                    m_Undo.back().Was.count(m_Slides.SlidePart(slide)) && (m_TypingAt == from || m_TypingAt == to);
 
   Paragraph p{Element(from.Paragraph), slide};
   const Look look = LookAt(p, from.Offset, from != to);

@@ -205,6 +205,17 @@ public:
   void RotatePages(int degrees); // Clockwise, a multiple of 90
   void DeletePages();
   void InsertBlankPage(uint32_t before);
+  // A presentation's: its pages are slides, which are made from a layout,
+  // can be copied, and don't rotate. Both go after the selected ones, or
+  // the current one.
+  bool HasSlides() const {
+    return (m_EditFeatures & DocumentCore::EditFeature_Slides) != 0;
+  }
+  void InsertSlide(uint32_t before, int layout = -1); // -1: the usual one there
+  void NewSlide(int layout = -1);
+  void DuplicatePages();
+  // The layouts a new slide can have, by name; one chosen in a menu of them.
+  void DrawLayoutMenu();
   void InsertPagesFromFile(uint32_t before); // Asks for the file
 
   // Extracting, splitting and exporting (DocumentViewExport.cpp). Extract
@@ -596,9 +607,12 @@ private:
   // Text on slides (EditFeature_Slides: a presentation): line breaks and
   // list levels, and prompts where a slide's boxes are empty. The prompts
   // are read again after every change.
-  bool HasSlides() const {
-    return (m_EditFeatures & DocumentCore::EditFeature_Slides) != 0;
-  }
+  void HandleSlideKeys();
+  void DrawNewSlideButton();
+  // After an edit to which slides there are: the caret goes, as positions
+  // are counted through the whole presentation.
+  void SlidesMoved();
+  std::vector<std::string> m_SlideLayouts; // As the open menu lists them
   void DrawFlowPrompts(ImDrawList *drawList, float scale);
   std::map<uint32_t, std::vector<DocumentCore::FlowPrompt>> m_FlowPrompts;
   uint64_t m_FlowPromptsVersion = 0;

@@ -118,7 +118,8 @@ public:
 //     tracked changes and tables of contents in flowing text;
 //     IFlowText::ReplaceAll
 // 19: EditFeature_Slides, IFlowText::GetPrompts: text on slides
-#define DOCUMENT_MODULE_API_VERSION 19
+// 20: DuplicatePages, GetSlideLayouts and InsertSlide
+#define DOCUMENT_MODULE_API_VERSION 20
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

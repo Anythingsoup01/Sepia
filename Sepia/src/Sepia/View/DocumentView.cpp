@@ -479,6 +479,7 @@ void DocumentView::Draw() {
     return;
   }
 
+  HandleSlideKeys();
   HandleFlowKeys();
   HandleShortcuts();
   HandleTextShortcuts();
@@ -514,7 +515,7 @@ void DocumentView::Draw() {
         const char *Label;
         bool Shown;
       };
-      const TabInfo tabs[] = {{SidebarTab::Pages, "Pages", true},
+      const TabInfo tabs[] = {{SidebarTab::Pages, HasSlides() ? "Slides" : "Pages", true},
                               {SidebarTab::Contents, "Contents", contents},
                               {SidebarTab::Comments, "Comments", comments}};
       // Narrower padding when all three must fit in the sidebar.
@@ -542,7 +543,16 @@ void DocumentView::Draw() {
     else if (m_SidebarTab == SidebarTab::Comments)
       DrawCommentsList(SidebarWidth);
     else
-      action = m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages());
+      action = m_Sidebar.Draw(SidebarWidth, m_CurrentPage, CanEditPages(),
+                              HasSlides());
+    // Slides are what keys act on after choosing them, not the text.
+    if (HasSlides() && m_SidebarTab == SidebarTab::Pages &&
+        m_Sidebar.WasClicked() && m_FlowCursor) {
+      m_FlowCursor.reset();
+      FlowCaretChanged();
+    }
+    if (HasSlides() && m_FlowCursor && action.Type == SidebarAction::Delete)
+      action = {}; // The key, while typing
     ImGui::EndGroup();
     ImGui::SameLine(0.0f, 0.0f);
     // Page edits restart the sidebar, so they wait until it has drawn.
@@ -629,7 +639,7 @@ void DocumentView::DrawStatusBar() {
                       style.ItemSpacing.x * 3.0f + buttonWidth("Fit Width") +
                       buttonWidth("100%") +
                       sliderWidth + percentWidth + pageGap +
-                      ImGui::CalcTextSize("Page").x + pageWidth +
+                      ImGui::CalcTextSize(HasSlides() ? "Slide" : "Page").x + pageWidth +
                       ImGui::CalcTextSize(pageCount).x +
                       style.ItemSpacing.x * 5.0f;
 
@@ -694,7 +704,7 @@ void DocumentView::DrawStatusBar() {
                       0.0f));
 
   ImGui::SameLine(0.0f, pageGap);
-  ImGui::TextUnformatted("Page");
+  ImGui::TextUnformatted(HasSlides() ? "Slide" : "Page");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(pageWidth);
   int pageNumber = static_cast<int>(m_CurrentPage) + 1;
@@ -945,13 +955,15 @@ void DocumentView::Undo() {
           [](DocumentCore::IEditableDocument &document, std::string &error) {
             return document.Undo(error);
           },
-          kind == AnnotationStore::StepKind::Content)) {
+          kind == AnnotationStore::StepKind::Content || HasSlides())) {
     // The two histories no longer line up; neither can be trusted.
     m_Annotations.ClearHistory();
     return;
   }
   m_Annotations.Undo();
   ForgetMissingSelection();
+  if (HasSlides() && kind == AnnotationStore::StepKind::Pages)
+    m_FlowCursor.reset();
   if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
     RelocateKept();
     FlowCaretChanged();
@@ -969,12 +981,14 @@ void DocumentView::Redo() {
           [](DocumentCore::IEditableDocument &document, std::string &error) {
             return document.Redo(error);
           },
-          kind == AnnotationStore::StepKind::Content)) {
+          kind == AnnotationStore::StepKind::Content || HasSlides())) {
     m_Annotations.ClearHistory();
     return;
   }
   m_Annotations.Redo();
   ForgetMissingSelection();
+  if (HasSlides() && kind == AnnotationStore::StepKind::Pages)
+    m_FlowCursor.reset();
   if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
     RelocateKept();
     FlowCaretChanged();
@@ -1116,6 +1130,9 @@ bool DocumentView::CanEditPages() const {
 }
 
 std::vector<uint32_t> DocumentView::GetTargetPages() const {
+  // The slide being typed on; choosing slides in the list ends typing.
+  if (HasSlides() && m_FlowCursor && m_FlowCaretValid)
+    return {m_FlowCaretPage};
   std::vector<uint32_t> pages = m_Sidebar.GetSelection();
   if (pages.empty() && HasDocument())
     pages.push_back(m_CurrentPage);
@@ -1123,7 +1140,7 @@ std::vector<uint32_t> DocumentView::GetTargetPages() const {
 }
 
 void DocumentView::RotatePages(int degrees) {
-  if (!CanEditPages())
+  if (!CanEditPages() || HasSlides())
     return;
   std::vector<uint32_t> pages = GetTargetPages();
   // Annotations turn with their pages, from the sizes before turning.
@@ -1147,10 +1164,113 @@ void DocumentView::DeletePages() {
   if (EditDocument([&](DocumentCore::IEditableDocument &document,
                        std::string &error) {
         return document.DeletePages(pages, map, error);
-      })) {
+      }, HasSlides())) {
     m_Annotations.PagesMoved(map);
     ForgetMissingSelection();
+    if (HasSlides()) {
+      SlidesMoved();
+      // What's now where the first one was, chosen: Delete again goes on.
+      const uint32_t next = std::min(pages.front(), GetPageCount() - 1);
+      m_Sidebar.SetSelection({next});
+      GoToPage(next);
+    }
   }
+}
+
+void DocumentView::SlidesMoved() {
+  m_FlowCursor.reset();
+  FlowCaretChanged();
+}
+
+void DocumentView::DuplicatePages() {
+  if (!CanEditPages() || !HasDocument())
+    return;
+  std::vector<uint32_t> pages = GetTargetPages();
+  DocumentCore::PageMap map;
+  if (EditDocument([&](DocumentCore::IEditableDocument &document,
+                       std::string &error) {
+        return document.DuplicatePages(pages, map, error);
+      }, HasSlides())) {
+    m_Annotations.PagesMoved(map);
+    if (HasSlides())
+      SlidesMoved();
+    // The copies, after the last of them.
+    std::vector<uint32_t> copies;
+    for (size_t i = 0; i < pages.size(); ++i)
+      copies.push_back(pages.back() + 1 + static_cast<uint32_t>(i));
+    m_Sidebar.SetSelection(copies);
+    GoToPage(copies.front());
+  }
+}
+
+void DocumentView::InsertSlide(uint32_t before, int layout) {
+  if (!CanEditPages() || !HasSlides() || !HasDocument())
+    return;
+  before = std::min(before, GetPageCount());
+  DocumentCore::PageMap map;
+  if (!EditDocument([&](DocumentCore::IEditableDocument &document,
+                        std::string &error) {
+        return document.InsertSlide(before, layout, map, error);
+      }, true))
+    return;
+  m_Annotations.PagesMoved(map);
+  SlidesMoved();
+  m_Sidebar.SetSelection({before});
+  GoToPage(before);
+  // Ready to type its title: the caret in its first empty box.
+  if (!IsWriting())
+    return;
+  DocumentCore::TextPosition at;
+  bool found = false;
+  {
+    std::unique_lock pause = m_Worker->Pause();
+    std::vector<DocumentCore::FlowPrompt> prompts;
+    m_Flow->GetPrompts(before, prompts);
+    found = !prompts.empty() &&
+            m_Flow->PositionAt(before,
+                               {(prompts[0].Box.X0 + prompts[0].Box.X1) * 0.5f,
+                                (prompts[0].Box.Y0 + prompts[0].Box.Y1) * 0.5f},
+                               at);
+  }
+  if (found) {
+    m_FlowCursor = FlowCursor{at, at};
+    FlowCaretChanged();
+  }
+}
+
+void DocumentView::NewSlide(int layout) {
+  if (std::vector<uint32_t> pages = GetTargetPages(); !pages.empty())
+    InsertSlide(pages.back() + 1, layout);
+}
+
+void DocumentView::DrawLayoutMenu() {
+  if (!HasSlides() || !m_Worker)
+    return;
+  if (ImGui::IsWindowAppearing()) {
+    std::vector<uint32_t> pages = GetTargetPages();
+    std::unique_lock pause = m_Worker->Pause();
+    m_SlideLayouts = m_Editable->GetSlideLayouts(pages.empty() ? 0 : pages.back() + 1);
+  }
+  int chosen = -1;
+  for (size_t i = 0; i < m_SlideLayouts.size(); ++i) {
+    ImGui::PushID(static_cast<int>(i));
+    if (ImGui::MenuItem(m_SlideLayouts[i].c_str()))
+      chosen = static_cast<int>(i);
+    ImGui::PopID();
+  }
+  if (chosen >= 0)
+    NewSlide(chosen);
+}
+
+// While typing on a slide or not; the layer's shortcuts are the rest.
+void DocumentView::HandleSlideKeys() {
+  if (!HasSlides() || !CanEditPages() || m_EditorOpen ||
+      ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+    return;
+  if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_M, ImGuiInputFlags_RouteGlobal))
+    NewSlide();
+  else if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal))
+    DuplicatePages();
 }
 
 void DocumentView::MovePages(const std::vector<uint32_t> &pages,
@@ -1166,8 +1286,10 @@ void DocumentView::MovePages(const std::vector<uint32_t> &pages,
   if (EditDocument([&](DocumentCore::IEditableDocument &document,
                        std::string &error) {
         return document.MovePages(pages, before, map, error);
-      })) {
+      }, HasSlides())) {
     m_Annotations.PagesMoved(map);
+    if (HasSlides())
+      SlidesMoved();
     // The moved pages stay selected, and in sight.
     std::vector<uint32_t> moved;
     for (uint32_t page : pages)
@@ -1258,6 +1380,12 @@ void DocumentView::HandleSidebarAction(const SidebarAction &action) {
     break;
   case SidebarAction::InsertFile:
     InsertPagesFromFile(action.Page);
+    break;
+  case SidebarAction::InsertSlide:
+    InsertSlide(action.Page);
+    break;
+  case SidebarAction::Duplicate:
+    DuplicatePages();
     break;
   case SidebarAction::Extract:
     ExtractPages();

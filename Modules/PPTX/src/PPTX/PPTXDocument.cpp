@@ -133,15 +133,7 @@ bool PPTXDocument::Load(const std::filesystem::path &path, OpenError &error, std
       m_Height = Emu(cy);
     }
   }
-  const DOCX::Relationships &rels = m_Package.RelationshipsOf(m_Package.MainPart());
-  for (const xmlNode *id = Child(Child(root, Ns::P, "sldIdLst"), Ns::P, "sldId"); id;
-       id = DOCX::Next(id, Ns::P, "sldId")) {
-    auto rid = DOCX::Attr(id, Ns::R, "id");
-    auto it = rid ? rels.find(*rid) : rels.end();
-    if (it == rels.end() || it->second.External || !m_Package.Files().Has(it->second.Target))
-      continue;
-    m_Slides.push_back({it->second.Target});
-  }
+  m_Slides = ReadSlides();
   m_TableStyles = ParsePart(m_Package, m_Package.Related(m_Package.MainPart(), "tableStyles"));
   if (m_Slides.empty()) {
     error = OpenError::InvalidFormat;
@@ -152,6 +144,25 @@ bool PPTXDocument::Load(const std::filesystem::path &path, OpenError &error, std
   malloc_trim(0);
 #endif
   return true;
+}
+
+std::vector<PPTXDocument::Slide> PPTXDocument::ReadSlides() const {
+  std::vector<Slide> slides;
+  const xmlNode *root = xmlDocGetRootElement(m_Presentation);
+  const DOCX::Relationships &rels = m_Package.RelationshipsOf(m_Package.MainPart());
+  for (const xmlNode *id = Child(Child(root, Ns::P, "sldIdLst"), Ns::P, "sldId"); id;
+       id = DOCX::Next(id, Ns::P, "sldId")) {
+    auto rid = DOCX::Attr(id, Ns::R, "id");
+    auto it = rid ? rels.find(*rid) : rels.end();
+    if (it == rels.end() || it->second.External ||
+        (!m_Package.Files().Has(it->second.Target) && !m_Package.Added().count(it->second.Target)))
+      continue;
+    Slide slide;
+    slide.Part = it->second.Target;
+    slide.Id = *rid;
+    slides.push_back(std::move(slide));
+  }
+  return slides;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,9 +428,32 @@ void PPTXDocument::LayOutText(uint32_t index, std::vector<LaidBody> &out) {
 }
 
 std::optional<std::string> PPTXDocument::EditedSlide(uint32_t index) const {
+  return EditedPart(m_Slides[index].Part);
+}
+
+std::optional<std::string> PPTXDocument::EditedPart(const std::string &part) const {
   const auto &added = m_Package.Added();
-  auto it = added.find(m_Slides[index].Part);
+  auto it = added.find(part);
   return it == added.end() ? std::nullopt : std::optional<std::string>(it->second);
+}
+
+void PPTXDocument::SetEditedPart(const std::string &part, std::optional<std::string> bytes) {
+  if (bytes)
+    m_Package.Add(part, std::move(*bytes));
+  else
+    m_Package.Remove(part);
+}
+
+void PPTXDocument::Reload() {
+  m_Package.ForgetRelationships();
+  if (xmlDoc *doc = ParsePart(m_Package, m_Package.MainPart())) {
+    xmlFreeDoc(m_Presentation);
+    m_Presentation = doc;
+  }
+  for (auto &[index, doc] : m_SlideDocs)
+    xmlFreeDoc(doc);
+  m_SlideDocs.clear();
+  m_Slides = ReadSlides();
 }
 
 void PPTXDocument::SetEditedSlide(uint32_t index, std::optional<std::string> bytes, bool parsed) {

@@ -21,8 +21,9 @@ namespace PPTXEdit {
 //
 // Edits change the slide's XML in place, so whatever Sepia doesn't know
 // about stays as it was, and the slide's new bytes are given to the
-// document to draw and save from. Undo puts the bytes of the slides a step
-// changed back.
+// document to draw and save from. Undo puts the bytes of the parts a step
+// changed back. Changes to which slides there are (SlideDeck's) are steps
+// in the same history.
 //
 // SlideText.cpp finds positions and moves the caret; SlideEdit.cpp makes
 // the changes, and undoes them.
@@ -66,6 +67,14 @@ public:
     return BooksOnly(error);
   }
 
+  // Parts of the presentation changed, as one step: which slides there are.
+  // Nothing for a part means it's as it was in the file, or isn't there.
+  using Parts = std::map<std::string, std::optional<std::string>>;
+  void ChangeParts(Parts parts);
+  // Puts parts in place of what's there, which parts has afterwards;
+  // twice changes nothing. Not a step.
+  void Exchange(Parts &parts);
+
   uint64_t GetStepCount() const override { return m_StepCount; }
 
   bool CanUndo() const { return !m_Undo.empty(); }
@@ -105,6 +114,7 @@ private:
   const View &ViewOf(uint32_t slide);
   void Forget(uint32_t slide); // Its index and layout, after a change
   void Recount(uint32_t slide);
+  void CountAll();
 
   uint32_t Total() const { return m_Starts.back(); }
   uint32_t SlideOf(uint32_t paragraph) const;
@@ -126,7 +136,8 @@ private:
   // Changing (SlideEdit.cpp)
 
   struct Undone {
-    std::map<uint32_t, std::optional<std::string>> Slides; // What each was
+    Parts Was;           // What each part it changed was
+    bool Deck = false;   // Which slides there are changed
     uint64_t State = 0; // The document's state on the step's other side
     bool Typing = false;
   };
@@ -151,6 +162,7 @@ private:
 
   PPTX::PPTXDocument &m_Slides;
   std::vector<uint32_t> m_Starts; // By slide: its first paragraph; one more at the end
+  std::map<std::string, uint32_t> m_Counts; // Slides' paragraphs, by part
   std::list<Index> m_Indexes;     // Most recent first
   std::list<View> m_Views;
 

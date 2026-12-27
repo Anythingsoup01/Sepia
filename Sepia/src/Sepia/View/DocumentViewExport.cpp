@@ -94,14 +94,15 @@ void DocumentView::DrawExtractDialog() {
   std::vector<uint32_t> pages = GetTargetPages();
   std::sort(pages.begin(), pages.end());
   const bool run = pages.back() - pages.front() + 1 == pages.size();
+  const std::string word = HasSlides() ? "slide" : "page";
   std::string name = m_Name;
   if (pages.size() == 1)
-    name += "-page-" + std::to_string(pages.front() + 1);
+    name += "-" + word + "-" + std::to_string(pages.front() + 1);
   else if (run)
-    name += "-pages-" + std::to_string(pages.front() + 1) + "-" +
+    name += "-" + word + "s-" + std::to_string(pages.front() + 1) + "-" +
             std::to_string(pages.back() + 1);
   else
-    name += "-pages";
+    name += "-" + word + "s";
   std::string extension = m_Format.Extensions.substr(0, m_Format.Extensions.find(','));
   std::string error;
   std::optional<fs::path> chosen = FileDialog::Save(
@@ -124,9 +125,9 @@ void DocumentView::DrawExtractDialog() {
     return;
   }
   m_EditError.clear();
-  m_Status = (pages.size() == 1 ? "Saved page " + DescribePages(pages)
+  m_Status = (pages.size() == 1 ? "Saved " + word + " " + DescribePages(pages)
                                 : "Saved " + std::to_string(pages.size()) +
-                                      " pages") +
+                                      " " + word + "s") +
              " as " + path.filename().string();
 }
 
@@ -165,7 +166,9 @@ void DocumentView::DrawSplitDialog() {
     return;
   const float font = ImGui::GetFontSize();
 
-  ImGui::Text("Split %s (%u pages) into several files.", m_Name.c_str(), count);
+  const char *one = HasSlides() ? "slide" : "page";
+  const char *many = HasSlides() ? "slides" : "pages";
+  ImGui::Text("Split %s (%u %s) into several files.", m_Name.c_str(), count, many);
   ImGui::TextDisabled("The document itself isn't changed.");
   ImGui::Spacing();
 
@@ -177,15 +180,15 @@ void DocumentView::DrawSplitDialog() {
     type = SplitSettings::EveryN;
   m_Split.Every = std::clamp(m_Split.Every, 1, static_cast<int>(std::max(count, 1u)));
   ImGui::SameLine();
-  ImGui::TextUnformatted(m_Split.Every == 1 ? "page" : "pages");
+  ImGui::TextUnformatted(m_Split.Every == 1 ? one : many);
   ImGui::BeginDisabled(starts.empty());
-  ImGui::RadioButton("Before each selected page", &type,
+  ImGui::RadioButton((std::string("Before each selected ") + one).c_str(), &type,
                      SplitSettings::AtSelection);
   ImGui::EndDisabled();
   if (starts.empty())
-    ImGui::SetItemTooltip("Select pages in the page list first: each starts a "
-                          "new file");
-  ImGui::RadioButton("Into single pages", &type, SplitSettings::SinglePages);
+    ImGui::SetItemTooltip("Select %s in the %s list first: each starts a new file",
+                          many, one);
+  ImGui::RadioButton((std::string("Into single ") + many).c_str(), &type, SplitSettings::SinglePages);
   m_Split.Type = static_cast<SplitSettings::Kind>(type);
   if (m_Split.Type == SplitSettings::AtSelection && starts.empty())
     m_Split.Type = SplitSettings::EveryN;
@@ -267,7 +270,7 @@ void DocumentView::DrawSplitDialog() {
   ImGui::Spacing();
   ImGui::TextDisabled("Makes %zu files:", files.size());
   for (size_t i = 0; i < files.size() && i < 5; ++i)
-    ImGui::BulletText("%s   pages %s", files[i].Path.filename().string().c_str(),
+    ImGui::BulletText("%s   %s %s", files[i].Path.filename().string().c_str(), many,
                       DescribePages(files[i].Pages).c_str());
   if (files.size() > 5)
     ImGui::BulletText("... and %zu more", files.size() - 5);

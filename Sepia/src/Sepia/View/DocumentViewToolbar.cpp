@@ -76,7 +76,7 @@ void DocumentView::DrawToolbar() {
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
-        {ToolbarSection::Pages, "Pages", CanEditPages()},
+        {ToolbarSection::Pages, HasSlides() ? "Slides" : "Pages", CanEditPages()},
         {ToolbarSection::Redact, "Redact", HasTool(EditTool::RedactArea)},
     };
     // One that isn't offered (another kind of document) falls back to Home.
@@ -204,6 +204,10 @@ void DocumentView::DrawHomeSection() {
     }
     if (!first)
       Widgets::Separator();
+    if (HasSlides()) {
+      DrawNewSlideButton();
+      Widgets::Separator();
+    }
     DrawFlowToolbar();
     return;
   }
@@ -366,7 +370,52 @@ void DocumentView::DrawCommentSection() {
 }
 
 // Pages: on the pages selected in the sidebar, or the current page.
+// New Slide, and an arrow for a menu of layouts.
+void DocumentView::DrawNewSlideButton() {
+  if (Widgets::IconLabelButton(Icons::SquarePlus, "New Slide",
+                               "A new slide after this one, ready to type its "
+                               "title (Ctrl+M)"))
+    NewSlide();
+  ImGui::SameLine(0.0f, 0.0f);
+  if (Widgets::IconButton(Icons::ChevronDown, "Choose the new slide's layout"))
+    ImGui::OpenPopup("##slide-layouts");
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f),
+                          ImGuiCond_Appearing);
+  if (ImGui::BeginPopup("##slide-layouts")) {
+    DrawLayoutMenu();
+    ImGui::EndPopup();
+  }
+}
+
 void DocumentView::DrawPagesSection() {
+  if (HasSlides()) {
+    DrawNewSlideButton();
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::CopyPlus, "Duplicate",
+                                 "Copy the selected slides (Ctrl+D)"))
+      DuplicatePages();
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::Trash2, "Delete",
+                                 "Delete the selected slides", false,
+                                 GetTargetPages().size() < GetPageCount()))
+      DeletePages();
+    Widgets::Separator();
+    if (Widgets::IconLabelButton(Icons::FileUp, "Extract",
+                                 "Save the selected slides as a new presentation"))
+      ExtractPages();
+    ImGui::SameLine();
+    if (Widgets::IconLabelButton(Icons::Scissors, "Split",
+                                 "Split the presentation into several files: every "
+                                 "few slides, or before each selected slide"))
+      OpenSplit();
+    Widgets::Separator();
+    if (Widgets::IconLabelButton(Icons::PanelLeft, "Slide List",
+                                 "Show or hide the slide list, to select slides "
+                                 "and drag them into a new order (F4)",
+                                 m_ShowSidebar))
+      m_ShowSidebar = !m_ShowSidebar;
+    return;
+  }
   if (Widgets::IconLabelButton(Icons::RotateCcw, "Rotate Left",
                                "Rotate the selected pages a quarter turn left"))
     RotatePages(-90);

@@ -4,6 +4,7 @@
 #include "DocumentCore/Module.h"
 #include "DocumentCore/Zip.h"
 #include "PPTX/PPTXDocument.h"
+#include "PPTXEdit/SlideDeck.h"
 #include "PPTXEdit/SlideText.h"
 
 #include <filesystem>
@@ -14,8 +15,9 @@ namespace PPTXEdit {
 
 // A presentation opened for editing. It is drawn by the view module's
 // PPTXDocument, compiled in. The text on its slides can be changed
-// (SlideText); slides and shapes themselves can't yet. Saving writes the
-// slides that were changed, and copies every other part as it is stored.
+// (SlideText), and which slides there are (SlideDeck); shapes themselves
+// can't yet. Saving writes the parts that were changed, and copies every
+// other one as it is stored.
 class PPTXEditDocument : public DocumentCore::IEditableDocument {
 public:
   static std::unique_ptr<PPTXEditDocument> Open(const std::filesystem::path &path,
@@ -45,33 +47,42 @@ public:
   }
 
   uint32_t GetEditFeatures() const override {
-    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_Slides;
+    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_Slides |
+           DocumentCore::EditFeature_Pages;
   }
   DocumentCore::IFlowText *AsFlowText() override { return m_Text.get(); }
-  bool DeletePages(const std::vector<uint32_t> &, DocumentCore::PageMap &,
+  bool DeletePages(const std::vector<uint32_t> &pages, DocumentCore::PageMap &map,
                    std::string &error) override {
-    return Unsupported(error);
+    return m_Deck->Delete(pages, map, error);
+  }
+  bool DuplicatePages(const std::vector<uint32_t> &pages, DocumentCore::PageMap &map,
+                      std::string &error) override {
+    return m_Deck->Duplicate(pages, map, error);
+  }
+  std::vector<std::string> GetSlideLayouts(uint32_t at) override { return m_Deck->Layouts(at); }
+  bool InsertSlide(uint32_t at, int layout, DocumentCore::PageMap &map,
+                   std::string &error) override {
+    return m_Deck->Insert(at, 1, layout, map, error);
   }
   bool RotatePages(const std::vector<uint32_t> &, int, std::string &error) override {
     return Unsupported(error);
   }
-  bool MovePages(const std::vector<uint32_t> &, uint32_t, DocumentCore::PageMap &,
+  bool MovePages(const std::vector<uint32_t> &pages, uint32_t before, DocumentCore::PageMap &map,
                  std::string &error) override {
-    return Unsupported(error);
+    return m_Deck->Move(pages, before, map, error);
   }
-  bool InsertBlankPages(uint32_t, uint32_t, DocumentCore::PageSize, DocumentCore::PageMap &,
-                        std::string &error) override {
-    return Unsupported(error);
+  // Slides are all the presentation's size.
+  bool InsertBlankPages(uint32_t at, uint32_t count, DocumentCore::PageSize,
+                        DocumentCore::PageMap &map, std::string &error) override {
+    return m_Deck->Insert(at, count, -1, map, error);
   }
   bool InsertPagesFrom(const std::filesystem::path &, uint32_t, DocumentCore::PageMap &,
                        std::string &error) override {
     return Unsupported(error);
   }
-  bool ExtractPages(const std::vector<DocumentCore::PageGroup> &,
-                    const std::vector<DocumentCore::Annotation> &,
-                    std::string &error) override {
-    return Unsupported(error);
-  }
+  bool ExtractPages(const std::vector<DocumentCore::PageGroup> &groups,
+                    const std::vector<DocumentCore::Annotation> &annotations,
+                    std::string &error) override;
   void GetForm(std::vector<DocumentCore::FormField> &fields,
                std::vector<DocumentCore::FormWidget> &widgets) override {
     fields.clear();
@@ -140,6 +151,7 @@ private:
 
   std::unique_ptr<PPTX::PPTXDocument> m_Slides;
   std::unique_ptr<SlideText> m_Text;
+  std::unique_ptr<SlideDeck> m_Deck;
   std::filesystem::path m_Path;
 };
 

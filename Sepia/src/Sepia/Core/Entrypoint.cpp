@@ -222,7 +222,26 @@ Ferret::Application *Ferret::CreateApplication(int argc, char **argv) {
         view.OpenRecognizeText();
       ImGui::Separator();
       // On the pages selected in the sidebar, or the current page.
-      if (ImGui::BeginMenu("Pages", view.CanEditPages())) {
+      if (view.HasSlides()) {
+        if (ImGui::BeginMenu("Slides", view.CanEditPages())) {
+          if (ImGui::MenuItem("New Slide", "Ctrl+M"))
+            view.NewSlide();
+          if (ImGui::BeginMenu("New Slide with Layout")) {
+            view.DrawLayoutMenu();
+            ImGui::EndMenu();
+          }
+          if (ImGui::MenuItem("Duplicate", "Ctrl+D"))
+            view.DuplicatePages();
+          if (ImGui::MenuItem("Delete", nullptr, false, view.GetPageCount() > 1))
+            view.DeletePages();
+          ImGui::Separator();
+          if (ImGui::MenuItem("Extract Slides..."))
+            view.ExtractPages();
+          if (ImGui::MenuItem("Split Presentation..."))
+            view.OpenSplit();
+          ImGui::EndMenu();
+        }
+      } else if (ImGui::BeginMenu("Pages", view.CanEditPages())) {
         if (ImGui::MenuItem("Rotate Left"))
           view.RotatePages(-90);
         if (ImGui::MenuItem("Rotate Right"))

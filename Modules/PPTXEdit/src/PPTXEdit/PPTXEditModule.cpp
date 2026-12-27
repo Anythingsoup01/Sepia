@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <set>
 
 namespace PPTXEdit {
 
@@ -17,6 +18,7 @@ std::unique_ptr<PPTXEditDocument> PPTXEditDocument::Open(const std::filesystem::
   if (!doc->m_Slides)
     return nullptr;
   doc->m_Text = std::make_unique<SlideText>(*doc->m_Slides);
+  doc->m_Deck = std::make_unique<SlideDeck>(*doc->m_Slides, *doc->m_Text);
   doc->m_Path = path;
   return doc;
 }
@@ -59,6 +61,25 @@ std::unique_ptr<PPTXEditDocument> PPTXEditDocument::Create(const DocumentCore::N
   return doc;
 }
 
+bool PPTXEditDocument::ExtractPages(const std::vector<DocumentCore::PageGroup> &groups,
+                                    const std::vector<DocumentCore::Annotation> &annotations,
+                                    std::string &error) {
+  (void)annotations;
+  for (const DocumentCore::PageGroup &group : groups) {
+    // The presentation with only those slides, for as long as it takes to
+    // write it.
+    SlideText::Parts parts;
+    if (!m_Deck->Only(group.Pages, parts, error))
+      return false;
+    m_Text->Exchange(parts);
+    const bool written = Write(group.Path, error);
+    m_Text->Exchange(parts);
+    if (!written)
+      return false;
+  }
+  return true;
+}
+
 bool PPTXEditDocument::Write(const std::filesystem::path &path, std::string &error) const {
   DocumentCore::ZipWriter zip;
   // The file it came from is kept open: a new presentation's is gone from
@@ -66,7 +87,17 @@ bool PPTXEditDocument::Write(const std::filesystem::path &path, std::string &err
   // was opened. (Changed parts stay in memory after saving, so undo can go
   // back past it.)
   const DOCX::Package &package = m_Slides->Parts();
+  // What only deleted slides used goes with them, and what new slides
+  // brought is added.
+  std::set<std::string> gone, added;
+  m_Deck->Changed(gone, added);
   for (const std::string &name : package.Files().Names()) {
+    if (gone.count(name))
+      continue;
+    if (name == "[Content_Types].xml" && (!gone.empty() || !added.empty())) {
+      zip.Add(name, m_Deck->ContentTypes(gone, added));
+      continue;
+    }
     if (auto changed = package.Added().find(name); changed != package.Added().end()) {
       zip.Add(name, changed->second);
       continue;
@@ -78,6 +109,8 @@ bool PPTXEditDocument::Write(const std::filesystem::path &path, std::string &err
     }
     zip.AddRaw(name, raw);
   }
+  for (const std::string &name : added)
+    zip.Add(name, package.Added().at(name));
   std::string bytes;
   if (!zip.Finish(bytes)) {
     error = "The presentation is too big to save";

@@ -17,7 +17,7 @@ namespace DocumentCore {
 enum EditFeature : uint32_t {
   EditFeature_Highlights = 1 << 0,
   EditFeature_Notes = 1 << 1,
-  EditFeature_Pages = 1 << 2, // Delete, rotate, move and insert pages
+  EditFeature_Pages = 1 << 2, // Delete, rotate, move and insert pages (slides don't rotate)
   EditFeature_Forms = 1 << 3, // Fill in form fields
   EditFeature_PageItems = 1 << 4, // Add text and pictures
   EditFeature_PageText = 1 << 5,  // Turn a page's own text into text boxes
@@ -118,6 +118,26 @@ public:
   virtual bool InsertPagesFrom(const std::filesystem::path &source,
                                uint32_t at, PageMap &map,
                                std::string &error) = 0;
+
+  // Copies of pages, put after the last of them, in order.
+  virtual bool DuplicatePages(const std::vector<uint32_t> &pages, PageMap &map,
+                              std::string &error) {
+    (void)pages, (void)map;
+    error = "This kind of document's pages can't be duplicated";
+    return false;
+  }
+  // An EditFeature_Slides document's: the names of the layouts a slide put
+  // in at a place can have, and putting one in, with the layout's empty
+  // boxes. layout -1 is the usual one there.
+  virtual std::vector<std::string> GetSlideLayouts(uint32_t at) {
+    (void)at;
+    return {};
+  }
+  virtual bool InsertSlide(uint32_t at, int layout, PageMap &map, std::string &error) {
+    (void)at, (void)layout, (void)map;
+    error = "This kind of document has no slides";
+    return false;
+  }
 
   // Writes each group's pages, as they are now, to a new file of this
   // format, with the annotations on them (as given, which replace those

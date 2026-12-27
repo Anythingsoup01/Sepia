@@ -108,15 +108,20 @@ double XAt(const LaidParagraph &p, uint32_t offset) {
 // Paragraphs
 
 SlideText::SlideText(PPTX::PPTXDocument &slides) : m_Slides(slides) {
-  // Counted through the presentation once; a slide's are again when it's
-  // changed.
+  CountAll();
+}
+
+// Counted through the presentation once; a slide's are again when it's
+// changed.
+void SlideText::CountAll() {
   m_Starts.assign(1, 0);
-  for (uint32_t i = 0; i < slides.GetPageCount(); ++i) {
-    uint32_t count = 0;
-    for (const xmlNode *body : slides.TextBodies(i))
-      for (const xmlNode *p = DOCX::Child(body, Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p"))
-        ++count;
-    m_Starts.push_back(m_Starts.back() + count);
+  for (uint32_t i = 0; i < m_Slides.GetPageCount(); ++i) {
+    auto [it, isNew] = m_Counts.emplace(m_Slides.SlidePart(i), 0);
+    if (isNew)
+      for (const xmlNode *body : m_Slides.TextBodies(i))
+        for (const xmlNode *p = DOCX::Child(body, Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p"))
+          ++it->second;
+    m_Starts.push_back(m_Starts.back() + it->second);
   }
 }
 
@@ -176,6 +181,7 @@ void SlideText::Forget(uint32_t slide) {
 void SlideText::Recount(uint32_t slide) {
   const uint32_t now = static_cast<uint32_t>(IndexOf(slide).Texts.size());
   const uint32_t was = m_Starts[slide + 1] - m_Starts[slide];
+  m_Counts[m_Slides.SlidePart(slide)] = now;
   if (now != was)
     for (size_t i = slide + 1; i < m_Starts.size(); ++i)
       m_Starts[i] = m_Starts[i] - was + now;
