@@ -176,15 +176,10 @@ PPTXDocument::Chain PPTXDocument::ChainOf(const xmlNode *sp, const Scope &scope)
 // ---------------------------------------------------------------------------
 // Slides
 
-void PPTXDocument::DrawSlide(cairo_t *cr, uint32_t index, Collect *collect) {
+PPTXDocument::Scope PPTXDocument::ScopeOf(uint32_t index, xmlDoc *doc) {
   const int layoutIndex = LayoutOf(index);
-  xmlDoc *doc = SlideDoc(index);
-  const xmlNode *root = doc ? xmlDocGetRootElement(doc) : nullptr;
-  if (!root)
-    return;
   const Layout *layout = layoutIndex >= 0 ? &m_Layouts[layoutIndex] : nullptr;
   const Master *master = layout && layout->Master >= 0 ? &m_Masters[layout->Master] : nullptr;
-
   Scope scope;
   scope.Slide = index;
   scope.SlideDoc = doc;
@@ -202,9 +197,24 @@ void PPTXDocument::DrawSlide(cairo_t *cr, uint32_t index, Collect *collect) {
             reinterpret_cast<const char *>(a->children->content);
   };
   const xmlNode *layoutRoot = layout && layout->Doc ? xmlDocGetRootElement(layout->Doc) : nullptr;
-  const xmlNode *masterRoot = master && master->Doc ? xmlDocGetRootElement(master->Doc) : nullptr;
   overrideMap(layoutRoot);
-  overrideMap(root);
+  overrideMap(xmlDocGetRootElement(doc));
+  scope.Rels = &m_Package.RelationshipsOf(m_Slides[index].Part);
+  return scope;
+}
+
+void PPTXDocument::DrawSlide(cairo_t *cr, uint32_t index, Collect *collect) {
+  const int layoutIndex = LayoutOf(index);
+  xmlDoc *doc = SlideDoc(index);
+  const xmlNode *root = doc ? xmlDocGetRootElement(doc) : nullptr;
+  if (!root)
+    return;
+  const Layout *layout = layoutIndex >= 0 ? &m_Layouts[layoutIndex] : nullptr;
+  const Master *master = layout && layout->Master >= 0 ? &m_Masters[layout->Master] : nullptr;
+
+  Scope scope = ScopeOf(index, doc);
+  const xmlNode *layoutRoot = layout && layout->Doc ? xmlDocGetRootElement(layout->Doc) : nullptr;
+  const xmlNode *masterRoot = master && master->Doc ? xmlDocGetRootElement(master->Doc) : nullptr;
 
   DrawBackground(cr, root, layout, master, scope);
 
@@ -225,8 +235,6 @@ void PPTXDocument::DrawSlide(cairo_t *cr, uint32_t index, Collect *collect) {
     s.Rels = &m_Package.RelationshipsOf(layout->Part);
     DrawTree(cr, treeOf(layoutRoot), s, false, collect, nullptr);
   }
-  scope.Kind = 0;
-  scope.Rels = &m_Package.RelationshipsOf(m_Slides[index].Part);
   DrawTree(cr, treeOf(root), scope, true, collect, nullptr);
 }
 
@@ -355,14 +363,10 @@ template <typename F> const xmlNode *First(const xmlNode *const (&chain)[3], F &
 
 std::vector<PlacedShape> PPTXDocument::ShapesOn(uint32_t index) {
   std::vector<PlacedShape> out;
-  const int layout = index < m_Slides.size() ? LayoutOf(index) : -1;
   xmlDoc *doc = index < m_Slides.size() ? SlideDoc(index) : nullptr;
   if (!doc)
     return out;
-  Scope scope;
-  scope.Slide = index;
-  scope.LayoutPart = layout >= 0 ? &m_Layouts[layout] : nullptr;
-  scope.MasterPart = layout >= 0 && m_Layouts[layout].Master >= 0 ? &m_Masters[m_Layouts[layout].Master] : nullptr;
+  const Scope scope = ScopeOf(index, doc);
   xmlNode *tree = Child(Child(xmlDocGetRootElement(doc), Ns::P, "cSld"), Ns::P, "spTree");
   for (xmlNode *c = tree ? tree->children : nullptr; c; c = c->next) {
     if (c->type != XML_ELEMENT_NODE)
@@ -415,9 +419,7 @@ std::vector<PlacedShape> PPTXDocument::ShapesOn(uint32_t index) {
   return out;
 }
 
-void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope, Collect *collect,
-                             const Fill *groupFill) {
-  const Chain chain = ChainOf(sp, scope);
+void PPTXDocument::ResolvePaint(const Chain &chain, const Scope &scope, Fill &fill, Line &line) const {
   const xmlNode *const levels[3] = {chain.Own, chain.Layout, chain.Master};
   // Each level's parts, for pictures its fills name.
   const DOCX::Relationships *rels[3] = {
@@ -425,11 +427,6 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
       scope.LayoutPart ? &m_Package.RelationshipsOf(scope.LayoutPart->Part) : scope.Rels,
       scope.MasterPart ? &m_Package.RelationshipsOf(scope.MasterPart->Part) : scope.Rels,
   };
-
-  const xmlNode *xfrm = First(levels, [](const xmlNode *n) { return Child(Child(n, Ns::P, "spPr"), Ns::A, "xfrm"); });
-  Box box = Mapped(ReadXfrm(xfrm), scope);
-  if (!box.Has)
-    return;
 
   // The shape style: references into the theme's fills, lines and fonts.
   // It counts at the level it's at: over what the levels above say, under
@@ -443,7 +440,6 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
   const DOCX::Relationships &themeRels =
       scope.MasterPart ? m_Package.RelationshipsOf(scope.MasterPart->ThemePart) : *scope.Rels;
 
-  Fill fill;
   for (int k = 0; k < 3 && !fill.Set(); ++k) {
     if (levels[k])
       fill = ReadFill(Child(levels[k], Ns::P, "spPr"), scope.Colours, *rels[k]);
@@ -456,10 +452,6 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
         fill.Type = Fill::None; // fillRef 0: no fill, whatever's above
     }
   }
-  if (fill.Type == Fill::Group)
-    fill = groupFill ? *groupFill : Fill{};
-
-  Line line;
   for (int k = 2; k >= 0; --k) {
     if (k == styleLevel && theme) {
       const xmlNode *ref = Child(style, Ns::A, "lnRef");
@@ -471,6 +463,54 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
     if (levels[k])
       ReadLine(Child(Child(levels[k], Ns::P, "spPr"), Ns::A, "ln"), scope.Colours, line);
   }
+}
+
+ShapePaint PPTXDocument::PaintOf(uint32_t index, const xmlNode *shape) {
+  ShapePaint out;
+  xmlDoc *doc = index < m_Slides.size() ? SlideDoc(index) : nullptr;
+  if (!doc)
+    return out;
+  const Scope scope = ScopeOf(index, doc);
+  const Chain chain = ChainOf(shape, scope);
+  ResolvePaint(chain, scope, out.Inside, out.Edge);
+  for (const xmlNode *n : {chain.Master, chain.Layout, chain.Own})
+    if (auto a = Text(Child(Child(n, Ns::P, "txBody"), Ns::A, "bodyPr"), "anchor"))
+      out.Anchor = *a == "ctr" ? 'c' : *a == "b" ? 'b' : 't';
+  return out;
+}
+
+std::vector<std::pair<std::string, uint32_t>> PPTXDocument::ThemeColours(uint32_t index) {
+  std::vector<std::pair<std::string, uint32_t>> out;
+  xmlDoc *doc = index < m_Slides.size() ? SlideDoc(index) : nullptr;
+  if (!doc)
+    return out;
+  const Scope scope = ScopeOf(index, doc);
+  if (!scope.Colours.Palette)
+    return out;
+  const auto &colours = scope.Colours.Palette->Colours;
+  for (const char *name : {"bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"}) {
+    const auto mapped = scope.Colours.Map.find(name);
+    const auto it = colours.find(mapped == scope.Colours.Map.end() ? name : mapped->second);
+    if (it != colours.end())
+      out.emplace_back(name, it->second);
+  }
+  return out;
+}
+
+void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope, Collect *collect,
+                             const Fill *groupFill) {
+  const Chain chain = ChainOf(sp, scope);
+  const xmlNode *const levels[3] = {chain.Own, chain.Layout, chain.Master};
+  const xmlNode *xfrm = First(levels, [](const xmlNode *n) { return Child(Child(n, Ns::P, "spPr"), Ns::A, "xfrm"); });
+  Box box = Mapped(ReadXfrm(xfrm), scope);
+  if (!box.Has)
+    return;
+
+  Fill fill;
+  Line line;
+  ResolvePaint(chain, scope, fill, line);
+  if (fill.Type == Fill::Group)
+    fill = groupFill ? *groupFill : Fill{};
 
   Outline outline;
   bool drawn = false;
@@ -516,7 +556,7 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
       text.BodyProps.push_back(Child(Child(levels[k], Ns::P, "txBody"), Ns::A, "bodyPr"));
   text.ListStyles = ListStylesFor(chain, scope);
   text.Placeholder = chain.Type;
-  if (style) {
+  if (const xmlNode *style = First(levels, [](const xmlNode *n) { return Child(n, Ns::P, "style"); })) {
     const xmlNode *ref = Child(style, Ns::A, "fontRef");
     if (ref) {
       text.FontColour = ReadColour(ref, scope.Colours);

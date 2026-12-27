@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace Sepia {
 
@@ -100,6 +101,7 @@ void DocumentView::ChooseShapes(uint32_t page, std::vector<uint32_t> items) {
   if (items.empty())
     return;
   m_ShapeChoice = ShapeChoice{page, std::move(items), count};
+  m_ChosenStyleShown = false;
   if (m_FlowCursor) {
     m_FlowCursor.reset();
     FlowCaretChanged();
@@ -182,6 +184,52 @@ int DocumentView::ShapeHandleAt(ImVec2 mouse, float scale) {
 
 // ---------------------------------------------------------------------------
 // Edits
+
+void DocumentView::FormatChosenText(const FormatFunction &edit) {
+  if (!m_ShapeChoice)
+    return;
+  const ShapeChoice choice = *m_ShapeChoice;
+  EditShapes(choice.Page, [&](DocumentCore::ISlideShapes &slides, std::string &error) {
+    return slides.FormatText(choice.Page, choice.Items, edit, error);
+  });
+}
+
+bool DocumentView::ShowChosenStyle() {
+  const std::vector<SlideShape> chosen = ChosenShapes();
+  const auto text = std::find_if(chosen.begin(), chosen.end(), [](const SlideShape &s) { return s.CanFormatText; });
+  if (text == chosen.end() || !m_Flow || !m_Worker)
+    return false;
+  if (!m_ChosenStyleShown || m_ChosenStyleVersion != m_ContentVersion) {
+    std::unique_lock pause = m_Worker->Pause();
+    m_FlowStyle = m_Flow->StyleAt(text->TextStart);
+    m_ChosenStyleShown = true;
+    m_ChosenStyleVersion = m_ContentVersion;
+  }
+  return true;
+}
+
+void DocumentView::SetShapeLook(const DocumentCore::ShapeLook &look) {
+  if (!m_ShapeChoice)
+    return;
+  const ShapeChoice choice = *m_ShapeChoice;
+  EditShapes(choice.Page, [&](DocumentCore::ISlideShapes &slides, std::string &error) {
+    return slides.SetLook(choice.Page, choice.Items, look, error);
+  });
+}
+
+const std::vector<uint32_t> &DocumentView::SlideColors() {
+  DocumentCore::ISlideShapes *slides = SlideShapes();
+  if (!slides || !m_Worker) {
+    m_SlideColors.clear();
+    m_SlideColorsPage = ~0u;
+  } else if (m_SlideColorsPage != m_CurrentPage || m_SlideColorsVersion != m_ContentVersion) {
+    std::unique_lock pause = m_Worker->Pause();
+    m_SlideColors = slides->GetThemeColors(m_CurrentPage);
+    m_SlideColorsPage = m_CurrentPage;
+    m_SlideColorsVersion = m_ContentVersion;
+  }
+  return m_SlideColors;
+}
 
 bool DocumentView::EditShapes(uint32_t page, const ShapeFunction &edit) {
   if (!SlideShapes())
@@ -572,6 +620,25 @@ void DocumentView::HandleShapeKeys() {
                          : (io.KeyShift ? ShapeOrder::ToBack : ShapeOrder::Backward));
     return;
   }
+  // Text's keys, for all the text in them.
+  if (io.KeyCtrl && !io.KeyShift && ShowChosenStyle()) {
+    using DocumentCore::TextFormat;
+    TextFormat f;
+    if (ImGui::IsKeyPressed(ImGuiKey_B, false)) {
+      f.Set = TextFormat::SetBold;
+      f.Bold = !m_FlowStyle.Bold;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+      f.Set = TextFormat::SetItalic;
+      f.Italic = !m_FlowStyle.Italic;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_U, false)) {
+      f.Set = TextFormat::SetUnderline;
+      f.Underline = !m_FlowStyle.Underline;
+    }
+    if (f.Set) {
+      FlowFormat(f);
+      return;
+    }
+  }
   // The arrows nudge: by a point with Ctrl.
   const float step = io.KeyCtrl ? 1.0f : 6.0f;
   const ImVec2 by((pressed(ImGuiKey_RightArrow) ? step : 0.0f) - (pressed(ImGuiKey_LeftArrow) ? step : 0.0f),
@@ -785,8 +852,119 @@ void DocumentView::DrawSlideInsertSection() {
   }
 }
 
+// How those chosen are painted.
+void DocumentView::DrawShapeLook(const std::vector<SlideShape> &chosen) {
+  using DocumentCore::LineDash;
+  using DocumentCore::ShapeLook;
+  using DocumentCore::TextAnchor;
+  const auto first = [&](auto can) {
+    const auto it = std::find_if(chosen.begin(), chosen.end(), can);
+    return it == chosen.end() ? nullptr : &*it;
+  };
+  const SlideShape *filled = first([](const SlideShape &s) { return s.CanFill; });
+  const SlideShape *outlined = first([](const SlideShape &s) { return s.CanOutline; });
+  const SlideShape *line = first([](const SlideShape &s) { return s.Type == SlideShape::Line; });
+  const SlideShape *typed = first([](const SlideShape &s) { return s.CanType; });
+  auto look = [&](uint32_t set, auto fill) {
+    ShapeLook l;
+    l.Set = set;
+    fill(l);
+    SetShapeLook(l);
+  };
+  auto below = [] { // Pop-ups drop down from their button
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f), ImGuiCond_Appearing);
+  };
+
+  bool none = false;
+  ImGui::BeginDisabled(!filled);
+  if (Widgets::ColorButton("##shape-fill", Icons::PaintBucket, "Fill colour", m_ShapeFill, SlideColors(), "No Fill", &none,
+                           "Theme"))
+    look(ShapeLook::SetFill, [&](ShapeLook &l) {
+      if (!none)
+        l.Fill = m_ShapeFill;
+    });
+  ImGui::EndDisabled();
+  ImGui::SameLine(0.0f, 4.0f);
+  ImGui::BeginDisabled(!outlined);
+  if (Widgets::ColorButton("##shape-line", Icons::Pencil, "Outline colour", m_ShapeLine, SlideColors(), "No Outline", &none,
+                           "Theme"))
+    look(ShapeLook::SetLine, [&](ShapeLook &l) {
+      if (!none)
+        l.Line = m_ShapeLine;
+    });
+  ImGui::SameLine(0.0f, 4.0f);
+  if (Widgets::IconButton(Icons::Slash, "Outline width, dashes and arrowheads, and how see-through the fill is"))
+    ImGui::OpenPopup("##shape-line-style");
+  ImGui::EndDisabled();
+  below();
+  if (ImGui::BeginPopup("##shape-line-style")) {
+    if (outlined) {
+      const ShapeLook now = outlined->Look;
+      ImGui::TextDisabled("Outline");
+      for (float width : {0.25f, 0.5f, 1.0f, 1.5f, 2.25f, 3.0f, 4.5f, 6.0f}) {
+        char label[16];
+        std::snprintf(label, sizeof label, "%g pt", width);
+        if (ImGui::MenuItem(label, nullptr, now.Line && std::fabs(now.LineWidth - width) < 0.02f))
+          look(ShapeLook::SetLineWidth, [&](ShapeLook &l) { l.LineWidth = width; });
+      }
+      ImGui::Separator();
+      const struct {
+        const char *Label;
+        LineDash Dash;
+      } dashes[] = {{"Solid", LineDash::Solid},
+                    {"Dots", LineDash::Dots},
+                    {"Dashes", LineDash::Dashes},
+                    {"Long Dashes", LineDash::LongDashes},
+                    {"Dashes and Dots", LineDash::DashDot}};
+      for (const auto &d : dashes)
+        if (ImGui::MenuItem(d.Label, nullptr, now.Line && now.Dash == d.Dash))
+          look(ShapeLook::SetDash, [&](ShapeLook &l) { l.Dash = d.Dash; });
+    }
+    if (line) {
+      const ShapeLook now = line->Look;
+      ImGui::Separator();
+      if (ImGui::MenuItem("Arrowhead at the Start", nullptr, now.ArrowStart))
+        look(ShapeLook::SetArrowStart, [&](ShapeLook &l) { l.ArrowStart = !now.ArrowStart; });
+      if (ImGui::MenuItem("Arrowhead at the End", nullptr, now.ArrowEnd))
+        look(ShapeLook::SetArrowEnd, [&](ShapeLook &l) { l.ArrowEnd = !now.ArrowEnd; });
+    }
+    if (filled && filled->Look.Fill) {
+      const float now = filled->Look.Opacity;
+      ImGui::Separator();
+      if (ImGui::BeginMenu("Fill Transparency")) {
+        for (int percent : {0, 15, 30, 50, 65, 80, 95}) {
+          char label[16];
+          std::snprintf(label, sizeof label, "%d%%", percent);
+          if (ImGui::MenuItem(label, nullptr, std::fabs(1.0f - now - percent * 0.01f) < 0.005f))
+            look(ShapeLook::SetOpacity, [&](ShapeLook &l) { l.Opacity = 1.0f - percent * 0.01f; });
+        }
+        ImGui::EndMenu();
+      }
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!typed);
+  if (Widgets::IconButton(Icons::AlignVerticalJustifyCenter, "Where the text sits: top, middle or bottom"))
+    ImGui::OpenPopup("##shape-anchor");
+  ImGui::EndDisabled();
+  below();
+  if (ImGui::BeginPopup("##shape-anchor")) {
+    const struct {
+      const char *Label;
+      TextAnchor Anchor;
+    } anchors[] = {{"Top", TextAnchor::Top}, {"Middle", TextAnchor::Middle}, {"Bottom", TextAnchor::Bottom}};
+    for (const auto &a : anchors)
+      if (ImGui::MenuItem(a.Label, nullptr, typed && typed->Look.Anchor == a.Anchor))
+        look(ShapeLook::SetAnchor, [&](ShapeLook &l) { l.Anchor = a.Anchor; });
+    ImGui::EndPopup();
+  }
+  Widgets::Separator();
+}
+
 // Shape: what can be done to those chosen.
 void DocumentView::DrawShapeSection() {
+  DrawShapeLook(ChosenShapes());
   const bool ready = m_ShapeChoice.has_value();
   if (Widgets::IconLabelButton(Icons::CopyPlus, "Duplicate", "Copy the chosen shapes (Ctrl+D)", false, ready))
     DuplicateChosenShapes();

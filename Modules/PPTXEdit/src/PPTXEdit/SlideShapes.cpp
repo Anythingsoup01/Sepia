@@ -18,6 +18,8 @@
 namespace PPTXEdit {
 
 using DocumentCore::NewSlideShape;
+using DocumentCore::LineDash;
+using DocumentCore::ShapeLook;
 using DocumentCore::ShapeOrder;
 using DocumentCore::SlideShape;
 using DOCX::Child;
@@ -247,6 +249,34 @@ void DropAnimations(xmlNode *root, const std::set<std::string> &ids) {
     Remove(timing);
 }
 
+// The first shape that's painted in a group, or shape itself.
+xmlNode *Painted(xmlNode *shape) {
+  if (!IsP(shape, "grpSp"))
+    return IsP(shape, "sp") || IsP(shape, "pic") || IsP(shape, "cxnSp") ? shape : nullptr;
+  for (xmlNode *c = shape->children; c; c = c->next)
+    if (c->type == XML_ELEMENT_NODE)
+      for (xmlNode *version : Versions(c))
+        if (xmlNode *found = Painted(version))
+          return found;
+  return nullptr;
+}
+
+bool IsLine(const xmlNode *shape) {
+  const std::string outline =
+      DOCX::Plain(Child(Child(shape, Ns::P, "spPr"), Ns::A, "prstGeom"), "prst").value_or("");
+  return IsP(shape, "cxnSp") || outline == "line" || outline == "straightConnector1";
+}
+
+constexpr const char *DashNames[] = {"solid", "sysDot", "dash", "dashDot", "lgDash"}; // By LineDash
+
+LineDash DashOf(const std::vector<double> &pattern) {
+  if (pattern.empty())
+    return LineDash::Solid;
+  if (pattern.size() > 2)
+    return LineDash::DashDot;
+  return pattern[0] < 4 ? LineDash::Dots : pattern[0] < 6 ? LineDash::Dashes : LineDash::LongDashes;
+}
+
 // What a new shape is called, as PowerPoint would.
 const char *NameOf(const std::string &outline) {
   static const std::map<std::string, const char *> names = {
@@ -322,6 +352,9 @@ void SlideShapes::GetShapes(uint32_t page, std::vector<SlideShape> &out) {
         in = in->parent;
       if (!in)
         continue;
+      if (!s.CanFormatText)
+        s.TextStart = place.Start;
+      s.CanFormatText = true;
       s.TextAreas.push_back(s.Type == SlideShape::Table ? place.Box : place.Lines);
       s.HasText = s.HasText || !place.Empty;
       if (s.Type == SlideShape::Shape && !s.CanType) {
@@ -332,6 +365,26 @@ void SlideShapes::GetShapes(uint32_t page, std::vector<SlideShape> &out) {
         if (place.Empty && !textBox)
           s.TextAreas.clear();
       }
+    }
+    if (const xmlNode *painted = Painted(placed.Shape)) {
+      const PPTX::ShapePaint paint = m_Slides.PaintOf(page, painted);
+      const bool line = IsLine(painted);
+      s.CanOutline = true;
+      s.CanFill = IsP(painted, "sp") && !line;
+      if (paint.Inside.Type == PPTX::Fill::Solid) {
+        s.Look.Fill = paint.Inside.Colour.Hex();
+        s.Look.Opacity = static_cast<float>(paint.Inside.Colour.A);
+      }
+      s.OtherFill = paint.Inside.Set() && paint.Inside.Type != PPTX::Fill::None && paint.Inside.Type != PPTX::Fill::Solid;
+      if (paint.Edge.Paint.Type == PPTX::Fill::Solid)
+        s.Look.Line = paint.Edge.Paint.Colour.Hex();
+      s.Look.LineWidth = static_cast<float>(paint.Edge.Width);
+      s.Look.Dash = DashOf(paint.Edge.Dashes);
+      s.Look.ArrowStart = line && !paint.Edge.Head.Kind.empty();
+      s.Look.ArrowEnd = line && !paint.Edge.Tail.Kind.empty();
+      s.Look.Anchor = paint.Anchor == 'c'   ? DocumentCore::TextAnchor::Middle
+                      : paint.Anchor == 'b' ? DocumentCore::TextAnchor::Bottom
+                                            : DocumentCore::TextAnchor::Top;
     }
     out.push_back(std::move(s));
   }
@@ -473,6 +526,156 @@ bool SlideShapes::OrderShapes(uint32_t page, std::vector<uint32_t> &indices, Sha
   }
   m_Text.ChangeSlide(page, {});
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Looks
+
+bool SlideShapes::Paint(uint32_t page, xmlNode *shape, const ShapeLook &look, const Palette &theme) {
+  if (IsP(shape, "grpSp")) {
+    bool any = false;
+    for (xmlNode *c = shape->children; c; c = c->next)
+      if (c->type == XML_ELEMENT_NODE)
+        for (xmlNode *version : Versions(c))
+          any = Paint(page, version, look, theme) || any;
+    return any;
+  }
+  const bool filled = IsP(shape, "sp") && !IsLine(shape);
+  if (!filled && !IsP(shape, "pic") && !IsLine(shape))
+    return false;
+  xmlNode *props = Child(shape, Ns::P, "spPr");
+  if (!props)
+    return false;
+  const PPTX::ShapePaint now = m_Slides.PaintOf(page, shape);
+  bool any = false;
+
+  // DrawingML elements are made from one: something in props' namespace
+  // isn't in it.
+  xmlNode like = {};
+  like.doc = shape->doc;
+  like.ns = DrawingNs(props);
+  auto make = [&](const char *name) { return xmlNewDocNode(shape->doc, like.ns, X(name), nullptr); };
+
+  if (filled && (look.Set & (ShapeLook::SetFill | ShapeLook::SetOpacity))) {
+    std::optional<uint32_t> colour;
+    const bool solid = now.Inside.Type == PPTX::Fill::Solid;
+    if (look.Set & ShapeLook::SetFill)
+      colour = look.Fill;
+    else if (solid)
+      colour = now.Inside.Colour.Hex();
+    // See-through only changes a colour: not a picture, or no fill.
+    if ((look.Set & ShapeLook::SetFill) || solid) {
+      const double alpha = look.Set & ShapeLook::SetOpacity ? std::clamp(look.Opacity, 0.0f, 1.0f)
+                           : solid                          ? now.Inside.Colour.A
+                                                            : 1.0;
+      DropChildren(props, {"noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"});
+      PutBefore(props, ColourElement(&like, "solidFill", colour, theme, alpha),
+                {"ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"});
+      any = true;
+    }
+  }
+
+  const uint32_t arrows = IsLine(shape) ? ShapeLook::SetArrowStart | ShapeLook::SetArrowEnd : 0u;
+  if (look.Set & (ShapeLook::SetLine | ShapeLook::SetLineWidth | ShapeLook::SetDash | arrows)) {
+    xmlNode *ln = Child(props, Ns::A, "ln");
+    if (!ln) {
+      ln = make("ln");
+      PutBefore(props, ln, {"effectLst", "effectDag", "scene3d", "sp3d", "extLst"});
+    }
+    const bool drawn = now.Edge.Paint.Set() && now.Edge.Paint.Type != PPTX::Fill::None;
+    if (look.Set & ShapeLook::SetLine) {
+      DropChildren(ln, {"noFill", "solidFill", "gradFill", "pattFill"});
+      PutBefore(ln, ColourElement(&like, "solidFill", look.Line, theme),
+                {"prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst"});
+    } else if (!drawn) {
+      // A width or dashes for an outline there isn't: one the text's colour.
+      DropChildren(ln, {"noFill", "solidFill", "gradFill", "pattFill"});
+      xmlNode *fill = make("solidFill");
+      xmlSetProp(xmlNewChild(fill, like.ns, X("schemeClr"), nullptr), X("val"), X("tx1"));
+      PutBefore(ln, fill, {"prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst"});
+    }
+    if (look.Set & ShapeLook::SetLineWidth)
+      SetLong(ln, "w", std::clamp(ToEmu(look.LineWidth), 0L, 20116800L));
+    if (look.Set & ShapeLook::SetDash) {
+      DropChildren(ln, {"prstDash", "custDash"});
+      xmlNode *dash = make("prstDash");
+      xmlSetProp(dash, X("val"), X(DashNames[static_cast<int>(look.Dash)]));
+      PutBefore(ln, dash, {"round", "bevel", "miter", "headEnd", "tailEnd", "extLst"});
+    }
+    auto end = [&](const char *name, bool on, bool had, std::initializer_list<const char *> before) {
+      if (on && had)
+        return; // As it is, whatever kind
+      DropChildren(ln, {name});
+      xmlNode *n = make(name);
+      xmlSetProp(n, X("type"), X(on ? "triangle" : "none"));
+      PutBefore(ln, n, before);
+    };
+    if (look.Set & arrows & ShapeLook::SetArrowStart)
+      end("headEnd", look.ArrowStart, !now.Edge.Head.Kind.empty(), {"tailEnd", "extLst"});
+    if (look.Set & arrows & ShapeLook::SetArrowEnd)
+      end("tailEnd", look.ArrowEnd, !now.Edge.Tail.Kind.empty(), {"extLst"});
+    any = true;
+  }
+
+  if (look.Set & ShapeLook::SetAnchor)
+    if (xmlNode *body = Child(shape, Ns::P, "txBody")) {
+      xmlNode *text = Child(body, Ns::A, "bodyPr");
+      if (!text)
+        text = First(body, like.ns, "bodyPr");
+      xmlSetProp(text, X("anchor"),
+                 X(look.Anchor == DocumentCore::TextAnchor::Middle   ? "ctr"
+                   : look.Anchor == DocumentCore::TextAnchor::Bottom ? "b"
+                                                                     : "t"));
+      any = true;
+    }
+  return any;
+}
+
+bool SlideShapes::SetLook(uint32_t page, const std::vector<uint32_t> &indices, const ShapeLook &look,
+                          std::string &error) {
+  std::vector<PlacedShape> all;
+  std::set<uint32_t> which;
+  if (!Find(page, indices, all, which, error))
+    return false;
+  const Palette theme = m_Slides.ThemeColours(page);
+  bool any = false;
+  for (uint32_t i : which)
+    for (xmlNode *version : Versions(all[i].Element))
+      any = Paint(page, version, look, theme) || any;
+  if (any)
+    m_Text.ChangeSlide(page, {});
+  return true;
+}
+
+bool SlideShapes::FormatText(uint32_t page, const std::vector<uint32_t> &indices, const TextEdit &edit,
+                             std::string &error) {
+  std::vector<PlacedShape> all;
+  std::set<uint32_t> which;
+  if (!Find(page, indices, all, which, error))
+    return false;
+  // Where it all is first: positions stay as text is formatted.
+  std::vector<std::pair<DocumentCore::TextPosition, DocumentCore::TextPosition>> stretches;
+  for (const SlideText::TextPlace &place : m_Text.PlacesOf(page))
+    for (uint32_t i : which) {
+      const xmlNode *in = place.Body;
+      while (in && in != all[i].Element)
+        in = in->parent;
+      if (in)
+        stretches.emplace_back(place.Start, place.End);
+    }
+  return m_Text.AsOneStep([&] {
+    for (const auto &[from, to] : stretches)
+      if (!edit(m_Text, from, to, error))
+        return false;
+    return true;
+  });
+}
+
+std::vector<uint32_t> SlideShapes::GetThemeColors(uint32_t page) {
+  std::vector<uint32_t> out;
+  for (const auto &[name, colour] : m_Slides.ThemeColours(page))
+    out.push_back(colour);
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -353,7 +353,7 @@ void DocumentView::HandleFlowInput(const std::optional<PagePoint> &under) {
       ImGui::Separator();
       if (ImGui::MenuItem("Line Break", "Shift+Enter"))
         FlowBreak(DocumentCore::FlowBreak::Line);
-      if (ImGui::MenuItem("Page Break", "Ctrl+Enter"))
+      if (!HasSlides() && ImGui::MenuItem("Page Break", "Ctrl+Enter"))
         FlowBreak(DocumentCore::FlowBreak::Page);
     }
     if (m_EditFeatures & DocumentCore::EditFeature_Book) {
@@ -484,7 +484,7 @@ void DocumentView::HandleFlowKeys() {
     }
     if (pressed(ImGuiKey_Tab) && FlowTableTab(shift))
       return;
-    if (pressed(ImGuiKey_Tab)) {
+    if (pressed(ImGuiKey_Tab) && !HasSlides()) {
       // A list item at its start, or list items selected: a level down
       // (Shift: up). Anywhere else a tab.
       bool atStart = false;
@@ -498,7 +498,7 @@ void DocumentView::HandleFlowKeys() {
         FlowReplace("\t", true);
       return;
     }
-    if (pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter)) {
+    if (!HasSlides() && (pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter))) {
       if (ctrl)
         FlowBreak(DocumentCore::FlowBreak::Page);
       else if (shift)
@@ -771,10 +771,6 @@ void DocumentView::DrawFlowToolbar() {
                                    ParagraphKind::Quote,    ParagraphKind::Bullet,
                                    ParagraphKind::Numbered};
     for (ParagraphKind kind : kinds) {
-      // Text on a slide is a list item or not; it has no headings.
-      if (HasSlides() && kind != ParagraphKind::Body && kind != ParagraphKind::Bullet &&
-          kind != ParagraphKind::Numbered)
-        continue;
       if (ImGui::Selectable(KindName(kind), kind == m_FlowStyle.Kind)) {
         FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
           return flow.SetParagraphKind(a, b, kind, error);
@@ -784,11 +780,8 @@ void DocumentView::DrawFlowToolbar() {
     }
     ImGui::EndCombo();
   }
-  ImGui::SetItemTooltip("%s", HasSlides()
-                                  ? "Whether the paragraph is an item of a list. Tab and Shift+Tab "
-                                    "at its start change its level."
-                                  : "What the paragraph is: body text, a heading, a quotation "
-                                    "or a list item. Headings make the contents.");
+  ImGui::SetItemTooltip("What the paragraph is: body text, a heading, a quotation "
+                        "or a list item. Headings make the contents.");
   ImGui::SameLine(0.0f, 6.0f);
   if (Widgets::IconButton(Icons::Bold, "Bold (Ctrl+B)", m_FlowStyle.Bold, selection)) {
     const bool bold = !m_FlowStyle.Bold;
@@ -824,11 +817,6 @@ void DocumentView::DrawFlowToolbar() {
       });
       FlowCaretChanged();
     }
-  }
-  // A book's own tools; a document that isn't one stops here.
-  if (!(m_EditFeatures & DocumentCore::EditFeature_Book)) {
-    ImGui::EndDisabled();
-    return;
   }
   Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::FilePlus, "New Chapter",
@@ -936,34 +924,38 @@ static constexpr uint32_t CellShadings[] = {
 static constexpr float LineSpacings[] = {1.0f, 1.15f, 1.5f, 2.0f, 2.5f, 3.0f};
 static const char *LineSpacingMenu = "##line-spacing";
 
-void DocumentView::FlowFormat(const DocumentCore::TextFormat &format) {
-  if (!m_FlowCursor)
+std::span<const uint32_t> DocumentView::TextPalette() {
+  if (const std::vector<uint32_t> &theme = SlideColors(); !theme.empty())
+    return theme;
+  return RichTextColors;
+}
+
+void DocumentView::FormatFlow(const FormatFunction &edit) {
+  if (!m_FlowCursor) {
+    FormatChosenText(edit);
     return;
+  }
   const TextPosition a = m_FlowCursor->Anchor, b = m_FlowCursor->Caret;
-  FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+  FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) { return edit(flow, a, b, error); });
+  FlowCaretChanged();
+}
+
+void DocumentView::FlowFormat(const DocumentCore::TextFormat &format) {
+  FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
     return flow.SetTextFormat(a, b, format, error);
   });
-  FlowCaretChanged();
 }
 
 void DocumentView::FlowParagraphFormat(const DocumentCore::ParagraphFormat &format) {
-  if (!m_FlowCursor)
-    return;
-  const TextPosition a = m_FlowCursor->Anchor, b = m_FlowCursor->Caret;
-  FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+  FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
     return flow.SetParagraphFormat(a, b, format, error);
   });
-  FlowCaretChanged();
 }
 
 void DocumentView::FlowIndent(int steps) {
-  if (!m_FlowCursor)
-    return;
-  const TextPosition a = m_FlowCursor->Anchor, b = m_FlowCursor->Caret;
-  FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+  FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
     return flow.ChangeIndent(a, b, steps, error);
   });
-  FlowCaretChanged();
 }
 
 void DocumentView::FlowBreak(DocumentCore::FlowBreak what) {
@@ -983,9 +975,8 @@ void DocumentView::FlowBreak(DocumentCore::FlowBreak what) {
 void DocumentView::DrawRichToolbar() {
   using DocumentCore::TextFormat;
   using DocumentCore::TextScript;
-  const bool ready = IsWriting() && m_FlowCursor.has_value();
-  const TextPosition a = m_FlowCursor ? m_FlowCursor->Anchor : TextPosition{};
-  const TextPosition b = m_FlowCursor ? m_FlowCursor->Caret : TextPosition{};
+  // With shapes chosen on a slide, all their text.
+  const bool ready = IsWriting() && (m_FlowCursor.has_value() || ShowChosenStyle());
   const DocumentCore::FlowStyle &style = m_FlowStyle;
   auto format = [&](uint32_t set, auto fill) {
     TextFormat f;
@@ -995,31 +986,32 @@ void DocumentView::DrawRichToolbar() {
   };
 
   ImGui::BeginDisabled(!ready);
-  // The paragraph's style, from the document's own.
-  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                      ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
-  if (ImGui::BeginCombo("##paragraph-style", style.Style.c_str(),
-                        ImGuiComboFlags_HeightLargest)) {
-    if (ImGui::IsWindowAppearing()) {
-      std::unique_lock pause = m_Worker->Pause();
-      m_ParagraphStyles = m_Flow->GetParagraphStyles();
-    }
-    for (const std::string &name : m_ParagraphStyles)
-      if (ImGui::Selectable(name.c_str(), name == style.Style)) {
-        FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
-          return flow.SetParagraphStyle(a, b, name, error);
-        });
-        FlowCaretChanged();
+  // The paragraph's style, from the document's own; slides have none.
+  if (!HasSlides()) {
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(FLT_MAX, ImGui::GetFontSize() * 24.0f));
+    if (ImGui::BeginCombo("##paragraph-style", style.Style.c_str(),
+                          ImGuiComboFlags_HeightLargest)) {
+      if (ImGui::IsWindowAppearing()) {
+        std::unique_lock pause = m_Worker->Pause();
+        m_ParagraphStyles = m_Flow->GetParagraphStyles();
       }
-    if (m_ParagraphStyles.empty())
-      ImGui::TextDisabled("The document has no styles");
-    ImGui::EndCombo();
+      for (const std::string &name : m_ParagraphStyles)
+        if (ImGui::Selectable(name.c_str(), name == style.Style)) {
+          FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
+            return flow.SetParagraphStyle(a, b, name, error);
+          });
+        }
+      if (m_ParagraphStyles.empty())
+        ImGui::TextDisabled("The document has no styles");
+      ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("The paragraph's style: headings make the contents");
+    ImGui::SameLine(0.0f, 6.0f);
   }
-  ImGui::SetItemTooltip("The paragraph's style: headings make the contents");
 
   // The font and its size.
-  ImGui::SameLine(0.0f, 6.0f);
   std::string font = style.Font;
   if (DrawFontList(font, 9.0f))
     format(TextFormat::SetFont, [&](TextFormat &f) { f.Font = font; });
@@ -1074,7 +1066,7 @@ void DocumentView::DrawRichToolbar() {
   Widgets::Separator();
   bool none = false;
   if (Widgets::ColorButton("##rich-color", Icons::Baseline, "Font colour", m_RichColor,
-                           RichTextColors, "Automatic", &none))
+                           TextPalette(), "Automatic", &none, HasSlides() ? "Theme" : "Standard"))
     format(TextFormat::SetColor, [&](TextFormat &f) {
       if (!none)
         f.Color = m_RichColor;
@@ -1090,10 +1082,9 @@ void DocumentView::DrawRichToolbar() {
   if (Widgets::IconButton(Icons::RemoveFormatting,
                           "Clear formatting: the text looks as its paragraph's style "
                           "says (Ctrl+Space)")) {
-    FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+    FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
       return flow.ClearFormatting(a, b, error);
     });
-    FlowCaretChanged();
   }
 
   // The paragraph.
@@ -1111,19 +1102,17 @@ void DocumentView::DrawRichToolbar() {
     if (!std::exchange(firstAlign, false))
       ImGui::SameLine();
     if (Widgets::IconButton(align.Icon, align.Tip, style.Align == align.Align)) {
-      FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+      FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
         return flow.SetAlignment(a, b, align.Align, error);
       });
-      FlowCaretChanged();
     }
   }
   Widgets::Separator();
   auto list = [&](ParagraphKind kind) {
     const ParagraphKind to = style.Kind == kind ? ParagraphKind::Body : kind;
-    FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
+    FormatFlow([&](DocumentCore::IFlowText &flow, TextPosition a, TextPosition b, std::string &error) {
       return flow.SetParagraphKind(a, b, to, error);
     });
-    FlowCaretChanged();
   };
   if (Widgets::IconButton(Icons::List, "Bulleted list", style.Kind == ParagraphKind::Bullet))
     list(ParagraphKind::Bullet);

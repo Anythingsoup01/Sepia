@@ -525,6 +525,40 @@ DocumentCore::FlowStyle SlideText::StyleAt(Position at) {
   style.Font = run->Font;
   style.Size = static_cast<float>(run->Size);
   style.ListLevel = p->Level;
+  style.Underline = run->Underline;
+  style.Strike = run->Strike;
+  style.Script = run->Baseline > 0   ? DocumentCore::TextScript::Superscript
+                 : run->Baseline < 0 ? DocumentCore::TextScript::Subscript
+                                     : DocumentCore::TextScript::Normal;
+  style.Color = run->Colour;
+  style.Highlight = run->Highlight;
+  style.LineSpacing = static_cast<float>(p->Spacing);
+  style.SpaceBefore = static_cast<float>(p->Before);
+  style.SpaceAfter = static_cast<float>(p->After);
+  if (m_Pending && m_Pending->At != at)
+    m_Pending.reset();
+  if (m_Pending) {
+    using DocumentCore::TextFormat;
+    const TextFormat &f = m_Pending->Format;
+    if (f.Set & TextFormat::SetBold)
+      style.Bold = f.Bold;
+    if (f.Set & TextFormat::SetItalic)
+      style.Italic = f.Italic;
+    if (f.Set & TextFormat::SetUnderline)
+      style.Underline = f.Underline;
+    if (f.Set & TextFormat::SetStrike)
+      style.Strike = f.Strike;
+    if (f.Set & TextFormat::SetScript)
+      style.Script = f.Script;
+    if (f.Set & TextFormat::SetFont)
+      style.Font = f.Font;
+    if (f.Set & TextFormat::SetSize)
+      style.Size = f.Size;
+    if (f.Set & TextFormat::SetColor)
+      style.Color = f.Color;
+    if (f.Set & TextFormat::SetHighlight)
+      style.Highlight = f.Highlight;
+  }
   return style;
 }
 
@@ -535,6 +569,7 @@ std::vector<SlideText::TextPlace> SlideText::PlacesOf(uint32_t slide) {
   for (const xmlNode *body : m_Slides.TextBodies(slide)) {
     TextPlace place;
     place.Body = body;
+    place.Start = {m_Starts[slide] + k, 0};
     const LaidBody *laid = nullptr;
     double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool any = false;

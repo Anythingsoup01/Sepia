@@ -5,10 +5,37 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace DocumentCore {
+
+enum class LineDash : uint8_t { Solid, Dots, Dashes, DashDot, LongDashes };
+enum class TextAnchor : uint8_t { Top, Middle, Bottom };
+
+// How a shape is painted; as a change to one, only what Set names.
+struct ShapeLook {
+  enum Field : uint32_t {
+    SetFill = 1 << 0,
+    SetOpacity = 1 << 1,
+    SetLine = 1 << 2,
+    SetLineWidth = 1 << 3,
+    SetDash = 1 << 4,
+    SetArrowStart = 1 << 5, // Lines' only
+    SetArrowEnd = 1 << 6,
+    SetAnchor = 1 << 7,
+  };
+  uint32_t Set = 0;
+  std::optional<uint32_t> Fill; // 0xRRGGBB; none: not filled
+  float Opacity = 1.0f;         // The fill's, 0 to 1
+  std::optional<uint32_t> Line; // None: no outline
+  float LineWidth = 1.0f;       // Points
+  LineDash Dash = LineDash::Solid;
+  bool ArrowStart = false, ArrowEnd = false;
+  TextAnchor Anchor = TextAnchor::Top; // Where its text sits
+};
 
 // Something on a slide that can be picked up: a shape, a text box, a
 // picture, a table... A group counts as one. Not what the slide's layout
@@ -41,6 +68,16 @@ struct SlideShape {
   bool HasText = false; // Any at all
   bool CanType = false;
   TextPosition TextEnd;
+  // Text in it that FormatText changes (a table's and a group's too), and
+  // where the first of it starts.
+  bool CanFormatText = false;
+  TextPosition TextStart;
+
+  // How it's painted (a group: the first shape in it), and what of that
+  // can be changed.
+  ShapeLook Look;
+  bool OtherFill = false; // A gradient, picture or pattern: not in Look
+  bool CanFill = false, CanOutline = false;
 };
 
 struct NewSlideShape {
@@ -82,6 +119,17 @@ public:
   // indices are set to where the shapes are now.
   virtual bool OrderShapes(uint32_t page, std::vector<uint32_t> &indices, ShapeOrder order,
                            std::string &error) = 0;
+  // Changes how shapes are painted; those that can't be that way (a
+  // picture's fill, a table) are left alone.
+  virtual bool SetLook(uint32_t page, const std::vector<uint32_t> &indices, const ShapeLook &look,
+                       std::string &error) = 0;
+  // edit done to all the text in shapes, a stretch at a time, as one step.
+  using TextEdit = std::function<bool(IFlowText &, TextPosition from, TextPosition to, std::string &error)>;
+  virtual bool FormatText(uint32_t page, const std::vector<uint32_t> &indices, const TextEdit &edit,
+                          std::string &error) = 0;
+  // The slide's theme's colours, to offer. One given back as a shape's or
+  // text's colour follows the theme.
+  virtual std::vector<uint32_t> GetThemeColors(uint32_t page) = 0;
 };
 
 } // namespace DocumentCore

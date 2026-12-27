@@ -243,7 +243,7 @@ static bool Swatches(std::span<const uint32_t> colors, uint32_t &color, float si
 // What the palette pop-up holds: no colour, the general palette, the
 // caller's own (standard) colours, recent ones, and a picker for any other.
 static bool PaletteContents(const char *id, uint32_t &color, std::span<const uint32_t> colors,
-                            const char *noneLabel, bool *none) {
+                            const char *noneLabel, bool *none, const char *colorsLabel = "Standard") {
   const float side = ImGui::GetFrameHeight() * 0.8f;
   bool picked = false;
   if (noneLabel) {
@@ -261,7 +261,7 @@ static bool PaletteContents(const char *id, uint32_t &color, std::span<const uin
   ImGui::PopID();
   if (!colors.empty()) {
     ImGui::Spacing();
-    ImGui::TextDisabled("Standard");
+    ImGui::TextDisabled("%s", colorsLabel);
     ImGui::PushID("standard");
     picked |= Swatches(colors, chosen, side);
     ImGui::PopID();
@@ -320,7 +320,7 @@ static bool PaletteContents(const char *id, uint32_t &color, std::span<const uin
 
 bool ColorButton(const char *id, const char *icon, const char *tooltip,
                  uint32_t &color, std::span<const uint32_t> colors,
-                 const char *noneLabel, bool *none) {
+                 const char *noneLabel, bool *none, const char *colorsLabel) {
   ImGui::PushID(id);
   const float side = ImGui::GetFrameHeight();
   bool picked = false;
@@ -354,7 +354,7 @@ bool ColorButton(const char *id, const char *icon, const char *tooltip,
   if (open)
     ImGui::OpenPopup("##palette");
   if (ImGui::BeginPopup("##palette")) {
-    if (PaletteContents(id, color, colors, noneLabel, none))
+    if (PaletteContents(id, color, colors, noneLabel, none, colorsLabel))
       picked = true;
     ImGui::EndPopup();
   }

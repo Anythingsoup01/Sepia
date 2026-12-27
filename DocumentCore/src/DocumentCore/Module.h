@@ -120,7 +120,8 @@ public:
 // 19: EditFeature_Slides, IFlowText::GetPrompts: text on slides
 // 20: DuplicatePages, GetSlideLayouts and InsertSlide
 // 21: AsSlideShapes
-#define DOCUMENT_MODULE_API_VERSION 21
+// 22: ShapeLook; ISlideShapes' SetLook, FormatText and GetThemeColors
+#define DOCUMENT_MODULE_API_VERSION 22
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

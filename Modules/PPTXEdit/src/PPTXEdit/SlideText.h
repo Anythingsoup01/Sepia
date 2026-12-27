@@ -6,6 +6,7 @@
 #include <libxml/tree.h>
 
 #include <list>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -55,6 +56,11 @@ public:
   bool ChangeIndent(Position from, Position to, int steps, std::string &error) override;
   bool SetBold(Position from, Position to, bool bold, std::string &error) override;
   bool SetItalic(Position from, Position to, bool italic, std::string &error) override;
+  bool SetTextFormat(Position from, Position to, const DocumentCore::TextFormat &format,
+                     std::string &error) override;
+  bool ClearFormatting(Position from, Position to, std::string &error) override;
+  bool SetParagraphFormat(Position from, Position to, const DocumentCore::ParagraphFormat &format,
+                          std::string &error) override;
 
   // A book's: slides have none of these.
   bool StartChapter(Position, std::string &error) override { return BooksOnly(error); }
@@ -93,9 +99,11 @@ public:
     const xmlNode *Body = nullptr;
     DocumentCore::Rect Lines, Box;
     bool Empty = true;
-    Position End;
+    Position Start, End;
   };
   std::vector<TextPlace> PlacesOf(uint32_t slide);
+  // The changes edit makes, as one step.
+  bool AsOneStep(const std::function<bool()> &edit);
 
   uint64_t GetStepCount() const override { return m_StepCount; }
 
@@ -176,7 +184,8 @@ private:
   // Every paragraph from..to touches changed by change, as a step.
   template <typename F>
   bool EachParagraph(Position from, Position to, std::string &error, F &&change);
-  bool SetFlag(Position from, Position to, const char *attribute, bool on, std::string &error);
+  // Every run (its a:rPr) of from..to changed.
+  template <typename F> bool EachRun(Position from, Position to, std::string &error, F &&change);
 
   PPTX::PPTXDocument &m_Slides;
   std::vector<uint32_t> m_Starts; // By slide: its first paragraph; one more at the end
@@ -189,6 +198,14 @@ private:
   uint64_t m_State = 0, m_Saved = 0, m_NextState = 1;
   bool m_Typing = false;  // The last change was typing
   Position m_TypingAt;    // Where it left the caret
+  bool m_Grouping = false, m_Grouped = false; // AsOneStep: in it, with a step made
+  // How what's typed at a place next looks (SetTextFormat with nothing
+  // selected), until the caret goes elsewhere.
+  struct Pending {
+    Position At;
+    DocumentCore::TextFormat Format;
+  };
+  std::optional<Pending> m_Pending;
   std::string m_What;     // What ChangeSlide's last change was, if that was the last
 };
 

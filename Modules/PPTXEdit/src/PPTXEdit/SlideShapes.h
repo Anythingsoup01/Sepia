@@ -2,6 +2,7 @@
 
 #include "DocumentCore/SlideShapes.h"
 #include "PPTX/PPTXDocument.h"
+#include "PPTXEdit/Nodes.h"
 #include "PPTXEdit/SlideDeck.h"
 #include "PPTXEdit/SlideText.h"
 
@@ -31,8 +32,15 @@ public:
                        std::string &error) override;
   bool OrderShapes(uint32_t page, std::vector<uint32_t> &indices, DocumentCore::ShapeOrder order,
                    std::string &error) override;
+  bool SetLook(uint32_t page, const std::vector<uint32_t> &indices, const DocumentCore::ShapeLook &look,
+               std::string &error) override;
+  bool FormatText(uint32_t page, const std::vector<uint32_t> &indices, const TextEdit &edit,
+                  std::string &error) override;
+  std::vector<uint32_t> GetThemeColors(uint32_t page) override;
 
 private:
+  // One shape's look changed, or those in a group; false if none of it was.
+  bool Paint(uint32_t page, xmlNode *shape, const DocumentCore::ShapeLook &look, const Palette &theme);
   // Those shapes, in order; false (with error) if any isn't there.
   bool Find(uint32_t page, const std::vector<uint32_t> &indices, std::vector<PPTX::PlacedShape> &all,
             std::set<uint32_t> &which, std::string &error);

@@ -48,7 +48,7 @@ public:
   }
 
   uint32_t GetEditFeatures() const override {
-    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_Slides |
+    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_RichText | DocumentCore::EditFeature_Slides |
            DocumentCore::EditFeature_Pages;
   }
   DocumentCore::IFlowText *AsFlowText() override { return m_Text.get(); }

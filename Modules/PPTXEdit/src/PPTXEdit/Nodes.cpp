@@ -1,5 +1,9 @@
 #include "PPTXEdit/Nodes.h"
 
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
 namespace PPTXEdit {
 
 std::string Serialize(xmlDoc *doc) {
@@ -53,6 +57,52 @@ void Tidy(xmlNode *n) {
     own->next = nullptr;
     xmlFreeNs(own);
   }
+}
+
+static bool IsOneOf(const xmlNode *n, std::initializer_list<const char *> names) {
+  if (n->type == XML_ELEMENT_NODE)
+    for (const char *name : names)
+      if (std::strcmp(C(n->name), name) == 0)
+        return true;
+  return false;
+}
+
+void PutBefore(xmlNode *parent, xmlNode *n, std::initializer_list<const char *> names) {
+  for (xmlNode *c = parent->children; c; c = c->next)
+    if (IsOneOf(c, names)) {
+      xmlAddPrevSibling(c, n);
+      return;
+    }
+  xmlAddChild(parent, n);
+}
+
+void DropChildren(xmlNode *parent, std::initializer_list<const char *> names) {
+  for (xmlNode *c = parent->children; c;) {
+    xmlNode *next = c->next;
+    if (IsOneOf(c, names))
+      Remove(c);
+    c = next;
+  }
+}
+
+xmlNode *ColourElement(const xmlNode *near, const char *name, std::optional<uint32_t> colour, const Palette &theme,
+                       double alpha) {
+  xmlNode *fill = xmlNewDocNode(near->doc, near->ns, X(colour ? name : "noFill"), nullptr);
+  if (!colour)
+    return fill;
+  const char *themed = nullptr;
+  if (*colour != 0x000000 && *colour != 0xFFFFFF)
+    for (const auto &[known, rgb] : theme)
+      if (rgb == *colour && !themed)
+        themed = known.c_str();
+  char hex[8];
+  std::snprintf(hex, sizeof hex, "%06X", *colour & 0xFFFFFF);
+  xmlNode *c = xmlNewChild(fill, near->ns, X(themed ? "schemeClr" : "srgbClr"), nullptr);
+  xmlSetProp(c, X("val"), X(themed ? themed : hex));
+  if (alpha < 0.9995)
+    xmlSetProp(xmlNewChild(c, near->ns, X("alpha"), nullptr), X("val"),
+               X(std::to_string(std::lround(alpha * 100000))));
+  return fill;
 }
 
 } // namespace PPTXEdit

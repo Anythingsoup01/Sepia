@@ -30,7 +30,7 @@ struct RunStyle {
   std::optional<std::string> Underline, Strike, Cap, Latin, Symbol;
   std::optional<double> Baseline; // Share of the size, + up
   std::optional<double> Spacing;  // Points between letters
-  std::optional<Rgba> Colour;
+  std::optional<Rgba> Colour, Highlight;
   bool Hidden = false; // a:noFill: not drawn
 
   void Apply(const xmlNode *rPr, const ColourContext &colours) {
@@ -68,6 +68,9 @@ struct RunStyle {
           Colour = *col, Hidden = false;
       } else if (IsA(c, "noFill")) {
         Hidden = true;
+      } else if (IsA(c, "highlight")) {
+        if (auto col = ReadColour(c, colours))
+          Highlight = *col;
       }
     }
   }
@@ -450,6 +453,7 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
     ParaStyle::Space Line;
     double Height = 0;      // Lines, with their spacing
     std::vector<double> Pitches;   // Each line's height, with its spacing
+    double Spacing = 1, SpaceBefore = 0, SpaceAfter = 0; // As set, for an editor
     std::vector<double> BaseIn;    // Its baseline, down from its top
     std::vector<double> Baselines; // Placed: each line's baseline
     std::vector<double> Shifts;    // And how far right (its column)
@@ -553,13 +557,26 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
       add(pango_attr_foreground_new(static_cast<guint16>(c.R * 65535), static_cast<guint16>(c.G * 65535),
                                     static_cast<guint16>(c.B * 65535)),
           start, end);
+      if (r.Highlight)
+        add(pango_attr_background_new(static_cast<guint16>(r.Highlight->R * 65535),
+                                      static_cast<guint16>(r.Highlight->G * 65535),
+                                      static_cast<guint16>(r.Highlight->B * 65535)),
+            start, end);
       if (r.Hidden || c.A < 1.0)
         add(pango_attr_foreground_alpha_new(static_cast<guint16>(r.Hidden ? 1 : std::max(1.0, c.A * 65535))),
             start, end);
     };
 
     auto laidRun = [&](const RunStyle &r, uint32_t from, uint32_t to) {
-      return LaidRun{from, to, r.Bold.value_or(false), r.Italic.value_or(false), r.Size.value_or(18.0), fontOf(r)};
+      LaidRun run{from, to, r.Bold.value_or(false), r.Italic.value_or(false), r.Size.value_or(18.0), fontOf(r)};
+      run.Underline = r.Underline.value_or("none") != "none";
+      run.Strike = r.Strike.value_or("noStrike") != "noStrike";
+      run.Baseline = r.Baseline.value_or(0);
+      if (r.Colour)
+        run.Colour = r.Colour->Hex();
+      if (r.Highlight)
+        run.Highlight = r.Highlight->Hex();
+      return run;
     };
     for (const TextPiece &piece : PiecesOf(p, scope.Slide, text)) {
       const xmlNode *rPr = Child(piece.Node, Ns::A, "rPr");
@@ -699,6 +716,14 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
         return 0.0;
       return s->Pct ? s->Value * biggest * 1.2 : s->Value * (s->Value > 0 ? fontScale : 1.0);
     };
+    if (capture) {
+      auto points = [&](const std::optional<ParaStyle::Space> &s) {
+        return !s ? 0.0 : s->Pct ? s->Value * biggest / fontScale * 1.2 : s->Value;
+      };
+      l.Spacing = !style.Line ? 1.0 : style.Line->Pct ? style.Line->Value : 0.0;
+      l.SpaceBefore = points(style.Before);
+      l.SpaceAfter = points(style.After);
+    }
     l.Before = spacing(style.Before);
     l.After = spacing(style.After);
     PangoLayoutIter *iter = pango_layout_get_iter(layout);
@@ -938,6 +963,9 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
       p.Level = l.Level;
       p.Bullet = l.BulletKind;
       p.Margin = l.Margin;
+      p.Spacing = l.Spacing;
+      p.Before = l.SpaceBefore;
+      p.After = l.SpaceAfter;
       body.Paragraphs.push_back(std::move(p));
     }
     collect->Bodies->push_back(std::move(body));

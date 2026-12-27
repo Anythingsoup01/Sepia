@@ -17,6 +17,7 @@
 #include <memory>
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -597,6 +598,12 @@ private:
     return (m_EditFeatures & DocumentCore::EditFeature_RichText) != 0;
   }
   void DrawRichToolbar();
+  // Done to the selection (or the caret's place), or to all the text in
+  // chosen shapes.
+  using FormatFunction = std::function<bool(DocumentCore::IFlowText &, DocumentCore::TextPosition from,
+                                            DocumentCore::TextPosition to, std::string &error)>;
+  void FormatFlow(const FormatFunction &edit);
+  std::span<const uint32_t> TextPalette(); // Font colours to offer
   void FlowFormat(const DocumentCore::TextFormat &format);
   void FlowParagraphFormat(const DocumentCore::ParagraphFormat &format);
   void FlowIndent(int steps);
@@ -664,6 +671,19 @@ private:
   void DrawShapeOrderItems();
   void DrawSlideInsertSection();
   void DrawShapeSection();
+  void FormatChosenText(const FormatFunction &edit);
+  // The toolbar's style made the chosen shapes' text's; false if they have
+  // none.
+  bool ShowChosenStyle();
+  void SetShapeLook(const DocumentCore::ShapeLook &look);
+  void DrawShapeLook(const std::vector<DocumentCore::SlideShape> &chosen);
+  const std::vector<uint32_t> &SlideColors(); // The current slide's theme's
+  std::vector<uint32_t> m_SlideColors;
+  uint32_t m_SlideColorsPage = ~0u;
+  uint64_t m_SlideColorsVersion = 0;
+  uint64_t m_ChosenStyleVersion = 0; // What m_FlowStyle was read at
+  bool m_ChosenStyleShown = false;
+  uint32_t m_ShapeFill = 0x4472C4, m_ShapeLine = 0x000000; // The buttons'
   std::map<uint32_t, std::vector<DocumentCore::SlideShape>> m_Shapes;
   uint64_t m_ShapesVersion = 0;
   std::optional<ShapeChoice> m_ShapeChoice;

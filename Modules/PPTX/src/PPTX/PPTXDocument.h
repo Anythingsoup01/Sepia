@@ -43,6 +43,9 @@ struct LaidRun {
   bool Bold = false, Italic = false;
   double Size = 18;
   std::string Font;
+  bool Underline = false, Strike = false;
+  double Baseline = 0; // Above 0 superscript, below it subscript
+  std::optional<uint32_t> Colour, Highlight;
 };
 struct LaidParagraph {
   const xmlNode *Element = nullptr; // Its a:p
@@ -57,6 +60,8 @@ struct LaidParagraph {
   int Level = 0;
   int Bullet = 0; // 0 none, 1 a character, 2 numbering
   double Margin = 0;
+  double Spacing = 1;           // Between lines, a multiple; 0 for an exact height
+  double Before = 0, After = 0; // Points
 };
 struct LaidBody {
   const xmlNode *Element = nullptr; // Its txBody
@@ -80,6 +85,13 @@ struct PlacedShape {
   bool FlipH = false, FlipV = false;
   bool Placeholder = false;
   bool Filled = false; // Has a fill of its own (as far as its own XML says)
+};
+
+// How a shape is painted, whether it or the theme says so.
+struct ShapePaint {
+  Fill Inside;
+  Line Edge;
+  char Anchor = 't'; // Its text: 't', 'c', 'b'
 };
 
 // A PowerPoint presentation, a slide to a page, drawn as PowerPoint draws
@@ -122,6 +134,12 @@ public:
   // The shapes on a slide, back to front. Those with no place, or hidden,
   // aren't there.
   std::vector<PlacedShape> ShapesOn(uint32_t index);
+  // How a shape, picture or connector on a slide (in a group or not) is
+  // painted.
+  ShapePaint PaintOf(uint32_t index, const xmlNode *shape);
+  // The slide's theme's colours, by the names slides use for them ("tx2",
+  // "accent1"), in the order to offer them.
+  std::vector<std::pair<std::string, uint32_t>> ThemeColours(uint32_t index);
   // A slide's new XML as it's to be saved, or nothing if it's as it was in
   // the file; and setting it. parsed: the kept XML already is what bytes
   // say (it's what they were made from).
@@ -209,6 +227,10 @@ protected:
     std::string Type; // The placeholder's type ("title", "body"...), empty if none
   };
 
+  // What a slide's own shapes are read against.
+  Scope ScopeOf(uint32_t index, xmlDoc *doc);
+  // A shape's fill and line: its own, over its placeholders' and style's.
+  void ResolvePaint(const Chain &chain, const Scope &scope, Fill &fill, Line &line) const;
   void DrawSlide(cairo_t *cr, uint32_t index, Collect *collect);
   void DrawBackground(cairo_t *cr, const xmlNode *slideRoot, const Layout *layout, const Master *master,
                       const Scope &scope);

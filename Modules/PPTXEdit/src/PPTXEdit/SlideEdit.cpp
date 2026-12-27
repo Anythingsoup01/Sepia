@@ -16,6 +16,7 @@ namespace PPTXEdit {
 
 using DocumentCore::ParagraphKind;
 using DocumentCore::TextAlign;
+using DocumentCore::TextFormat;
 using DOCX::Child;
 using DOCX::Ns;
 using PPTX::LaidBody;
@@ -29,6 +30,46 @@ bool IsA(const xmlNode *n, const char *name) { return DOCX::Is(n, Ns::A, name); 
 
 xmlNode *New(const xmlNode *near, const char *name) {
   return xmlNewDocNode(near->doc, near->ns, X(name), nullptr);
+}
+
+// What a change to text's look does to an a:rPr (or a:endParaRPr).
+void Format(xmlNode *rPr, const TextFormat &f, const Palette &theme) {
+  auto flag = [&](TextFormat::Field field, const char *name, const char *value) {
+    if (f.Set & field)
+      xmlSetProp(rPr, X(name), X(value));
+  };
+  flag(TextFormat::SetBold, "b", f.Bold ? "1" : "0");
+  flag(TextFormat::SetItalic, "i", f.Italic ? "1" : "0");
+  flag(TextFormat::SetUnderline, "u", f.Underline ? "sng" : "none");
+  flag(TextFormat::SetStrike, "strike", f.Strike ? "sngStrike" : "noStrike");
+  flag(TextFormat::SetScript, "baseline",
+       f.Script == DocumentCore::TextScript::Superscript ? "30000"
+       : f.Script == DocumentCore::TextScript::Subscript ? "-25000"
+                                                         : "0");
+  if (f.Set & TextFormat::SetSize)
+    xmlSetProp(rPr, X("sz"), X(std::to_string(std::lround(std::clamp(f.Size, 1.0f, 4000.0f) * 100))));
+  if (f.Set & TextFormat::SetColor) {
+    DropChildren(rPr, {"noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"});
+    if (f.Color)
+      PutBefore(rPr, ColourElement(rPr, "solidFill", f.Color, theme),
+                {"effectLst", "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym",
+                 "hlinkClick", "hlinkMouseOver", "rtl", "extLst"});
+  }
+  if (f.Set & TextFormat::SetHighlight) {
+    DropChildren(rPr, {"highlight"});
+    if (f.Highlight)
+      PutBefore(rPr, ColourElement(rPr, "highlight", f.Highlight, theme),
+                {"uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl",
+                 "extLst"});
+  }
+  if ((f.Set & TextFormat::SetFont) && !f.Font.empty()) {
+    DropChildren(rPr, {"latin", "cs"});
+    xmlNode *latin = New(rPr, "latin"), *complex = New(rPr, "cs");
+    xmlSetProp(latin, X("typeface"), X(f.Font));
+    xmlSetProp(complex, X("typeface"), X(f.Font));
+    PutBefore(rPr, latin, {"ea", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"});
+    PutBefore(rPr, complex, {"sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"});
+  }
 }
 
 // A run's or paragraph mark's look (an a:rPr), on its own: what new text
@@ -61,6 +102,12 @@ public:
     for (const char *link : {"hlinkClick", "hlinkMouseOver"})
       if (xmlNode *n = Child(m_Node, Ns::A, link))
         Remove(n);
+  }
+  // Changed as f says; near is where it's going.
+  void Change(const TextFormat &f, const Palette &theme, const xmlNode *near) {
+    if (!m_Node)
+      m_Node = New(near, "rPr");
+    Format(m_Node, f, theme);
   }
   // Another copy, as the first (name "rPr") or last (name "endParaRPr")
   // child of parent; nothing if there's no look to give.
@@ -519,6 +566,9 @@ void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before, b
 
 bool SlideText::Finish(const std::vector<uint32_t> &slides, bool typing, bool join, bool &newStep,
                        std::string &error) {
+  if (m_Grouping)
+    join = std::exchange(m_Grouped, true);
+  m_Pending.reset();
   newStep = !join;
   if (!join) {
     m_Undo.emplace_back();
@@ -564,6 +614,7 @@ void SlideText::Swap(Undone &step) {
   std::swap(m_State, step.State);
   m_Typing = false;
   m_What.clear();
+  m_Pending.reset();
 }
 
 void SlideText::Exchange(Parts &parts) {
@@ -593,6 +644,15 @@ void SlideText::ChangeParts(Parts parts) {
   m_Redo.clear();
   m_Typing = false;
   m_What.clear();
+  m_Pending.reset();
+}
+
+bool SlideText::AsOneStep(const std::function<bool()> &edit) {
+  m_Grouping = true;
+  m_Grouped = false;
+  const bool ok = edit();
+  m_Grouping = false;
+  return ok;
 }
 
 bool SlideText::Undo(std::string &error) {
@@ -640,7 +700,9 @@ bool SlideText::Replace(Position from, Position to, const std::string &given, bo
                     m_Undo.back().Was.count(m_Slides.SlidePart(slide)) && (m_TypingAt == from || m_TypingAt == to);
 
   Paragraph p{Element(from.Paragraph), slide};
-  const Look look = LookAt(p, from.Offset, from != to);
+  Look look = LookAt(p, from.Offset, from != to);
+  if (m_Pending && from == to && m_Pending->At == from && !text.empty())
+    look.Change(m_Pending->Format, m_Slides.ThemeColours(slide), p.Node);
   if (from.Paragraph == to.Paragraph) {
     DeleteText(p, from.Offset, to.Offset);
   } else {
@@ -853,44 +915,136 @@ bool SlideText::SetParagraphKind(Position from, Position to, ParagraphKind kind,
   });
 }
 
-bool SlideText::SetFlag(Position from, Position to, const char *attribute, bool on, std::string &error) {
-  if (!Order(from, to))
-    return true;
-  if (from == to)
-    return true;
+template <typename F>
+bool SlideText::EachRun(Position from, Position to, std::string &error, F &&change) {
   return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t a, uint32_t b) {
-    b = std::min(b, p.Length());
-    const bool whole = a == 0 && b == p.Length();
+    const uint32_t length = p.Length();
+    b = std::min(b, length);
+    const bool whole = a == 0 && b == length;
     if (a < b) {
       SplitAt(p, a);
       SplitAt(p, b);
-      for (const TextPiece &piece : p.Get()) {
-        if (piece.From < a || piece.To > b || piece.From == piece.To)
-          continue;
-        xmlNode *n = const_cast<xmlNode *>(piece.Node);
-        xmlNode *rPr = Child(n, Ns::A, "rPr");
-        if (!rPr) {
-          rPr = New(n, "rPr");
-          if (n->children)
-            xmlAddPrevSibling(n->children, rPr);
-          else
-            xmlAddChild(n, rPr);
-        }
-        xmlSetProp(rPr, X(attribute), X(on ? "1" : "0"));
-      }
     }
-    if (whole)
-      if (xmlNode *mark = Child(p.Node, Ns::A, "endParaRPr"))
-        xmlSetProp(mark, X(attribute), X(on ? "1" : "0"));
+    for (const TextPiece &piece : p.Get()) {
+      // An empty paragraph's empty runs say how what's typed looks.
+      if (piece.From < a || piece.To > b || (piece.From == piece.To && length > 0))
+        continue;
+      xmlNode *n = const_cast<xmlNode *>(piece.Node);
+      xmlNode *rPr = Child(n, Ns::A, "rPr");
+      if (!rPr) {
+        rPr = New(n, "rPr");
+        if (n->children)
+          xmlAddPrevSibling(n->children, rPr);
+        else
+          xmlAddChild(n, rPr);
+      }
+      change(rPr);
+    }
+    if (!whole)
+      return;
+    xmlNode *mark = Child(p.Node, Ns::A, "endParaRPr");
+    if (!mark && length == 0)
+      mark = xmlAddChild(p.Node, New(p.Node, "endParaRPr"));
+    if (mark)
+      change(mark);
+  });
+}
+
+bool SlideText::SetTextFormat(Position from, Position to, const TextFormat &format, std::string &error) {
+  if (!Order(from, to) || !format.Set)
+    return true;
+  if (from == to && !TextOf(from.Paragraph).empty()) {
+    // For what's typed here next.
+    if (!m_Pending || m_Pending->At != from)
+      m_Pending = Pending{from, {}};
+    TextFormat &kept = m_Pending->Format;
+    const uint32_t had = kept.Set;
+    const TextFormat was = std::exchange(kept, format);
+    kept.Set = had | format.Set;
+    auto keep = [&](TextFormat::Field field, auto member) {
+      if (!(format.Set & field))
+        kept.*member = was.*member;
+    };
+    keep(TextFormat::SetBold, &TextFormat::Bold);
+    keep(TextFormat::SetItalic, &TextFormat::Italic);
+    keep(TextFormat::SetUnderline, &TextFormat::Underline);
+    keep(TextFormat::SetStrike, &TextFormat::Strike);
+    keep(TextFormat::SetScript, &TextFormat::Script);
+    keep(TextFormat::SetFont, &TextFormat::Font);
+    keep(TextFormat::SetSize, &TextFormat::Size);
+    keep(TextFormat::SetColor, &TextFormat::Color);
+    keep(TextFormat::SetHighlight, &TextFormat::Highlight);
+    m_Typing = false; // What's typed is a step of its own
+    return true;
+  }
+  const Palette theme = m_Slides.ThemeColours(SlideOf(from.Paragraph));
+  return EachRun(from, to, error, [&](xmlNode *rPr) { Format(rPr, format, theme); });
+}
+
+bool SlideText::ClearFormatting(Position from, Position to, std::string &error) {
+  if (!Order(from, to))
+    return true;
+  if (from == to && !TextOf(from.Paragraph).empty()) {
+    m_Pending.reset();
+    return true;
+  }
+  // Its language and links stay.
+  return EachRun(from, to, error, [&](xmlNode *rPr) {
+    for (const char *name : {"b", "i", "u", "strike", "baseline", "sz", "cap", "spc", "kern", "normalizeH"})
+      xmlUnsetProp(rPr, X(name));
+    DropChildren(rPr, {"ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst",
+                       "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym"});
+  });
+}
+
+bool SlideText::SetParagraphFormat(Position from, Position to, const DocumentCore::ParagraphFormat &format,
+                                   std::string &error) {
+  using DocumentCore::ParagraphFormat;
+  if (!format.Set)
+    return true;
+  return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t, uint32_t) {
+    xmlNode *pPr = ParagraphProperties(p.Node);
+    auto space = [&](const char *name, const char *unit, long value) {
+      DropChildren(pPr, {name});
+      xmlNode *n = New(pPr, name);
+      SetNumber(xmlNewChild(n, n->ns, X(unit), nullptr), "val", value);
+      // In order: line spacing, before, after, then all the rest.
+      xmlNode *after = nullptr;
+      for (const char *earlier : {"lnSpc", "spcBef", "spcAft"}) {
+        if (std::strcmp(earlier, name) == 0)
+          break;
+        if (xmlNode *e = Child(pPr, Ns::A, earlier))
+          after = e;
+      }
+      if (after)
+        xmlAddNextSibling(after, n);
+      else if (pPr->children)
+        xmlAddPrevSibling(pPr->children, n);
+      else
+        xmlAddChild(pPr, n);
+    };
+    auto points = [](float v) { return std::lround(std::clamp(v, 0.0f, 1584.0f) * 100); };
+    if (format.Set & ParagraphFormat::SetLineSpacing)
+      space("lnSpc", "spcPct", std::lround(std::clamp(format.LineSpacing, 0.1f, 100.0f) * 100000));
+    if (format.Set & ParagraphFormat::SetSpaceBefore)
+      space("spcBef", "spcPts", points(format.SpaceBefore));
+    if (format.Set & ParagraphFormat::SetSpaceAfter)
+      space("spcAft", "spcPts", points(format.SpaceAfter));
   });
 }
 
 bool SlideText::SetBold(Position from, Position to, bool bold, std::string &error) {
-  return SetFlag(from, to, "b", bold, error);
+  TextFormat f;
+  f.Set = TextFormat::SetBold;
+  f.Bold = bold;
+  return from == to || SetTextFormat(from, to, f, error);
 }
 
 bool SlideText::SetItalic(Position from, Position to, bool italic, std::string &error) {
-  return SetFlag(from, to, "i", italic, error);
+  TextFormat f;
+  f.Set = TextFormat::SetItalic;
+  f.Italic = italic;
+  return from == to || SetTextFormat(from, to, f, error);
 }
 
 } // namespace PPTXEdit
