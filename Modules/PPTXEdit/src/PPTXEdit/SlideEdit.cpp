@@ -1,0 +1,872 @@
+// Changes to the text on slides, made in the slides' XML (DrawingML's a:p,
+// a:r), and undoing them.
+#include "PPTXEdit/SlideText.h"
+
+#include "DOCX/Xml.h"
+
+#include <libxml/parserInternals.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <utility>
+
+namespace PPTXEdit {
+
+using DocumentCore::ParagraphKind;
+using DocumentCore::TextAlign;
+using DOCX::Child;
+using DOCX::Ns;
+using PPTX::LaidBody;
+using PPTX::TextPiece;
+
+namespace {
+
+constexpr size_t MaxSteps = 200;
+
+const xmlChar *X(const char *s) { return reinterpret_cast<const xmlChar *>(s); }
+const char *C(const xmlChar *s) { return reinterpret_cast<const char *>(s); }
+bool IsA(const xmlNode *n, const char *name) { return DOCX::Is(n, Ns::A, name); }
+
+void Remove(xmlNode *n) {
+  xmlUnlinkNode(n);
+  xmlFreeNode(n);
+}
+
+xmlNode *New(const xmlNode *near, const char *name) {
+  return xmlNewDocNode(near->doc, near->ns, X(name), nullptr);
+}
+
+// Elements and attributes using one namespace declaration moved to another.
+void Rename(xmlNode *n, const xmlNs *from, xmlNs *to) {
+  if (n->ns == from)
+    n->ns = to;
+  for (xmlAttr *a = n->properties; a; a = a->next)
+    if (a->ns == from)
+      a->ns = to;
+  for (xmlNode *c = n->children; c; c = c->next)
+    if (c->type == XML_ELEMENT_NODE)
+      Rename(c, from, to);
+}
+
+// libxml2 declares namespaces again on what it copies; what the copy now
+// sits in declares them already.
+void Tidy(xmlNode *n) {
+  for (xmlNs **at = &n->nsDef; *at;) {
+    xmlNs *own = *at;
+    xmlNs *above = n->parent ? xmlSearchNs(n->doc, n->parent, own->prefix) : nullptr;
+    if (!above || !above->href || !own->href || !xmlStrEqual(above->href, own->href)) {
+      at = &own->next;
+      continue;
+    }
+    Rename(n, own, above);
+    *at = own->next;
+    own->next = nullptr;
+    xmlFreeNs(own);
+  }
+}
+
+// A run's or paragraph mark's look (an a:rPr), on its own: what new text
+// gets. Freed with this.
+class Look {
+public:
+  Look() = default;
+  explicit Look(const xmlNode *rPr) {
+    if (!rPr)
+      return;
+    m_Node = xmlDocCopyNode(const_cast<xmlNode *>(rPr), rPr->doc, 1);
+    if (!m_Node)
+      return;
+    xmlNodeSetName(m_Node, X("rPr"));
+    // The spelling checker's marks are about the old text.
+    for (const char *mark : {"err", "dirty", "smtClean"})
+      xmlUnsetProp(m_Node, X(mark));
+  }
+  Look(Look &&o) noexcept : m_Node(std::exchange(o.m_Node, nullptr)) {}
+  Look &operator=(Look &&o) noexcept {
+    std::swap(m_Node, o.m_Node);
+    return *this;
+  }
+  ~Look() {
+    if (m_Node)
+      xmlFreeNode(m_Node);
+  }
+
+  void DropLinks() {
+    for (const char *link : {"hlinkClick", "hlinkMouseOver"})
+      if (xmlNode *n = Child(m_Node, Ns::A, link))
+        Remove(n);
+  }
+  // Another copy, as the first (name "rPr") or last (name "endParaRPr")
+  // child of parent; nothing if there's no look to give.
+  void PutIn(xmlNode *parent, const char *name) const {
+    if (!m_Node)
+      return;
+    xmlNode *n = xmlDocCopyNode(m_Node, parent->doc, 1);
+    if (!n)
+      return;
+    xmlNodeSetName(n, X(name));
+    if (std::strcmp(name, "rPr") == 0 && parent->children)
+      xmlAddPrevSibling(parent->children, n);
+    else
+      xmlAddChild(parent, n);
+    Tidy(n);
+  }
+  // The same for looks that are the same.
+  std::string Key() const {
+    if (!m_Node)
+      return {};
+    std::vector<std::string> attributes;
+    for (const xmlAttr *a = m_Node->properties; a; a = a->next)
+      attributes.push_back(std::string(C(a->name)) + "=" +
+                           (a->children && a->children->content ? C(a->children->content) : ""));
+    std::sort(attributes.begin(), attributes.end());
+    std::string key;
+    for (const std::string &a : attributes)
+      key += a + ";";
+    xmlBuffer *buffer = xmlBufferCreate();
+    for (xmlNode *c = m_Node->children; c; c = c->next)
+      if (c->type == XML_ELEMENT_NODE)
+        xmlNodeDump(buffer, m_Node->doc, c, 0, 0);
+    key += C(xmlBufferContent(buffer));
+    xmlBufferFree(buffer);
+    return key;
+  }
+  // Nothing set is the same as no a:rPr.
+  bool SameAs(const Look &o) const { return Key() == o.Key(); }
+
+private:
+  xmlNode *m_Node = nullptr;
+};
+
+// A paragraph, and the slide it's on (which its slide number fields' text
+// depends on).
+struct Paragraph {
+  xmlNode *Node;
+  uint32_t Slide;
+  std::vector<TextPiece> Get(std::string *text = nullptr) const {
+    std::string own;
+    return PPTX::PiecesOf(Node, Slide, text ? *text : own);
+  }
+  uint32_t Length() const {
+    std::string text;
+    PPTX::PiecesOf(Node, Slide, text);
+    return static_cast<uint32_t>(text.size());
+  }
+};
+
+// An a:r's text, as it's written (vertical tabs and all).
+std::string RunText(const xmlNode *r) { return DOCX::TextOf(Child(r, Ns::A, "t")); }
+
+void SetRunText(xmlNode *r, const std::string &text) {
+  xmlNode *t = Child(r, Ns::A, "t");
+  if (!t)
+    t = xmlAddChild(r, New(r, "t"));
+  xmlNodeSetContent(t, nullptr);
+  xmlNodeAddContentLen(t, X(text.c_str()), static_cast<int>(text.size()));
+}
+
+// Before what: a node, or null for the end (before the paragraph's mark).
+void Insert(xmlNode *p, xmlNode *n, xmlNode *before) {
+  if (!before)
+    before = Child(p, Ns::A, "endParaRPr");
+  if (before)
+    xmlAddPrevSibling(before, n);
+  else
+    xmlAddChild(p, n);
+}
+
+// The runs parted at offset: what starts there, or null for the end.
+xmlNode *SplitAt(const Paragraph &p, uint32_t offset) {
+  for (const TextPiece &piece : p.Get()) {
+    if (piece.From >= offset)
+      return const_cast<xmlNode *>(piece.Node);
+    if (piece.To <= offset || piece.Is != TextPiece::Run)
+      continue;
+    xmlNode *r = const_cast<xmlNode *>(piece.Node);
+    const std::string text = RunText(r);
+    xmlNode *rest = xmlDocCopyNode(r, r->doc, 1);
+    xmlAddNextSibling(r, rest);
+    Tidy(rest);
+    SetRunText(r, text.substr(0, offset - piece.From));
+    SetRunText(rest, text.substr(offset - piece.From));
+    return rest;
+  }
+  return nullptr;
+}
+
+// How text put in at offset looks: as what's before it, or for text that
+// takes the place of some (replacing), as that.
+Look LookAt(const Paragraph &p, uint32_t offset, bool replacing) {
+  const TextPiece *before = nullptr, *after = nullptr;
+  const std::vector<TextPiece> pieces = p.Get();
+  for (const TextPiece &piece : pieces) {
+    if (piece.From == piece.To)
+      continue;
+    if (piece.From < offset && offset <= piece.To)
+      before = &piece;
+    if (piece.From <= offset && offset < piece.To && !after)
+      after = &piece;
+  }
+  const TextPiece *from = before;
+  if (after && (replacing || !before || (before->Is != TextPiece::Run && after->Is == TextPiece::Run)))
+    from = after;
+  if (!from) {
+    // An empty paragraph: an empty run's, or its mark's.
+    if (!pieces.empty())
+      return Look(Child(pieces.front().Node, Ns::A, "rPr"));
+    return Look(Child(p.Node, Ns::A, "endParaRPr"));
+  }
+  Look look(Child(from->Node, Ns::A, "rPr"));
+  // Typing at a link's edge is outside it.
+  if (!replacing && (before != after))
+    look.DropLinks();
+  return look;
+}
+
+void SetMark(xmlNode *p, const Look &look) {
+  Look had(Child(p, Ns::A, "endParaRPr"));
+  if (look.Key().empty() || look.SameAs(had))
+    return;
+  if (xmlNode *mark = Child(p, Ns::A, "endParaRPr"))
+    Remove(mark);
+  look.PutIn(p, "endParaRPr");
+}
+
+// Text and line breaks (U+2028) put in at offset.
+void InsertText(const Paragraph &p, uint32_t offset, const std::string &text, const Look &look) {
+  static const std::string Break = "\u2028";
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = text.compare(at, Break.size(), Break) == 0 ? at : std::min(text.find(Break, at), text.size());
+    if (end == at) {
+      xmlNode *before = SplitAt(p, offset);
+      xmlNode *br = New(p.Node, "br");
+      Insert(p.Node, br, before);
+      look.PutIn(br, "rPr");
+      at += Break.size();
+      offset += static_cast<uint32_t>(Break.size());
+      continue;
+    }
+    const std::string part = text.substr(at, end - at);
+    // Into a run that looks the same, or a new one.
+    bool done = false;
+    for (const TextPiece &piece : p.Get()) {
+      if (piece.Is != TextPiece::Run || offset < piece.From || offset > piece.To ||
+          !look.SameAs(Look(Child(piece.Node, Ns::A, "rPr"))))
+        continue;
+      std::string own = RunText(piece.Node);
+      own.insert(offset - piece.From, part);
+      SetRunText(const_cast<xmlNode *>(piece.Node), own);
+      done = true;
+      break;
+    }
+    if (!done) {
+      xmlNode *before = SplitAt(p, offset);
+      xmlNode *r = New(p.Node, "r");
+      Insert(p.Node, r, before);
+      SetRunText(r, part);
+      look.PutIn(r, "rPr");
+    }
+    offset += static_cast<uint32_t>(part.size());
+    at = end;
+  }
+}
+
+void DeleteText(const Paragraph &p, uint32_t from, uint32_t to) {
+  if (from >= to)
+    return;
+  SplitAt(p, from);
+  SplitAt(p, to);
+  for (const TextPiece &piece : p.Get())
+    if (piece.From >= from && piece.To <= to && piece.To > piece.From)
+      Remove(const_cast<xmlNode *>(piece.Node));
+}
+
+// The paragraph parted at offset; what follows is a new one after it, set
+// the same way.
+xmlNode *SplitParagraph(const Paragraph &p, uint32_t offset) {
+  xmlNode *from = SplitAt(p, offset);
+  xmlNode *next = New(p.Node, "p");
+  xmlAddNextSibling(p.Node, next);
+  if (const xmlNode *pPr = Child(p.Node, Ns::A, "pPr")) {
+    xmlNode *copy = xmlDocCopyNode(const_cast<xmlNode *>(pPr), pPr->doc, 1);
+    xmlAddChild(next, copy);
+    Tidy(copy);
+  }
+  for (xmlNode *n = from; n && !IsA(n, "endParaRPr");) {
+    xmlNode *after = n->next;
+    xmlUnlinkNode(n);
+    xmlAddChild(next, n);
+    n = after;
+  }
+  if (const xmlNode *mark = Child(p.Node, Ns::A, "endParaRPr")) {
+    xmlNode *copy = xmlDocCopyNode(const_cast<xmlNode *>(mark), mark->doc, 1);
+    xmlAddChild(next, copy);
+    Tidy(copy);
+  }
+  return next;
+}
+
+// first and what's left of last made one.
+void Join(const Paragraph &first, xmlNode *last) {
+  // An empty paragraph joined to one with text is that one.
+  if (first.Length() == 0 && Paragraph{last, first.Slide}.Length() > 0) {
+    if (xmlNode *own = Child(first.Node, Ns::A, "pPr"))
+      Remove(own);
+    if (xmlNode *pPr = Child(last, Ns::A, "pPr")) {
+      xmlUnlinkNode(pPr);
+      if (first.Node->children)
+        xmlAddPrevSibling(first.Node->children, pPr);
+      else
+        xmlAddChild(first.Node, pPr);
+    }
+  }
+  for (const TextPiece &piece : Paragraph{last, first.Slide}.Get()) {
+    xmlNode *n = const_cast<xmlNode *>(piece.Node);
+    xmlUnlinkNode(n);
+    Insert(first.Node, n, nullptr);
+  }
+  if (xmlNode *mark = Child(last, Ns::A, "endParaRPr")) {
+    if (xmlNode *own = Child(first.Node, Ns::A, "endParaRPr"))
+      Remove(own);
+    xmlUnlinkNode(mark);
+    xmlAddChild(first.Node, mark);
+  }
+  Remove(last);
+}
+
+xmlNode *ParagraphProperties(xmlNode *p) {
+  if (xmlNode *pPr = Child(p, Ns::A, "pPr"))
+    return pPr;
+  xmlNode *pPr = New(p, "pPr");
+  if (p->children)
+    xmlAddPrevSibling(p->children, pPr);
+  else
+    xmlAddChild(p, pPr);
+  return pPr;
+}
+
+// Bullets' elements go after spacing and before tabs.
+void AddBullet(xmlNode *pPr, xmlNode *bullet) {
+  for (xmlNode *c = pPr->children; c; c = c->next)
+    if (IsA(c, "tabLst") || IsA(c, "defRPr") || IsA(c, "extLst")) {
+      xmlAddPrevSibling(c, bullet);
+      return;
+    }
+  xmlAddChild(pPr, bullet);
+}
+
+void DropBullets(xmlNode *pPr) {
+  std::vector<xmlNode *> gone;
+  for (xmlNode *c = pPr->children; c; c = c->next)
+    if (c->type == XML_ELEMENT_NODE && std::strncmp(C(c->name), "bu", 2) == 0)
+      gone.push_back(c);
+  for (xmlNode *n : gone)
+    Remove(n);
+  xmlUnsetProp(pPr, X("marL"));
+  xmlUnsetProp(pPr, X("indent"));
+}
+
+void SetNumber(xmlNode *n, const char *name, long value) {
+  xmlSetProp(n, X(name), X(std::to_string(value).c_str()));
+}
+
+// Text as it can go in a slide: valid UTF-8, no control characters but
+// tabs, new lines as \n, line breaks as U+2028.
+std::string Cleaned(const std::string &text) {
+  std::string out;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c < 0x80) {
+      if (c == '\r') {
+        if (i + 1 >= text.size() || text[i + 1] != '\n')
+          out += '\n';
+      } else if (c == '\v') {
+        out += "\u2028";
+      } else if (c >= 0x20 ? c != 0x7F : (c == '\n' || c == '\t')) {
+        out += text[i];
+      }
+      ++i;
+      continue;
+    }
+    int left = 4;
+    if (i + 4 > text.size())
+      left = static_cast<int>(text.size() - i);
+    int length = left;
+    const int code = xmlGetUTF8Char(reinterpret_cast<const unsigned char *>(text.data() + i), &length);
+    if (code < 0 || length <= 0) {
+      ++i;
+      continue;
+    }
+    if (IS_CHAR(code))
+      out.append(text, i, static_cast<size_t>(length));
+    i += static_cast<size_t>(length);
+  }
+  return out;
+}
+
+std::string Serialize(xmlDoc *doc) {
+  xmlChar *buffer = nullptr;
+  int size = 0;
+  xmlDocDumpMemoryEnc(doc, &buffer, &size, "UTF-8");
+  std::string out = buffer ? std::string(C(buffer), static_cast<size_t>(size)) : "";
+  xmlFree(buffer);
+  return out;
+}
+
+// What PowerPoint shrinks text to, to fit its box: the size, and how much
+// is taken off the line spacing.
+constexpr struct {
+  int Scale, Cut;
+} FitSteps[] = {{100000, 0},    {100000, 10000}, {92500, 10000}, {92500, 20000}, {85000, 20000}, {77500, 20000},
+                {70000, 20000}, {62500, 20000},  {55000, 20000}, {47500, 20000}, {40000, 20000}, {32500, 20000},
+                {25000, 20000}};
+constexpr int FitCount = static_cast<int>(std::size(FitSteps));
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Steps
+
+xmlNode *SlideText::Element(uint32_t paragraph) {
+  const uint32_t slide = SlideOf(paragraph);
+  uint32_t k = paragraph - m_Starts[slide];
+  for (xmlNode *body : m_Slides.TextBodies(slide))
+    for (xmlNode *p = Child(body, Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p"))
+      if (k-- == 0)
+        return p;
+  return nullptr;
+}
+
+SlideText::Fitting SlideText::FitOf(uint32_t slide, uint32_t body) {
+  const std::vector<xmlNode *> bodies = m_Slides.TextBodies(slide);
+  const uint32_t first = IndexOf(slide).BodyStart[body];
+  const View &view = ViewOf(slide);
+  if (body >= bodies.size() || first >= view.Paragraphs.size() || view.Paragraphs[first].first < 0)
+    return {};
+  return {true, view.Bodies[view.Paragraphs[first].first].Total};
+}
+
+void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before) {
+  if (!before.Known)
+    return;
+  auto laid = [&]() -> const LaidBody * {
+    Forget(slide);
+    const Index &index = IndexOf(slide);
+    const View &view = ViewOf(slide);
+    const int b = body + 1 < index.BodyStart.size() ? view.Paragraphs[index.BodyStart[body]].first : -1;
+    return b < 0 ? nullptr : &view.Bodies[b];
+  };
+  const LaidBody *now = laid();
+  if (!now || now->Fits == LaidBody::None || std::fabs(now->Total - before.Total) < 0.01)
+    return;
+  const bool taller = now->Total > before.Total;
+  xmlNode *txBody = m_Slides.TextBodies(slide)[body];
+
+  if (now->Fits == LaidBody::Grow) {
+    // The shape is as tall as its text, from its top (or about its middle,
+    // or up from its bottom, as its text is anchored).
+    xmlNode *xfrm = Child(Child(txBody->parent, Ns::P, "spPr"), Ns::A, "xfrm");
+    xmlNode *off = Child(xfrm, Ns::A, "off"), *ext = Child(xfrm, Ns::A, "ext");
+    if (!off || !ext || now->Turned || now->ScaleY <= 0)
+      return;
+    const long more = std::lround((now->Total - before.Total) / now->ScaleY * 12700);
+    const long y = DOCX::Number(DOCX::Plain(off, "y")).value_or(0);
+    const long h = DOCX::Number(DOCX::Plain(ext, "cy")).value_or(0);
+    if (h + more < 12700)
+      return;
+    SetNumber(ext, "cy", h + more);
+    if (now->Anchor != 't')
+      SetNumber(off, "y", y - (now->Anchor == 'c' ? more / 2 : more));
+    Forget(slide);
+    return;
+  }
+
+  // Shrunk to fit, or let back up now there's room.
+  auto apply = [&](int k) {
+    xmlNode *props = Child(txBody, Ns::A, "bodyPr");
+    if (!props) {
+      props = xmlNewDocNode(txBody->doc, Child(txBody, Ns::A, "p")->ns, X("bodyPr"), nullptr);
+      xmlAddPrevSibling(txBody->children, props);
+    }
+    xmlNode *fit = Child(props, Ns::A, "normAutofit");
+    if (!fit) {
+      fit = New(props, "normAutofit");
+      if (xmlNode *warp = Child(props, Ns::A, "prstTxWarp"))
+        xmlAddNextSibling(warp, fit);
+      else if (props->children)
+        xmlAddPrevSibling(props->children, fit);
+      else
+        xmlAddChild(props, fit);
+    }
+    xmlUnsetProp(fit, X("fontScale"));
+    xmlUnsetProp(fit, X("lnSpcReduction"));
+    if (FitSteps[k].Scale != 100000)
+      SetNumber(fit, "fontScale", FitSteps[k].Scale);
+    if (FitSteps[k].Cut)
+      SetNumber(fit, "lnSpcReduction", FitSteps[k].Cut);
+  };
+  auto fits = [](const LaidBody *b) { return !b || b->Total <= b->Room + 0.5; };
+  // Where it's got to: the step at or below what the file says.
+  int k = 0;
+  while (k + 1 < FitCount && (now->FontScale * 100000 < FitSteps[k].Scale - 1 ||
+                              (now->FontScale * 100000 < FitSteps[k].Scale + 1 &&
+                               now->SpacingCut * 100000 > FitSteps[k].Cut + 1)))
+    ++k;
+  if (taller) {
+    while (!fits(now) && k + 1 < FitCount) {
+      apply(++k);
+      now = laid();
+    }
+  } else {
+    while (k > 0 && fits(now)) {
+      apply(k - 1);
+      now = laid();
+      if (!fits(now)) {
+        apply(k);
+        break;
+      }
+      --k;
+    }
+  }
+  Forget(slide);
+}
+
+bool SlideText::Finish(const std::vector<uint32_t> &slides, bool typing, bool join, bool &newStep,
+                       std::string &error) {
+  newStep = !join;
+  if (!join) {
+    m_Undo.emplace_back();
+    m_Undo.back().State = m_State;
+    m_Undo.back().Typing = typing;
+    ++m_StepCount;
+    if (m_Undo.size() > MaxSteps)
+      m_Undo.erase(m_Undo.begin());
+  }
+  Undone &step = m_Undo.back();
+  for (uint32_t slide : slides) {
+    if (!step.Slides.count(slide))
+      step.Slides[slide] = m_Slides.EditedSlide(slide);
+    xmlDoc *doc = m_Slides.SlideXml(slide);
+    m_Slides.SetEditedSlide(slide, doc ? Serialize(doc) : std::string(), true);
+    Forget(slide);
+    Recount(slide);
+  }
+  m_State = m_NextState++;
+  m_Redo.clear();
+  m_Typing = typing;
+  (void)error;
+  return true;
+}
+
+void SlideText::Swap(Undone &step) {
+  for (auto &[slide, bytes] : step.Slides) {
+    std::optional<std::string> now = m_Slides.EditedSlide(slide);
+    m_Slides.SetEditedSlide(slide, std::move(bytes), false);
+    bytes = std::move(now);
+    Forget(slide);
+    Recount(slide);
+  }
+  std::swap(m_State, step.State);
+  m_Typing = false;
+}
+
+bool SlideText::Undo(std::string &error) {
+  if (m_Undo.empty()) {
+    error = "There's nothing to undo";
+    return false;
+  }
+  Undone step = std::move(m_Undo.back());
+  m_Undo.pop_back();
+  Swap(step);
+  m_Redo.push_back(std::move(step));
+  return true;
+}
+
+bool SlideText::Redo(std::string &error) {
+  if (m_Redo.empty()) {
+    error = "There's nothing to redo";
+    return false;
+  }
+  Undone step = std::move(m_Redo.back());
+  m_Redo.pop_back();
+  Swap(step);
+  m_Undo.push_back(std::move(step));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Text
+
+bool SlideText::Replace(Position from, Position to, const std::string &given, bool typing, Position &caret,
+                        bool &newStep, std::string &error) {
+  newStep = false;
+  const std::string text = Cleaned(given);
+  if (!Order(from, to)) {
+    error = "There's no text here to change";
+    return false;
+  }
+  caret = from;
+  if (from == to && text.empty())
+    return true;
+  const uint32_t slide = SlideOf(from.Paragraph);
+  const uint32_t body = IndexOf(slide).Body[from.Paragraph - m_Starts[slide]];
+  const Fitting before = FitOf(slide, body);
+  const bool join = typing && m_Typing && !m_Undo.empty() && m_Undo.back().Typing &&
+                    m_Undo.back().Slides.count(slide) && (m_TypingAt == from || m_TypingAt == to);
+
+  Paragraph p{Element(from.Paragraph), slide};
+  const Look look = LookAt(p, from.Offset, from != to);
+  if (from.Paragraph == to.Paragraph) {
+    DeleteText(p, from.Offset, to.Offset);
+  } else {
+    std::vector<xmlNode *> between;
+    xmlNode *last = p.Node;
+    for (uint32_t k = from.Paragraph; k < to.Paragraph; ++k) {
+      last = DOCX::Next(last, Ns::A, "p");
+      if (k + 1 < to.Paragraph)
+        between.push_back(last);
+    }
+    DeleteText(p, from.Offset, p.Length());
+    DeleteText({last, slide}, 0, to.Offset);
+    for (xmlNode *n : between)
+      Remove(n);
+    Join(p, last);
+  }
+
+  uint32_t offset = from.Offset;
+  for (size_t at = 0;;) {
+    const size_t end = std::min(text.find('\n', at), text.size());
+    InsertText(p, offset, text.substr(at, end - at), look);
+    offset += static_cast<uint32_t>(end - at);
+    if (end == text.size())
+      break;
+    xmlNode *next = SplitParagraph(p, offset);
+    // An empty line keeps the look of the text it came from.
+    if (p.Length() == 0)
+      SetMark(p.Node, look);
+    p.Node = next;
+    offset = 0;
+    ++caret.Paragraph;
+    at = end + 1;
+  }
+  if (p.Length() == 0)
+    SetMark(p.Node, look);
+  caret.Offset = offset;
+
+  FitAgain(slide, body, before);
+  if (!Finish({slide}, typing, join, newStep, error))
+    return false;
+  caret = Clamp(caret);
+  m_TypingAt = caret;
+  return true;
+}
+
+bool SlideText::InsertBreak(Position from, Position to, DocumentCore::FlowBreak what, Position &caret,
+                            std::string &error) {
+  if (what != DocumentCore::FlowBreak::Line) {
+    error = "Text on a slide has no page breaks";
+    return false;
+  }
+  bool newStep = false;
+  return Replace(from, to, "\u2028", false, caret, newStep, error);
+}
+
+bool SlideText::ReplaceAll(const std::string &find, const std::string &with, bool matchCase, uint32_t &count,
+                           std::string &error) {
+  count = 0;
+  if (find.empty())
+    return true;
+  auto lower = [&](std::string s) {
+    if (!matchCase)
+      for (char &c : s)
+        if (c >= 'A' && c <= 'Z')
+          c = static_cast<char>(c - 'A' + 'a');
+    return s;
+  };
+  const std::string needle = lower(find);
+  std::string put = Cleaned(with);
+  std::replace(put.begin(), put.end(), '\n', ' ');
+  bool started = false, newStep = false;
+  for (uint32_t slide = 0; slide + 1 < m_Starts.size(); ++slide) {
+    // Where every match is, before anything moves; not in fields, whose
+    // text is worked out.
+    const Index index = IndexOf(slide);
+    std::map<uint32_t, std::vector<uint32_t>> found; // By paragraph on the slide
+    for (uint32_t k = 0; k < index.Texts.size(); ++k) {
+      const std::string hay = lower(index.Texts[k]);
+      std::vector<TextPiece> pieces;
+      for (size_t at = hay.find(needle); at != std::string::npos; at = hay.find(needle, at + needle.size())) {
+        if (pieces.empty())
+          pieces = Paragraph{Element(m_Starts[slide] + k), slide}.Get();
+        if (std::none_of(pieces.begin(), pieces.end(), [&](const TextPiece &piece) {
+              return piece.Is == TextPiece::Field && piece.From < at + needle.size() && piece.To > at;
+            }))
+          found[k].push_back(static_cast<uint32_t>(at));
+      }
+      if (found.count(k) && found[k].empty())
+        found.erase(k);
+    }
+    if (found.empty())
+      continue;
+    std::map<uint32_t, Fitting> bodies;
+    for (const auto &[k, places] : found)
+      if (!bodies.count(index.Body[k]))
+        bodies[index.Body[k]] = FitOf(slide, index.Body[k]);
+    for (const auto &[k, places] : found) {
+      const Paragraph p{Element(m_Starts[slide] + k), slide};
+      for (auto at = places.rbegin(); at != places.rend(); ++at) {
+        const Look look = LookAt(p, *at, true);
+        DeleteText(p, *at, *at + static_cast<uint32_t>(needle.size()));
+        InsertText(p, *at, put, look);
+        if (p.Length() == 0)
+          SetMark(p.Node, look);
+        ++count;
+      }
+    }
+    for (const auto &[body, before] : bodies)
+      FitAgain(slide, body, before);
+    // This slide now: its XML may not be kept while others are read.
+    if (!Finish({slide}, false, started, newStep, error))
+      return false;
+    started = true;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Looks
+
+template <typename F>
+bool SlideText::EachParagraph(Position from, Position to, std::string &error, F &&change) {
+  if (!Order(from, to)) {
+    error = "There's no text here to change";
+    return false;
+  }
+  const uint32_t slide = SlideOf(from.Paragraph);
+  const uint32_t body = IndexOf(slide).Body[from.Paragraph - m_Starts[slide]];
+  const Fitting before = FitOf(slide, body);
+  for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k)
+    change(k, Paragraph{Element(k), slide}, k == from.Paragraph ? from.Offset : 0,
+           k == to.Paragraph ? to.Offset : ~0u);
+  FitAgain(slide, body, before);
+  bool newStep = false;
+  return Finish({slide}, false, false, newStep, error);
+}
+
+bool SlideText::SetAlignment(Position from, Position to, TextAlign align, std::string &error) {
+  const char *value = align == TextAlign::Center    ? "ctr"
+                      : align == TextAlign::Right   ? "r"
+                      : align == TextAlign::Justify ? "just"
+                                                    : "l";
+  return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t, uint32_t) {
+    xmlSetProp(ParagraphProperties(p.Node), X("algn"), X(value));
+  });
+}
+
+bool SlideText::ChangeIndent(Position from, Position to, int steps, std::string &error) {
+  // Nothing to do (all as far as they go) isn't a step.
+  if (!Order(from, to))
+    return true;
+  auto level = [](const xmlNode *p) {
+    return DOCX::Number(DOCX::Plain(Child(p, Ns::A, "pPr"), "lvl")).value_or(0);
+  };
+  bool any = false;
+  for (uint32_t k = from.Paragraph; k <= to.Paragraph; ++k)
+    any = any || std::clamp(level(Element(k)) + steps, 0L, 8L) != level(Element(k));
+  if (!any)
+    return true;
+  return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t, uint32_t) {
+    const long now = std::clamp(level(p.Node) + steps, 0L, 8L);
+    xmlNode *pPr = ParagraphProperties(p.Node);
+    if (now > 0)
+      SetNumber(pPr, "lvl", now);
+    else
+      xmlUnsetProp(pPr, X("lvl"));
+  });
+}
+
+bool SlideText::SetParagraphKind(Position from, Position to, ParagraphKind kind, std::string &error) {
+  if (kind != ParagraphKind::Body && kind != ParagraphKind::Bullet && kind != ParagraphKind::Numbered) {
+    error = "Text on a slide is a list item or it isn't: it has no headings";
+    return false;
+  }
+  // Without bullets of its own, a paragraph has its placeholder's: those
+  // are kept to where they're what's asked for.
+  const int want = kind == ParagraphKind::Body ? 0 : kind == ParagraphKind::Bullet ? 1 : 2;
+  return EachParagraph(from, to, error, [&](uint32_t k, const Paragraph &p, uint32_t, uint32_t) {
+    xmlNode *pPr = ParagraphProperties(p.Node);
+    DropBullets(pPr);
+    const uint32_t slide = p.Slide;
+    Forget(slide);
+    const PPTX::LaidParagraph *laid = LaidOf(k);
+    const int has = laid ? laid->Bullet : 0;
+    const double margin = laid ? laid->Margin : 0;
+    if (has != want) {
+      if (want == 0) {
+        AddBullet(pPr, New(pPr, "buNone"));
+        SetNumber(pPr, "marL", 0);
+        SetNumber(pPr, "indent", 0);
+      } else {
+        if (want == 1) {
+          xmlNode *font = New(pPr, "buFont");
+          xmlSetProp(font, X("typeface"), X("Arial"));
+          AddBullet(pPr, font);
+        }
+        xmlNode *bullet = New(pPr, want == 1 ? "buChar" : "buAutoNum");
+        xmlSetProp(bullet, X(want == 1 ? "char" : "type"), X(want == 1 ? "\u2022" : "arabicPeriod"));
+        AddBullet(pPr, bullet);
+        // Room for it, where the text has none.
+        if (margin < 1) {
+          SetNumber(pPr, "marL", 342900);
+          SetNumber(pPr, "indent", -342900);
+        }
+      }
+    }
+    if (!pPr->properties && !pPr->children)
+      Remove(pPr);
+    Forget(slide);
+  });
+}
+
+bool SlideText::SetFlag(Position from, Position to, const char *attribute, bool on, std::string &error) {
+  if (!Order(from, to))
+    return true;
+  if (from == to)
+    return true;
+  return EachParagraph(from, to, error, [&](uint32_t, const Paragraph &p, uint32_t a, uint32_t b) {
+    b = std::min(b, p.Length());
+    const bool whole = a == 0 && b == p.Length();
+    if (a < b) {
+      SplitAt(p, a);
+      SplitAt(p, b);
+      for (const TextPiece &piece : p.Get()) {
+        if (piece.From < a || piece.To > b || piece.From == piece.To)
+          continue;
+        xmlNode *n = const_cast<xmlNode *>(piece.Node);
+        xmlNode *rPr = Child(n, Ns::A, "rPr");
+        if (!rPr) {
+          rPr = New(n, "rPr");
+          if (n->children)
+            xmlAddPrevSibling(n->children, rPr);
+          else
+            xmlAddChild(n, rPr);
+        }
+        xmlSetProp(rPr, X(attribute), X(on ? "1" : "0"));
+      }
+    }
+    if (whole)
+      if (xmlNode *mark = Child(p.Node, Ns::A, "endParaRPr"))
+        xmlSetProp(mark, X(attribute), X(on ? "1" : "0"));
+  });
+}
+
+bool SlideText::SetBold(Position from, Position to, bool bold, std::string &error) {
+  return SetFlag(from, to, "b", bold, error);
+}
+
+bool SlideText::SetItalic(Position from, Position to, bool italic, std::string &error) {
+  return SetFlag(from, to, "i", italic, error);
+}
+
+} // namespace PPTXEdit

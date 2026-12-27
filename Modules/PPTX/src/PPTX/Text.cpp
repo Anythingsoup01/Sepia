@@ -285,6 +285,39 @@ bool IsSpace(const std::string &t, size_t i, size_t &length) {
 
 } // namespace
 
+std::vector<TextPiece> PiecesOf(const xmlNode *p, uint32_t slide, std::string &text) {
+  std::vector<TextPiece> out;
+  text.clear();
+  for (const xmlNode *r = p ? p->children : nullptr; r; r = r->next) {
+    if (r->type != XML_ELEMENT_NODE || DOCX::NamespaceOf(r) != Ns::A)
+      continue;
+    TextPiece piece;
+    piece.Node = r;
+    piece.From = static_cast<uint32_t>(text.size());
+    if (IsA(r, "br")) {
+      piece.Is = TextPiece::Break;
+      text += "\u2028";
+    } else if (IsA(r, "r") || IsA(r, "fld")) {
+      piece.Is = IsA(r, "fld") ? TextPiece::Field : TextPiece::Run;
+      if (piece.Is == TextPiece::Field && Text(r, "type").value_or("") == "slidenum") {
+        text += std::to_string(slide + 1);
+      } else {
+        std::string own = DOCX::TextOf(Child(r, Ns::A, "t"));
+        // Vertical tabs are PowerPoint's line breaks inside a run.
+        for (char &c : own)
+          if (c == '\v')
+            c = '\n';
+        text += own;
+      }
+    } else {
+      continue;
+    }
+    piece.To = static_cast<uint32_t>(text.size());
+    out.push_back(piece);
+  }
+  return out;
+}
+
 std::vector<const xmlNode *> PPTXDocument::ListStylesFor(const Chain &chain, const Scope &scope) const {
   std::vector<const xmlNode *> out;
   const xmlNode *presentation = m_Presentation ? xmlDocGetRootElement(m_Presentation) : nullptr;
@@ -350,6 +383,7 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
   char anchor = box.Anchor;
   bool wrap = true;
   double fontScale = 1.0, spacingCut = 0.0;
+  LaidBody::Fit fits = LaidBody::None;
   std::string vert = "horz";
   int columns = 1;
   double columnGap = 0;
@@ -378,9 +412,11 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
     if (const xmlNode *fit = Child(bp, Ns::A, "normAutofit")) {
       fontScale = Long(fit, "fontScale").value_or(100000) / 100000.0;
       spacingCut = Long(fit, "lnSpcReduction").value_or(0) / 100000.0;
+      fits = LaidBody::Shrink;
     } else if (Child(bp, Ns::A, "noAutofit") || Child(bp, Ns::A, "spAutoFit")) {
       fontScale = 1.0;
       spacingCut = 0.0;
+      fits = Child(bp, Ns::A, "spAutoFit") ? LaidBody::Grow : LaidBody::None;
     }
   }
 
@@ -421,8 +457,15 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
     const xmlNode *Paragraph = nullptr;
     std::vector<std::pair<std::pair<int, int>, const xmlNode *>> Links; // Byte ranges, their a:hlinkClick
     std::optional<Rgba> BulletColour;
+    // For an editor.
+    std::vector<LaidRun> Runs;
+    LaidRun Mark;
+    char Align = 'l';
+    int Level = 0, BulletKind = 0;
+    double Margin = 0;
   };
   std::vector<Laid> laid;
+  const bool capture = cr && collect && collect->Bodies && box.Body->doc == scope.SlideDoc;
 
   std::map<int, long> counters; // Numbering, by level
   std::map<int, std::string> counterTypes;
@@ -515,39 +558,29 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
             start, end);
     };
 
-    for (const xmlNode *r = p->children; r; r = r->next) {
-      if (r->type != XML_ELEMENT_NODE || DOCX::NamespaceOf(r) != Ns::A)
-        continue;
-      const std::string kind = reinterpret_cast<const char *>(r->name);
-      if (kind != "r" && kind != "br" && kind != "fld")
-        continue;
-      const xmlNode *rPr = Child(r, Ns::A, "rPr");
+    auto laidRun = [&](const RunStyle &r, uint32_t from, uint32_t to) {
+      return LaidRun{from, to, r.Bold.value_or(false), r.Italic.value_or(false), r.Size.value_or(18.0), fontOf(r)};
+    };
+    for (const TextPiece &piece : PiecesOf(p, scope.Slide, text)) {
+      const xmlNode *rPr = Child(piece.Node, Ns::A, "rPr");
       RunStyle rs = style.Run;
       rs.Apply(rPr, scope.Colours);
-      std::string piece;
-      if (kind == "br") {
-        piece = "\u2028";
-      } else if (kind == "fld" && Text(r, "type").value_or("") == "slidenum") {
-        piece = std::to_string(scope.Slide + 1);
-      } else {
-        piece = DOCX::TextOf(Child(r, Ns::A, "t"));
-        // Vertical tabs are PowerPoint's line breaks inside a run.
-        for (char &c : piece)
-          if (c == '\v')
-            c = '\n';
-      }
-      const size_t start = text.size();
-      text += piece;
+      const bool isBreak = piece.Is == TextPiece::Break;
+      const size_t start = piece.From, end = piece.To;
+      if (capture)
+        l.Runs.push_back(laidRun(rs, piece.From, piece.To));
       const xmlNode *link = Child(rPr, Ns::A, "hlinkClick");
-      runAttrs(rs, start, text.size(), link != nullptr && kind != "br");
+      runAttrs(rs, start, end, link != nullptr && !isBreak);
       if (link && collect && collect->Links)
-        l.Links.push_back({{static_cast<int>(start), static_cast<int>(text.size())}, link});
-      if (!firstRun && kind != "br" && !piece.empty())
+        l.Links.push_back({{static_cast<int>(start), static_cast<int>(end)}, link});
+      if (!firstRun && !isBreak && end > start)
         firstRun = rs;
     }
     // The paragraph mark's size: an empty paragraph is a line of it.
     RunStyle mark = style.Run;
     mark.Apply(Child(p, Ns::A, "endParaRPr"), scope.Colours);
+    if (capture)
+      l.Mark = laidRun(mark, 0, 0);
     const double markSize = std::max(1.0, mark.Size.value_or(18.0) * fontScale);
     if (text.empty() || biggest == 0)
       biggest = markSize;
@@ -652,6 +685,10 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
       pango_layout_set_width(layout, ToUnits(std::max(1.0, width - layoutX)));
     }
     l.Layout = layout;
+    l.Align = align;
+    l.Level = level;
+    l.BulletKind = bulletKind;
+    l.Margin = marL;
 
     // Lines and their spacing.
     l.Line = style.Line.value_or(ParaStyle::Space{true, 1.0});
@@ -865,6 +902,45 @@ double PPTXDocument::DrawText(cairo_t *cr, const TextBox &box, const Scope &scop
           }
       }
     }
+  }
+  if (capture) {
+    LaidBody body;
+    body.Element = box.Body;
+    cairo_matrix_t m;
+    cairo_get_matrix(cr, &m);
+    const double matrix[6] = {m.xx, m.yx, m.xy, m.yy, m.x0, m.y0};
+    std::copy(matrix, matrix + 6, body.Matrix);
+    body.X = bx;
+    body.Y = by;
+    body.W = bw;
+    body.H = bh;
+    body.Total = total;
+    body.Room = room;
+    body.Fits = fits;
+    body.FontScale = fontScale;
+    body.SpacingCut = spacingCut;
+    body.ScaleY = scope.ScaleY;
+    body.Turned = turned;
+    body.Anchor = anchor;
+    body.Placeholder = box.Placeholder;
+    for (Laid &l : laid) {
+      LaidParagraph p;
+      p.Element = l.Paragraph;
+      p.Text = l.Text;
+      p.Layout = std::shared_ptr<PangoLayout>(static_cast<PangoLayout *>(g_object_ref(l.Layout)),
+                                              [](PangoLayout *layout) { g_object_unref(layout); });
+      p.X = l.X;
+      p.Baselines = l.Baselines;
+      p.Shifts = l.Shifts;
+      p.Runs = std::move(l.Runs);
+      p.Mark = l.Mark;
+      p.Align = l.Align;
+      p.Level = l.Level;
+      p.Bullet = l.BulletKind;
+      p.Margin = l.Margin;
+      body.Paragraphs.push_back(std::move(p));
+    }
+    collect->Bodies->push_back(std::move(body));
   }
   for (Laid &l : laid) {
     if (l.Layout)

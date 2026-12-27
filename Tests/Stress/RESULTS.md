@@ -38,6 +38,17 @@ yet, so no typing, Undo or Save). Render times are for whole slides;
 Slides are read when they're drawn (a few kept parsed), so opening doesn't
 grow with the slide count. The first page's time is mostly fonts loading.
 
+### PowerPoint, editing text (2026-12-27, stage 6)
+
+`--pages 5 --typing 20`, Release build. The worst keystroke is the first,
+when fonts load.
+
+| File | Slides | Open to edit | Typing avg (worst) | Undo | Save | Peak memory |
+|------|-------:|-------------:|-------------------:|-----:|-----:|------------:|
+| pptx-A many slides | 1000 | 36 | 1.1 (43) | 0.1 | 4.5 | 49 MB |
+| pptx-B few packed | 5 | 3.1 | 5.4 (55) | 0.5 | 0.1 | 51 MB |
+| pptx-C many packed | 500 | 230 | 5.2 (49) | 0.6 | 5.8 | 55 MB |
+
 ### Worth fixing
 
 - **Word, many packed pages (tables):** each keystroke takes about a

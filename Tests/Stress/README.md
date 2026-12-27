@@ -43,7 +43,8 @@ seconds is reported, and the run goes on), and is timed for:
 - **view**: opening, every page's size, rendering pages (`--pages N` for N
   spread through the document instead of all), reading their text, the
   outline, peak memory
-- **edit** (PDF, EPUB, Word): opening for editing; for EPUB and Word, typing
+- **edit** (PDF, EPUB, Word, PowerPoint): opening for editing; for all but
+  PDF, typing
   a character at a time at the start, middle and end (`--typing N`), with the
   caret's page rendered after each as the app does, deleting, undoing; saving
   a copy, as autosave does

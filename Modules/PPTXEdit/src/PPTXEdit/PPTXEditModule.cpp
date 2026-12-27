@@ -16,11 +16,7 @@ std::unique_ptr<PPTXEditDocument> PPTXEditDocument::Open(const std::filesystem::
   doc->m_Slides = PPTX::PPTXDocument::Open(path, error, message);
   if (!doc->m_Slides)
     return nullptr;
-  if (!doc->m_Zip.Open(path)) {
-    error = OpenError::InvalidFormat;
-    message = "The presentation couldn't be read again for saving";
-    return nullptr;
-  }
+  doc->m_Text = std::make_unique<SlideText>(*doc->m_Slides);
   doc->m_Path = path;
   return doc;
 }
@@ -65,9 +61,18 @@ std::unique_ptr<PPTXEditDocument> PPTXEditDocument::Create(const DocumentCore::N
 
 bool PPTXEditDocument::Write(const std::filesystem::path &path, std::string &error) const {
   DocumentCore::ZipWriter zip;
-  for (const std::string &name : m_Zip.Names()) {
+  // The file it came from is kept open: a new presentation's is gone from
+  // the disk straight away, and saving over it still reads the one that
+  // was opened. (Changed parts stay in memory after saving, so undo can go
+  // back past it.)
+  const DOCX::Package &package = m_Slides->Parts();
+  for (const std::string &name : package.Files().Names()) {
+    if (auto changed = package.Added().find(name); changed != package.Added().end()) {
+      zip.Add(name, changed->second);
+      continue;
+    }
     DocumentCore::ZipRaw raw;
-    if (!m_Zip.Raw(name, raw)) {
+    if (!package.Files().Raw(name, raw)) {
       error = "Part of the presentation couldn't be read: " + name;
       return false;
     }

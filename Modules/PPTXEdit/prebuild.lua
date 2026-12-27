@@ -1,9 +1,8 @@
 -- The PowerPoint edit module. A shared library the app loads with dlopen
 -- only when a presentation is made new or opened for editing. It compiles
 -- the view module's reader and drawing in, and writes the package back out
--- (zlib, in DocumentCore), copying every part as it was. For now it makes
--- new presentations from templates and saves them; slides can't be
--- changed yet. Only the DocumentModule_* functions are exported.
+-- (zlib, in DocumentCore), copying every part it didn't change. It makes
+-- new presentations from templates, and edits the text on slides. Only the DocumentModule_* functions are exported.
 Project = {
 	name = "PPTXEditModule",
 	language = "C++",

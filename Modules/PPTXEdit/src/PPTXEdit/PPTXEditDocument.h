@@ -4,6 +4,7 @@
 #include "DocumentCore/Module.h"
 #include "DocumentCore/Zip.h"
 #include "PPTX/PPTXDocument.h"
+#include "PPTXEdit/SlideText.h"
 
 #include <filesystem>
 #include <memory>
@@ -12,9 +13,9 @@
 namespace PPTXEdit {
 
 // A presentation opened for editing. It is drawn by the view module's
-// PPTXDocument, compiled in. Nothing in it can be changed yet (the slides
-// come with stage 6), but it can be made from a template and saved: every
-// part is copied as it is stored.
+// PPTXDocument, compiled in. The text on its slides can be changed
+// (SlideText); slides and shapes themselves can't yet. Saving writes the
+// slides that were changed, and copies every other part as it is stored.
 class PPTXEditDocument : public DocumentCore::IEditableDocument {
 public:
   static std::unique_ptr<PPTXEditDocument> Open(const std::filesystem::path &path,
@@ -43,7 +44,10 @@ public:
     return m_Slides->GetOutline(out);
   }
 
-  uint32_t GetEditFeatures() const override { return 0; }
+  uint32_t GetEditFeatures() const override {
+    return DocumentCore::EditFeature_FlowText | DocumentCore::EditFeature_Slides;
+  }
+  DocumentCore::IFlowText *AsFlowText() override { return m_Text.get(); }
   bool DeletePages(const std::vector<uint32_t> &, DocumentCore::PageMap &,
                    std::string &error) override {
     return Unsupported(error);
@@ -100,11 +104,11 @@ public:
                      std::string &error) override {
     return Unsupported(error);
   }
-  bool CanUndo() const override { return false; }
-  bool CanRedo() const override { return false; }
-  bool Undo(std::string &error) override { return Unsupported(error); }
-  bool Redo(std::string &error) override { return Unsupported(error); }
-  bool IsModified() const override { return false; }
+  bool CanUndo() const override { return m_Text->CanUndo(); }
+  bool CanRedo() const override { return m_Text->CanRedo(); }
+  bool Undo(std::string &error) override { return m_Text->Undo(error); }
+  bool Redo(std::string &error) override { return m_Text->Redo(error); }
+  bool IsModified() const override { return m_Text->IsModified(); }
   const std::filesystem::path &GetPath() const override { return m_Path; }
   bool Save(const std::filesystem::path &path,
             const std::vector<DocumentCore::Annotation> &annotations,
@@ -113,6 +117,7 @@ public:
     if (!Write(path, error))
       return false;
     m_Path = path;
+    m_Text->MarkSaved();
     return true;
   }
   bool SaveCopy(const std::filesystem::path &path,
@@ -125,18 +130,16 @@ public:
 private:
   PPTXEditDocument() = default;
   static bool Unsupported(std::string &error) {
-    error = "Presentations can't be changed here yet";
+    error = "Presentations can't be changed that way yet";
     return false;
   }
-  // Every part of the package, as it's stored, to path (by way of a file
-  // beside it, renamed over it at the end).
+  // Every part of the package to path, changed slides as they are now and
+  // the rest as they're stored (by way of a file beside it, renamed over
+  // it at the end).
   bool Write(const std::filesystem::path &path, std::string &error) const;
 
   std::unique_ptr<PPTX::PPTXDocument> m_Slides;
-  // The file it came from, kept open: a new presentation's file is gone
-  // from the disk straight away, and saving over the file it came from
-  // still reads the one that was opened.
-  DocumentCore::Zip m_Zip;
+  std::unique_ptr<SlideText> m_Text;
   std::filesystem::path m_Path;
 };
 

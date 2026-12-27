@@ -32,6 +32,14 @@ struct PageRect {
   Rect Box;
 };
 
+// A text box with nothing in it yet, and what to say there ("Click to add
+// title"). Only the view shows it.
+struct FlowPrompt {
+  uint32_t Page = 0;
+  Rect Box;
+  std::string Text;
+};
+
 // What a paragraph is.
 enum class ParagraphKind : uint8_t {
   Body,
@@ -549,6 +557,12 @@ public:
     count = 0;
     error = "This kind of document has no table of contents to update";
     return false;
+  }
+
+  // Documents with EditFeature_Slides: a page's empty placeholders.
+  virtual void GetPrompts(uint32_t page, std::vector<FlowPrompt> &out) {
+    (void)page;
+    out.clear();
   }
 
   // How many undo steps edits have made so far: compared before and after

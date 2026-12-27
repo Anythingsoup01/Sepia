@@ -1,0 +1,164 @@
+#pragma once
+
+#include "DocumentCore/FlowText.h"
+#include "PPTX/PPTXDocument.h"
+
+#include <libxml/tree.h>
+
+#include <list>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace PPTXEdit {
+
+// The text on a presentation's slides, for editing. Every text box, shape
+// and table cell with text is a story of its own: paragraphs are counted
+// through them all, slide by slide, but moving the caret, selecting and
+// deleting stay in one.
+//
+// Edits change the slide's XML in place, so whatever Sepia doesn't know
+// about stays as it was, and the slide's new bytes are given to the
+// document to draw and save from. Undo puts the bytes of the slides a step
+// changed back.
+//
+// SlideText.cpp finds positions and moves the caret; SlideEdit.cpp makes
+// the changes, and undoes them.
+class SlideText : public DocumentCore::IFlowText {
+public:
+  using Position = DocumentCore::TextPosition;
+
+  explicit SlideText(PPTX::PPTXDocument &slides);
+  ~SlideText() override = default;
+
+  bool PositionAt(uint32_t page, DocumentCore::Point point, Position &out) override;
+  bool CaretAt(Position at, uint32_t &page, DocumentCore::Rect &caret) override;
+  Position Move(Position from, DocumentCore::CaretMove move, float x) override;
+  void RangeRects(Position from, Position to, std::vector<DocumentCore::PageRect> &out) override;
+  std::string GetText(Position from, Position to) override;
+  DocumentCore::FlowStyle StyleAt(Position at) override;
+  void GetPrompts(uint32_t page, std::vector<DocumentCore::FlowPrompt> &out) override;
+
+  bool Replace(Position from, Position to, const std::string &text, bool typing, Position &caret,
+               bool &newStep, std::string &error) override;
+  bool ReplaceAll(const std::string &find, const std::string &with, bool matchCase, uint32_t &count,
+                  std::string &error) override;
+  bool InsertBreak(Position from, Position to, DocumentCore::FlowBreak what, Position &caret,
+                   std::string &error) override;
+  bool SetParagraphKind(Position from, Position to, DocumentCore::ParagraphKind kind,
+                        std::string &error) override;
+  bool SetAlignment(Position from, Position to, DocumentCore::TextAlign align,
+                    std::string &error) override;
+  bool ChangeIndent(Position from, Position to, int steps, std::string &error) override;
+  bool SetBold(Position from, Position to, bool bold, std::string &error) override;
+  bool SetItalic(Position from, Position to, bool italic, std::string &error) override;
+
+  // A book's: slides have none of these.
+  bool StartChapter(Position, std::string &error) override { return BooksOnly(error); }
+  bool Clean(DocumentCore::Cleanup, size_t &changed, std::string &error) override {
+    changed = 0;
+    return BooksOnly(error);
+  }
+  DocumentCore::BookInfo GetInfo() override { return {}; }
+  bool SetInfo(const DocumentCore::BookInfo &, std::string &error) override {
+    return BooksOnly(error);
+  }
+
+  uint64_t GetStepCount() const override { return m_StepCount; }
+
+  bool CanUndo() const { return !m_Undo.empty(); }
+  bool CanRedo() const { return !m_Redo.empty(); }
+  bool Undo(std::string &error);
+  bool Redo(std::string &error);
+  bool IsModified() const { return m_State != m_Saved; }
+  void MarkSaved() {
+    m_Saved = m_State;
+    m_Typing = false;
+  }
+
+private:
+  static bool BooksOnly(std::string &error) {
+    error = "A presentation has no chapters or book details";
+    return false;
+  }
+
+  // ---------------------------------------------------------------------
+  // Finding (SlideText.cpp)
+
+  // A slide's paragraphs: their text, and which body each is in.
+  struct Index {
+    uint32_t Slide = 0;
+    std::vector<std::string> Texts;
+    std::vector<uint32_t> Body;       // By paragraph
+    std::vector<uint32_t> BodyStart;  // By body: its first paragraph; one more at the end
+  };
+  // A slide's text laid out, by paragraph.
+  struct View {
+    uint32_t Slide = 0;
+    std::vector<PPTX::LaidBody> Bodies;
+    // Which of Bodies, and which paragraph of it; -1 if it isn't drawn.
+    std::vector<std::pair<int, int>> Paragraphs;
+  };
+  const Index &IndexOf(uint32_t slide);
+  const View &ViewOf(uint32_t slide);
+  void Forget(uint32_t slide); // Its index and layout, after a change
+  void Recount(uint32_t slide);
+
+  uint32_t Total() const { return m_Starts.back(); }
+  uint32_t SlideOf(uint32_t paragraph) const;
+  // Put inside the text, on a character and outside any field.
+  Position Clamp(Position at, bool forward = false);
+  // The first and last paragraphs of the story paragraph is in.
+  std::pair<uint32_t, uint32_t> StoryOf(uint32_t paragraph);
+  // from before to, both in from's story; false if there's no text at all.
+  bool Order(Position &from, Position &to);
+  const std::string &TextOf(uint32_t paragraph);
+  // Its layout, or null if it isn't drawn.
+  const PPTX::LaidParagraph *LaidOf(uint32_t paragraph, const PPTX::LaidBody **body = nullptr);
+  // The start of the character (or word) after or before offset.
+  uint32_t Step(uint32_t paragraph, uint32_t offset, bool forward, bool word);
+  // The place on a line nearest x (the layout's space).
+  static uint32_t OffsetOn(const PPTX::LaidParagraph &p, int line, double x);
+
+  // ---------------------------------------------------------------------
+  // Changing (SlideEdit.cpp)
+
+  struct Undone {
+    std::map<uint32_t, std::optional<std::string>> Slides; // What each was
+    uint64_t State = 0; // The document's state on the step's other side
+    bool Typing = false;
+  };
+  // The a:p a paragraph is now.
+  xmlNode *Element(uint32_t paragraph);
+  // How a body's text fitted its box, to fit it again after a change.
+  struct Fitting {
+    bool Known = false;
+    double Total = 0;
+  };
+  Fitting FitOf(uint32_t slide, uint32_t body);
+  void FitAgain(uint32_t slide, uint32_t body, const Fitting &before);
+  // The changed slides' XML handed over, as one step (or part of the one
+  // before, for typing that goes on).
+  bool Finish(const std::vector<uint32_t> &slides, bool typing, bool join, bool &newStep,
+              std::string &error);
+  void Swap(Undone &step);
+  // Every paragraph from..to touches changed by change, as a step.
+  template <typename F>
+  bool EachParagraph(Position from, Position to, std::string &error, F &&change);
+  bool SetFlag(Position from, Position to, const char *attribute, bool on, std::string &error);
+
+  PPTX::PPTXDocument &m_Slides;
+  std::vector<uint32_t> m_Starts; // By slide: its first paragraph; one more at the end
+  std::list<Index> m_Indexes;     // Most recent first
+  std::list<View> m_Views;
+
+  std::vector<Undone> m_Undo, m_Redo;
+  uint64_t m_StepCount = 0;
+  uint64_t m_State = 0, m_Saved = 0, m_NextState = 1;
+  bool m_Typing = false;  // The last change was typing
+  Position m_TypingAt;    // Where it left the caret
+};
+
+} // namespace PPTXEdit

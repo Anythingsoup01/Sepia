@@ -24,6 +24,54 @@ typedef struct _cairo_surface cairo_surface_t;
 
 namespace PPTX {
 
+// A piece of a paragraph: a run's text, a line break, or a field (whose
+// text is worked out, and is all one to an editor).
+struct TextPiece {
+  const xmlNode *Node = nullptr; // The a:r, a:br or a:fld
+  enum Kind : uint8_t { Run, Break, Field } Is = Run;
+  uint32_t From = 0, To = 0; // Its bytes in the paragraph's text
+};
+// A paragraph's (a:p's) pieces, their text put together in text. A line
+// break is U+2028.
+std::vector<TextPiece> PiecesOf(const xmlNode *p, uint32_t slide, std::string &text);
+
+// Text as it's laid out on a slide, for an editor: where each line of each
+// paragraph of a text body is, and how its text looks. Element pointers
+// are good until the slide's XML changes.
+struct LaidRun {
+  uint32_t From = 0, To = 0;
+  bool Bold = false, Italic = false;
+  double Size = 18;
+  std::string Font;
+};
+struct LaidParagraph {
+  const xmlNode *Element = nullptr; // Its a:p
+  std::string Text;
+  std::shared_ptr<PangoLayout> Layout;
+  double X = 0;                  // The layout's left edge
+  std::vector<double> Baselines; // Each line's
+  std::vector<double> Shifts;    // How far right each is (its column)
+  std::vector<LaidRun> Runs;
+  LaidRun Mark; // The paragraph's mark: how an empty one is set
+  char Align = 'l';
+  int Level = 0;
+  int Bullet = 0; // 0 none, 1 a character, 2 numbering
+  double Margin = 0;
+};
+struct LaidBody {
+  const xmlNode *Element = nullptr; // Its txBody
+  double Matrix[6] = {1, 0, 0, 1, 0, 0}; // To the page: xx, yx, xy, yy, x0, y0
+  double X = 0, Y = 0, W = 0, H = 0;     // Its box, before that
+  double Total = 0, Room = 0;            // The text's height, and the room for it
+  enum Fit : uint8_t { None, Shrink, Grow } Fits = None; // normAutofit, spAutoFit
+  double FontScale = 1, SpacingCut = 0;  // What Shrink has come to
+  double ScaleY = 1;                     // Its group's children's scale down
+  bool Turned = false;                   // Vertical text
+  char Anchor = 't';
+  std::string Placeholder; // Its type ("title", "body"...), empty if it isn't one
+  std::vector<LaidParagraph> Paragraphs;
+};
+
 // A PowerPoint presentation, a slide to a page, drawn as PowerPoint draws
 // them: each slide over its layout and master (their backgrounds and
 // shapes, their placeholders' places and text styles), with the theme's
@@ -50,6 +98,25 @@ public:
   bool GetLinks(std::vector<DocumentCore::PageLink> &out) override;
   bool GetOutline(std::vector<DocumentCore::OutlineItem> &out) override;
 
+  // For the edit module, which changes slides' XML in place.
+  //
+  const DOCX::Package &Parts() const { return m_Package; }
+  // A slide's XML, parsed. Kept until a few other slides have been used.
+  xmlDoc *SlideXml(uint32_t index) { return SlideDoc(index); }
+  // The text bodies on a slide that can be edited, in drawing order:
+  // shapes' (p:txBody) and table cells' (a:txBody). Not those in
+  // mc:AlternateContent, which are there twice.
+  std::vector<xmlNode *> TextBodies(uint32_t index);
+  // Those bodies laid out.
+  void LayOutText(uint32_t index, std::vector<LaidBody> &out);
+  // A slide's new XML as it's to be saved, or nothing if it's as it was in
+  // the file; and setting it. parsed: the kept XML already is what bytes
+  // say (it's what they were made from).
+  std::optional<std::string> EditedSlide(uint32_t index) const;
+  void SetEditedSlide(uint32_t index, std::optional<std::string> bytes, bool parsed);
+  // The kept XML forgotten, and read again from what was last set.
+  void ForgetSlide(uint32_t index);
+
 protected:
   PPTXDocument();
   bool Load(const std::filesystem::path &path, DocumentCore::OpenError &error, std::string &message);
@@ -72,6 +139,9 @@ protected:
   struct Slide {
     std::string Part;
     int Layout = -2; // -2: not looked up yet; -1: none
+    // Read once, and again when the slide is changed.
+    std::optional<std::string> Title;
+    std::optional<std::vector<DocumentCore::PageLink>> Links;
   };
 
   // A slide's parsed document, kept among the few most recently used.
@@ -88,6 +158,7 @@ protected:
   struct Collect {
     std::vector<DocumentCore::TextWord> *Words = nullptr;
     std::vector<DocumentCore::PageLink> *Links = nullptr;
+    std::vector<LaidBody> *Bodies = nullptr; // The slide's own only
     uint32_t Page = 0;
   };
 
@@ -147,6 +218,7 @@ protected:
     char Anchor = 't';                             // 't', 'c', 'b'
     bool CellInsets = false;                       // A table cell: insets from its tcPr
     double Insets[4] = {7.2, 3.6, 7.2, 3.6};       // l, t, r, b
+    std::string Placeholder;                       // The shape's type of placeholder
   };
   // Lays out (and, when cr isn't null, draws) the box's text; gives its
   // height.

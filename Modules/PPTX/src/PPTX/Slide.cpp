@@ -305,6 +305,38 @@ void PPTXDocument::DrawTree(cairo_t *cr, const xmlNode *tree, const Scope &scope
   }
 }
 
+// The same shapes as DrawTree goes through, for their text.
+static void BodiesIn(xmlNode *tree, std::vector<xmlNode *> &out) {
+  for (xmlNode *shape = tree ? tree->children : nullptr; shape; shape = shape->next) {
+    if (shape->type != XML_ELEMENT_NODE || Hidden(shape))
+      continue;
+    if (IsP(shape, "sp")) {
+      xmlNode *body = Child(shape, Ns::P, "txBody");
+      if (body && Child(body, Ns::A, "p"))
+        out.push_back(body);
+    } else if (IsP(shape, "grpSp")) {
+      BodiesIn(shape, out);
+    } else if (IsP(shape, "graphicFrame")) {
+      const xmlNode *tbl = Child(Child(Child(shape, Ns::A, "graphic"), Ns::A, "graphicData"), Ns::A, "tbl");
+      for (xmlNode *tr = Child(tbl, Ns::A, "tr"); tr; tr = DOCX::Next(tr, Ns::A, "tr"))
+        for (xmlNode *tc = Child(tr, Ns::A, "tc"); tc; tc = DOCX::Next(tc, Ns::A, "tc")) {
+          if (Flag(tc, "hMerge", false) || Flag(tc, "vMerge", false))
+            continue;
+          xmlNode *body = Child(tc, Ns::A, "txBody");
+          if (body && Child(body, Ns::A, "p"))
+            out.push_back(body);
+        }
+    }
+  }
+}
+
+std::vector<xmlNode *> PPTXDocument::TextBodies(uint32_t index) {
+  std::vector<xmlNode *> out;
+  if (xmlDoc *doc = index < m_Slides.size() ? SlideDoc(index) : nullptr)
+    BodiesIn(Child(Child(xmlDocGetRootElement(doc), Ns::P, "cSld"), Ns::P, "spTree"), out);
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Shapes
 
@@ -421,6 +453,7 @@ void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope,
     if (levels[k])
       text.BodyProps.push_back(Child(Child(levels[k], Ns::P, "txBody"), Ns::A, "bodyPr"));
   text.ListStyles = ListStylesFor(chain, scope);
+  text.Placeholder = chain.Type;
   if (style) {
     const xmlNode *ref = Child(style, Ns::A, "fontRef");
     if (ref) {

@@ -375,22 +375,72 @@ bool PPTXDocument::GetLinks(std::vector<DocumentCore::PageLink> &out) {
   cairo_t *cr = MeasuringContext(surface);
   std::vector<DocumentCore::TextWord> words;
   for (uint32_t i = 0; i < m_Slides.size(); ++i) {
+    if (m_Slides[i].Links) {
+      out.insert(out.end(), m_Slides[i].Links->begin(), m_Slides[i].Links->end());
+      continue;
+    }
+    std::vector<DocumentCore::PageLink> &links = m_Slides[i].Links.emplace();
     // Only slides that have a link are gone over.
     auto bytes = m_Package.Read(m_Slides[i].Part);
     if (!bytes || bytes->find("hlinkClick") == std::string::npos)
       continue;
     Collect collect;
-    collect.Links = &out;
+    collect.Links = &links;
     collect.Words = &words;
     collect.Page = i;
     words.clear();
     cairo_save(cr);
     DrawSlide(cr, i, &collect);
     cairo_restore(cr);
+    out.insert(out.end(), links.begin(), links.end());
   }
   cairo_destroy(cr);
   cairo_surface_destroy(surface);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// For the edit module
+
+void PPTXDocument::LayOutText(uint32_t index, std::vector<LaidBody> &out) {
+  out.clear();
+  if (index >= m_Slides.size())
+    return;
+  cairo_surface_t *surface = nullptr;
+  cairo_t *cr = MeasuringContext(surface);
+  Collect collect;
+  collect.Bodies = &out;
+  collect.Page = index;
+  DrawSlide(cr, index, &collect);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+}
+
+std::optional<std::string> PPTXDocument::EditedSlide(uint32_t index) const {
+  const auto &added = m_Package.Added();
+  auto it = added.find(m_Slides[index].Part);
+  return it == added.end() ? std::nullopt : std::optional<std::string>(it->second);
+}
+
+void PPTXDocument::SetEditedSlide(uint32_t index, std::optional<std::string> bytes, bool parsed) {
+  Slide &slide = m_Slides[index];
+  if (bytes)
+    m_Package.Add(slide.Part, std::move(*bytes));
+  else
+    m_Package.Remove(slide.Part);
+  slide.Title.reset();
+  slide.Links.reset();
+  if (!parsed)
+    ForgetSlide(index);
+}
+
+void PPTXDocument::ForgetSlide(uint32_t index) {
+  for (auto it = m_SlideDocs.begin(); it != m_SlideDocs.end(); ++it)
+    if (it->first == index) {
+      xmlFreeDoc(it->second);
+      m_SlideDocs.erase(it);
+      return;
+    }
 }
 
 // A placeholder's type, as its p:ph says ("obj" when it doesn't).
@@ -408,9 +458,9 @@ static std::string PlaceholderType(const xmlNode *sp) {
 bool PPTXDocument::GetOutline(std::vector<DocumentCore::OutlineItem> &out) {
   out.clear();
   for (uint32_t i = 0; i < m_Slides.size(); ++i) {
-    std::string title;
     // Read on its own, not kept: the outline wants every slide once.
-    xmlDoc *doc = ParsePart(m_Package, m_Slides[i].Part);
+    xmlDoc *doc = m_Slides[i].Title ? nullptr : ParsePart(m_Package, m_Slides[i].Part);
+    std::string title = m_Slides[i].Title.value_or("");
     const xmlNode *tree = doc ? Child(Child(xmlDocGetRootElement(doc), Ns::P, "cSld"), Ns::P, "spTree") : nullptr;
     for (const xmlNode *sp = tree ? tree->children : nullptr; sp && title.empty(); sp = sp->next) {
       if (!DOCX::Is(sp, Ns::P, "sp"))
@@ -430,6 +480,7 @@ bool PPTXDocument::GetOutline(std::vector<DocumentCore::OutlineItem> &out) {
     for (char &c : title)
       if (c == '\n' || c == '\t' || c == '\v')
         c = ' ';
+    m_Slides[i].Title = title;
     DocumentCore::OutlineItem item;
     item.Title = std::to_string(i + 1) + (title.empty() ? ". Slide " + std::to_string(i + 1) : ". " + title);
     item.Target.Page = static_cast<int32_t>(i);

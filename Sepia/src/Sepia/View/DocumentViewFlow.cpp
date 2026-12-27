@@ -25,6 +25,7 @@ using DocumentCore::TextAlign;
 using DocumentCore::TextPosition;
 
 static const ImU32 FlowSelectionColor = IM_COL32(40, 120, 255, 70);
+static const ImU32 FlowPromptColor = IM_COL32(128, 128, 128, 200);
 static const char *FlowMenu = "##flow-menu";
 static const char *CleanupMenu = "##cleanup-menu";
 static const char *BookInfoPopup = "Book Details";
@@ -607,6 +608,19 @@ void DocumentView::HandleFlowKeys() {
     FlowReplace("", !selection);
     return;
   }
+  // Slides: Tab at a paragraph's start, or with several selected, moves
+  // them a level in (Shift: out); anywhere else it's a tab.
+  if (HasSlides() && pressed(ImGuiKey_Tab)) {
+    if (start.Offset == 0 || start.Paragraph != end.Paragraph || shift)
+      FlowIndent(shift ? -1 : 1);
+    else
+      FlowReplace("\t", true);
+    return;
+  }
+  if (HasSlides() && shift && (pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter))) {
+    FlowBreak(DocumentCore::FlowBreak::Line);
+    return;
+  }
   if (pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter)) {
     // Shift+Enter: a line break inside the paragraph isn't offered by the
     // book's text model; both start a paragraph.
@@ -648,6 +662,8 @@ void DocumentView::DrawFlow(ImDrawList *drawList, float scale) {
       top->AddText(pos, IM_COL32(255, 255, 255, 255), m_FlowNotice.c_str());
     }
   }
+  if (HasSlides())
+    DrawFlowPrompts(drawList, scale);
   if (!m_FlowCursor)
     return;
   for (const VisiblePage &visible : m_Visible) {
@@ -687,6 +703,36 @@ void DocumentView::DrawFlow(ImDrawList *drawList, float scale) {
   }
 }
 
+void DocumentView::DrawFlowPrompts(ImDrawList *drawList, float scale) {
+  if (m_FlowPromptsVersion != m_ContentVersion) {
+    m_FlowPrompts.clear();
+    m_FlowPromptsVersion = m_ContentVersion;
+  }
+  for (const VisiblePage &visible : m_Visible) {
+    auto it = m_FlowPrompts.find(visible.Page);
+    if (it == m_FlowPrompts.end()) {
+      std::vector<DocumentCore::FlowPrompt> prompts;
+      std::unique_lock pause = m_Worker->Pause();
+      m_Flow->GetPrompts(visible.Page, prompts);
+      it = m_FlowPrompts.emplace(visible.Page, std::move(prompts)).first;
+    }
+    for (const DocumentCore::FlowPrompt &prompt : it->second) {
+      const ImVec2 min(visible.Min.x + prompt.Box.X0 * scale, visible.Min.y + prompt.Box.Y0 * scale);
+      const ImVec2 max(visible.Min.x + prompt.Box.X1 * scale, visible.Min.y + prompt.Box.Y1 * scale);
+      drawList->AddRect(min, max, FlowPromptColor);
+      // The words go once the caret's there.
+      if (m_FlowCursor && m_FlowCaretValid && m_FlowCaretPage == visible.Page &&
+          prompt.Box.Contains((m_FlowCaretRect.X0 + m_FlowCaretRect.X1) * 0.5f,
+                              (m_FlowCaretRect.Y0 + m_FlowCaretRect.Y1) * 0.5f))
+        continue;
+      const ImVec2 size = ImGui::CalcTextSize(prompt.Text.c_str());
+      if (size.x < max.x - min.x && size.y < max.y - min.y)
+        drawList->AddText(ImVec2((min.x + max.x - size.x) * 0.5f, (min.y + max.y - size.y) * 0.5f),
+                          FlowPromptColor, prompt.Text.c_str());
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The toolbar
 
@@ -721,17 +767,25 @@ void DocumentView::DrawFlowToolbar() {
                                    ParagraphKind::Heading2, ParagraphKind::Heading3,
                                    ParagraphKind::Quote,    ParagraphKind::Bullet,
                                    ParagraphKind::Numbered};
-    for (ParagraphKind kind : kinds)
+    for (ParagraphKind kind : kinds) {
+      // Text on a slide is a list item or not; it has no headings.
+      if (HasSlides() && kind != ParagraphKind::Body && kind != ParagraphKind::Bullet &&
+          kind != ParagraphKind::Numbered)
+        continue;
       if (ImGui::Selectable(KindName(kind), kind == m_FlowStyle.Kind)) {
         FlowEdit([&](DocumentCore::IFlowText &flow, bool &, std::string &error) {
           return flow.SetParagraphKind(a, b, kind, error);
         });
         FlowCaretChanged();
       }
+    }
     ImGui::EndCombo();
   }
-  ImGui::SetItemTooltip("What the paragraph is: body text, a heading, a quotation "
-                        "or a list item. Headings make the contents.");
+  ImGui::SetItemTooltip("%s", HasSlides()
+                                  ? "Whether the paragraph is an item of a list. Tab and Shift+Tab "
+                                    "at its start change its level."
+                                  : "What the paragraph is: body text, a heading, a quotation "
+                                    "or a list item. Headings make the contents.");
   ImGui::SameLine(0.0f, 6.0f);
   if (Widgets::IconButton(Icons::Bold, "Bold (Ctrl+B)", m_FlowStyle.Bold, selection)) {
     const bool bold = !m_FlowStyle.Bold;

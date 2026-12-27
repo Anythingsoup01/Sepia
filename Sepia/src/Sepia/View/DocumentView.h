@@ -13,6 +13,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <array>
 #include <optional>
@@ -592,6 +593,16 @@ private:
   uint32_t m_RichColor = 0xC00000;     // The font colour button's
   uint32_t m_RichHighlight = 0xFFFF00; // The highlight button's
   std::vector<std::string> m_ParagraphStyles; // The document's, for the list
+  // Text on slides (EditFeature_Slides: a presentation): line breaks and
+  // list levels, and prompts where a slide's boxes are empty. The prompts
+  // are read again after every change.
+  bool HasSlides() const {
+    return (m_EditFeatures & DocumentCore::EditFeature_Slides) != 0;
+  }
+  void DrawFlowPrompts(ImDrawList *drawList, float scale);
+  std::map<uint32_t, std::vector<DocumentCore::FlowPrompt>> m_FlowPrompts;
+  uint64_t m_FlowPromptsVersion = 0;
+
   // Tables (EditFeature_Tables): the cell the caret is in, the Insert
   // section's table picker, and the Table section.
   std::optional<DocumentCore::TableCell> m_FlowTable;

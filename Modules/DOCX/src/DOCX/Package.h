@@ -45,6 +45,8 @@ public:
   // For an editor: a part that isn't in the archive yet (a picture put in),
   // read from here on until the package is opened again.
   void Add(const std::string &part, std::string bytes) { m_Added[part] = std::move(bytes); }
+  // Taken out again: the archive's own, if it has one, is read from now on.
+  void Remove(const std::string &part) { m_Added.erase(part); }
   const std::map<std::string, std::string> &Added() const { return m_Added; }
 
   // The document's main part ("word/document.xml").

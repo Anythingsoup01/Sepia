@@ -4,8 +4,11 @@ set_property(TARGET PPTXEditModule PROPERTY CXX_STANDARD 20)
 target_sources(PPTXEditModule PRIVATE
 src/PPTXEdit/PPTXEditModule.cpp
 src/PPTXEdit/PPTXTemplates.cpp
+src/PPTXEdit/SlideEdit.cpp
+src/PPTXEdit/SlideText.cpp
 src/PPTXEdit/PPTXEditDocument.h
 src/PPTXEdit/PPTXTemplates.h
+src/PPTXEdit/SlideText.h
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Drawing.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Drawing.h
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Geometry.cpp

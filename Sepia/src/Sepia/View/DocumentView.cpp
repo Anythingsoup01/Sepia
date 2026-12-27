@@ -53,6 +53,7 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_FlowCursor.reset();
   m_FlowSelecting = false;
   m_FlowCaretValid = false;
+  m_FlowPrompts.clear();
   m_BookInfoOpen = m_BookInfoRequested = false;
   m_Recovered = false;
   m_EditFeatures = 0;
@@ -881,8 +882,9 @@ bool DocumentView::HasTool(EditTool tool) const {
   switch (tool) {
   case EditTool::Select:
     // A word processor's document is only typed in: clicking a picture or
-    // chart there chooses it, and highlighting colours the text itself.
-    return m_EditFeatures != 0 && !(m_Flow && HasRichText());
+    // chart there chooses it, and highlighting colours the text itself. So
+    // are slides.
+    return m_EditFeatures != 0 && !(m_Flow && (HasRichText() || HasSlides()));
   case EditTool::Highlight:
     return (m_EditFeatures & DocumentCore::EditFeature_Highlights) != 0;
   case EditTool::Note:

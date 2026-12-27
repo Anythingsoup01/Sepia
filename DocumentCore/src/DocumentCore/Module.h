@@ -117,7 +117,8 @@ public:
 //     pictures, notes, headers, page setup, links, charts, comments,
 //     tracked changes and tables of contents in flowing text;
 //     IFlowText::ReplaceAll
-#define DOCUMENT_MODULE_API_VERSION 18
+// 19: EditFeature_Slides, IFlowText::GetPrompts: text on slides
+#define DOCUMENT_MODULE_API_VERSION 19
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

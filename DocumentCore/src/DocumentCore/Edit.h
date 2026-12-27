@@ -49,6 +49,9 @@ enum EditFeature : uint32_t {
   EditFeature_Charts = 1 << 18,
   EditFeature_Review = 1 << 19,   // Comments and tracked changes in flowing text
   EditFeature_Contents = 1 << 20, // A table of contents in flowing text
+  // The text is slides' (IFlowText over their text boxes, each a story of
+  // its own): line breaks, list levels, and IFlowText::GetPrompts.
+  EditFeature_Slides = 1 << 21,
 };
 
 // Where each page went after a page edit: map[old index] is its new index,
