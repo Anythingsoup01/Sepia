@@ -19,6 +19,7 @@ std::unique_ptr<PPTXEditDocument> PPTXEditDocument::Open(const std::filesystem::
     return nullptr;
   doc->m_Text = std::make_unique<SlideText>(*doc->m_Slides);
   doc->m_Deck = std::make_unique<SlideDeck>(*doc->m_Slides, *doc->m_Text);
+  doc->m_Shapes = std::make_unique<SlideShapes>(*doc->m_Slides, *doc->m_Text, *doc->m_Deck);
   doc->m_Path = path;
   return doc;
 }

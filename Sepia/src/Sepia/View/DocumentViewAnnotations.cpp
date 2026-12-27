@@ -341,7 +341,8 @@ void DocumentView::HandlePageInput(float scale) {
   // Typing into text that flows: clicks place the caret (a note can still
   // be opened with a double click).
   if (IsWriting() && !(hit && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
-    HandleFlowInput(under);
+    if (!HandleShapeInput(under, scale))
+      HandleFlowInput(under);
     return;
   }
   // Text and pictures are under annotations, over form fields.

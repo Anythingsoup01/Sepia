@@ -2,6 +2,8 @@
 // and the parts each is made of.
 #include "PPTXEdit/SlideDeck.h"
 
+#include "PPTXEdit/Nodes.h"
+
 #include "DOCX/Xml.h"
 
 #include <libxml/tree.h>
@@ -21,8 +23,6 @@ using DOCX::Package;
 
 namespace {
 
-const xmlChar *X(const std::string &s) { return reinterpret_cast<const xmlChar *>(s.c_str()); }
-const char *C(const xmlChar *s) { return reinterpret_cast<const char *>(s); }
 bool Named(const xmlNode *n, const char *name) {
   return n->type == XML_ELEMENT_NODE && std::strcmp(C(n->name), name) == 0;
 }
@@ -30,52 +30,6 @@ bool Named(const xmlNode *n, const char *name) {
 using Doc = std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)>;
 Doc Parse(const std::optional<std::string> &bytes) {
   return Doc(bytes ? DOCX::Parse(*bytes) : nullptr, xmlFreeDoc);
-}
-
-std::string Serialize(xmlDoc *doc) {
-  xmlChar *buffer = nullptr;
-  int size = 0;
-  xmlDocDumpMemoryEnc(doc, &buffer, &size, "UTF-8");
-  std::string out = buffer ? std::string(C(buffer), static_cast<size_t>(size)) : "";
-  xmlFree(buffer);
-  return out;
-}
-
-void Remove(xmlNode *n) {
-  xmlUnlinkNode(n);
-  xmlFreeNode(n);
-}
-
-// Every element under n (n too), outermost first.
-void Each(xmlNode *n, const std::function<void(xmlNode *)> &f) {
-  if (n->type != XML_ELEMENT_NODE)
-    return;
-  f(n);
-  for (xmlNode *c = n->children; c; c = c->next)
-    Each(c, f);
-}
-
-std::string Escaped(const std::string &text) {
-  xmlChar *s = xmlEncodeSpecialChars(nullptr, X(text));
-  std::string out = s ? C(s) : "";
-  xmlFree(s);
-  // Quotes too, for attributes.
-  for (size_t at = 0; (at = out.find('"', at)) != std::string::npos; at += 6)
-    out.replace(at, 1, "&quot;");
-  return out;
-}
-
-// target as a relationship of base's says it: "../slideLayouts/a.xml".
-std::string Relative(const std::string &base, const std::string &target) {
-  size_t same = 0;
-  for (size_t i = 0; i < base.size() && i < target.size() && base[i] == target[i]; ++i)
-    if (base[i] == '/')
-      same = i + 1;
-  std::string out;
-  for (size_t i = same; i < base.size(); ++i)
-    if (base[i] == '/')
-      out += "../";
-  return out + target.substr(same);
 }
 
 // The part a relationships part is about.
@@ -89,17 +43,6 @@ std::string OwnerOf(const std::string &name) {
 std::string TypeOf(const xmlNode *relationship) {
   const std::string type = DOCX::Plain(relationship, "Type").value_or("");
   return type.substr(type.rfind('/') + 1);
-}
-
-// An id no relationship here has.
-std::string NewId(const xmlNode *relationships) {
-  std::set<std::string> used;
-  for (const xmlNode *r = relationships->children; r; r = r->next)
-    if (r->type == XML_ELEMENT_NODE)
-      used.insert(DOCX::Plain(r, "Id").value_or(""));
-  for (size_t n = used.size() + 1;; ++n)
-    if (const std::string id = "rId" + std::to_string(n); !used.count(id))
-      return id;
 }
 
 // Elements that are links through one of these relationships, taken out.
@@ -137,6 +80,30 @@ bool IsFooter(const std::string &type) { return type == "dt" || type == "ftr" ||
 
 // ---------------------------------------------------------------------------
 // Parts
+
+// target as a relationship of base's says it: "../slideLayouts/a.xml".
+std::string SlideDeck::Relative(const std::string &base, const std::string &target) {
+  size_t same = 0;
+  for (size_t i = 0; i < base.size() && i < target.size() && base[i] == target[i]; ++i)
+    if (base[i] == '/')
+      same = i + 1;
+  std::string out;
+  for (size_t i = same; i < base.size(); ++i)
+    if (base[i] == '/')
+      out += "../";
+  return out + target.substr(same);
+}
+
+// An id no relationship here has.
+std::string SlideDeck::NewId(const xmlNode *relationships) {
+  std::set<std::string> used;
+  for (const xmlNode *r = relationships->children; r; r = r->next)
+    if (r->type == XML_ELEMENT_NODE)
+      used.insert(DOCX::Plain(r, "Id").value_or(""));
+  for (size_t n = used.size() + 1;; ++n)
+    if (const std::string id = "rId" + std::to_string(n); !used.count(id))
+      return id;
+}
 
 std::optional<std::string> SlideDeck::Read(const std::string &part, const SlideText::Parts &parts) const {
   if (auto it = parts.find(part); it != parts.end() && it->second)
@@ -191,6 +158,27 @@ std::string SlideDeck::ContentTypes(const std::set<std::string> &gone, const std
         drop.push_back(n);
   for (xmlNode *n : drop)
     Remove(n);
+  // Pictures go by their extension.
+  static const std::map<std::string, const char *> pictures = {
+      {"png", "image/png"}, {"jpeg", "image/jpeg"}, {"gif", "image/gif"}, {"bmp", "image/bmp"}};
+  std::set<std::string> known;
+  for (const xmlNode *n = root->children; n; n = n->next)
+    if (Named(n, "Default")) {
+      std::string e = DOCX::Plain(n, "Extension").value_or("");
+      std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return std::tolower(c); });
+      known.insert(e);
+    }
+  for (const std::string &name : added)
+    if (auto kind = pictures.find(name.substr(name.rfind('.') + 1));
+        kind != pictures.end() && known.insert(kind->first).second) {
+      xmlNode *n = xmlNewDocNode(doc.get(), root->ns, X("Default"), nullptr);
+      xmlSetProp(n, X("Extension"), X(kind->first));
+      xmlSetProp(n, X("ContentType"), X(kind->second));
+      if (root->children)
+        xmlAddPrevSibling(root->children, n);
+      else
+        xmlAddChild(root, n);
+    }
   for (const std::string &name : added)
     if (auto type = m_Types.find(name); type != m_Types.end()) {
       xmlNode *n = xmlNewChild(root, root->ns, X("Override"), nullptr);
@@ -198,6 +186,13 @@ std::string SlideDeck::ContentTypes(const std::set<std::string> &gone, const std
       xmlSetProp(n, X("ContentType"), X(type->second));
     }
   return Serialize(doc.get());
+}
+
+bool SlideDeck::Shared(const std::string &type) {
+  static const std::set<std::string> shared = {"slideLayout", "slideMaster", "notesMaster", "theme", "slide",
+                                               "image",       "audio",       "video",       "media", "customXml",
+                                               "font",        "hyperlink"};
+  return shared.count(type) > 0;
 }
 
 std::string SlideDeck::NewName(const std::string &like, const SlideText::Parts &parts) {
@@ -252,9 +247,6 @@ std::string SlideDeck::CopyPart(const std::string &part, std::map<std::string, s
     return name;
   // Used by any number of slides; the copy is in the same folder, so it
   // says where they are the same way.
-  static const std::set<std::string> shared = {"slideLayout", "slideMaster", "notesMaster", "theme", "slide",
-                                               "image",       "audio",       "video",       "media", "customXml",
-                                               "font",        "hyperlink"};
   std::set<std::string> dropped;
   std::vector<xmlNode *> drop;
   for (xmlNode *r = xmlDocGetRootElement(rels.get())->children; r; r = r->next) {
@@ -269,7 +261,7 @@ std::string SlideDeck::CopyPart(const std::string &part, std::map<std::string, s
     }
     const auto known = copied.find(target);
     // A slide's link to itself, and its notes' to it, are the copy's.
-    if (known == copied.end() && shared.count(type))
+    if (known == copied.end() && Shared(type))
       continue;
     const std::string copy = known != copied.end() ? known->second : CopyPart(target, copied, parts);
     xmlSetProp(r, X("Target"), X(Relative(name, copy)));

@@ -528,6 +528,43 @@ DocumentCore::FlowStyle SlideText::StyleAt(Position at) {
   return style;
 }
 
+std::vector<SlideText::TextPlace> SlideText::PlacesOf(uint32_t slide) {
+  std::vector<TextPlace> out;
+  const View &view = ViewOf(slide);
+  uint32_t k = 0;
+  for (const xmlNode *body : m_Slides.TextBodies(slide)) {
+    TextPlace place;
+    place.Body = body;
+    const LaidBody *laid = nullptr;
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool any = false;
+    for (const xmlNode *p = DOCX::Child(body, Ns::A, "p"); p; p = DOCX::Next(p, Ns::A, "p"), ++k) {
+      place.End = {m_Starts[slide] + k, 0};
+      const auto [b, q] = k < view.Paragraphs.size() ? view.Paragraphs[k] : std::pair<int, int>{-1, -1};
+      if (b < 0)
+        continue;
+      laid = &view.Bodies[b];
+      const LaidParagraph &lines = laid->Paragraphs[q];
+      place.End.Offset = static_cast<uint32_t>(lines.Text.size());
+      place.Empty = place.Empty && lines.Text.empty();
+      for (int line = 0; line < LinesOf(lines); ++line) {
+        const LineBox box = BoxOf(lines, line);
+        x0 = any ? std::min(x0, box.Left) : box.Left;
+        y0 = any ? std::min(y0, box.Top) : box.Top;
+        x1 = any ? std::max(x1, box.Right) : box.Right;
+        y1 = any ? std::max(y1, box.Bottom) : box.Bottom;
+        any = true;
+      }
+    }
+    if (!laid)
+      continue; // Not drawn: not somewhere to click
+    place.Lines = OnPage(*laid, x0, y0, x1, y1);
+    place.Box = OnPage(*laid, laid->X, laid->Y, laid->X + laid->W, laid->Y + laid->H);
+    out.push_back(place);
+  }
+  return out;
+}
+
 void SlideText::GetPrompts(uint32_t page, std::vector<DocumentCore::FlowPrompt> &out) {
   out.clear();
   if (page + 1 >= m_Starts.size() || m_Starts[page] == m_Starts[page + 1])

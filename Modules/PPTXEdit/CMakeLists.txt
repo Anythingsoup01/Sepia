@@ -2,14 +2,18 @@ add_library(PPTXEditModule SHARED)
 
 set_property(TARGET PPTXEditModule PROPERTY CXX_STANDARD 20)
 target_sources(PPTXEditModule PRIVATE
+src/PPTXEdit/Nodes.cpp
 src/PPTXEdit/PPTXEditModule.cpp
 src/PPTXEdit/PPTXTemplates.cpp
 src/PPTXEdit/SlideDeck.cpp
 src/PPTXEdit/SlideEdit.cpp
+src/PPTXEdit/SlideShapes.cpp
 src/PPTXEdit/SlideText.cpp
+src/PPTXEdit/Nodes.h
 src/PPTXEdit/PPTXEditDocument.h
 src/PPTXEdit/PPTXTemplates.h
 src/PPTXEdit/SlideDeck.h
+src/PPTXEdit/SlideShapes.h
 src/PPTXEdit/SlideText.h
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Drawing.cpp
 ${PROJECT_SOURCE_DIR}/Modules/PPTX/src/PPTX/Drawing.h

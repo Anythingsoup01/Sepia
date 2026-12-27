@@ -1,0 +1,54 @@
+#pragma once
+
+#include "DocumentCore/SlideShapes.h"
+#include "PPTX/PPTXDocument.h"
+#include "PPTXEdit/SlideDeck.h"
+#include "PPTXEdit/SlideText.h"
+
+#include <set>
+#include <string>
+#include <vector>
+
+namespace PPTXEdit {
+
+// The shapes on slides: moved, turned, resized, added, copied, deleted and
+// put in front of one another, in the slide's XML in place. Steps in
+// SlideText's history, with the parts pictures and copied charts bring.
+class SlideShapes : public DocumentCore::ISlideShapes {
+public:
+  SlideShapes(PPTX::PPTXDocument &slides, SlideText &text, SlideDeck &deck)
+      : m_Slides(slides), m_Text(text), m_Deck(deck) {}
+
+  void GetShapes(uint32_t page, std::vector<DocumentCore::SlideShape> &out) override;
+  bool PlaceShapes(uint32_t page, const std::vector<DocumentCore::SlideShape> &shapes, bool join,
+                   std::string &error) override;
+  bool AddShape(uint32_t page, const DocumentCore::NewSlideShape &shape, uint32_t &index,
+                std::string &error) override;
+  bool AddPicture(uint32_t page, DocumentCore::Point centre, const std::filesystem::path &file,
+                  uint32_t &index, std::string &error) override;
+  bool RemoveShapes(uint32_t page, const std::vector<uint32_t> &indices, std::string &error) override;
+  bool DuplicateShapes(uint32_t page, const std::vector<uint32_t> &indices, std::vector<uint32_t> &copies,
+                       std::string &error) override;
+  bool OrderShapes(uint32_t page, std::vector<uint32_t> &indices, DocumentCore::ShapeOrder order,
+                   std::string &error) override;
+
+private:
+  // Those shapes, in order; false (with error) if any isn't there.
+  bool Find(uint32_t page, const std::vector<uint32_t> &indices, std::vector<PPTX::PlacedShape> &all,
+            std::set<uint32_t> &which, std::string &error);
+  // The slide's tree of shapes.
+  xmlNode *TreeOf(uint32_t page);
+  // An id no shape on the slide has.
+  long NewShapeId(uint32_t page);
+  // xml (one p: element) put in front of everything.
+  xmlNode *PutIn(uint32_t page, const std::string &xml);
+  // The slide's namespaces, for xml put in it: ISO's strict ones or the
+  // usual.
+  std::string Declarations(uint32_t page, std::string *relationships = nullptr);
+
+  PPTX::PPTXDocument &m_Slides;
+  SlideText &m_Text;
+  SlideDeck &m_Deck;
+};
+
+} // namespace PPTXEdit

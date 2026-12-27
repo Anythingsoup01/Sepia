@@ -353,6 +353,68 @@ template <typename F> const xmlNode *First(const xmlNode *const (&chain)[3], F &
 
 } // namespace
 
+std::vector<PlacedShape> PPTXDocument::ShapesOn(uint32_t index) {
+  std::vector<PlacedShape> out;
+  const int layout = index < m_Slides.size() ? LayoutOf(index) : -1;
+  xmlDoc *doc = index < m_Slides.size() ? SlideDoc(index) : nullptr;
+  if (!doc)
+    return out;
+  Scope scope;
+  scope.Slide = index;
+  scope.LayoutPart = layout >= 0 ? &m_Layouts[layout] : nullptr;
+  scope.MasterPart = layout >= 0 && m_Layouts[layout].Master >= 0 ? &m_Masters[m_Layouts[layout].Master] : nullptr;
+  xmlNode *tree = Child(Child(xmlDocGetRootElement(doc), Ns::P, "cSld"), Ns::P, "spTree");
+  for (xmlNode *c = tree ? tree->children : nullptr; c; c = c->next) {
+    if (c->type != XML_ELEMENT_NODE)
+      continue;
+    xmlNode *shape = c;
+    if (DOCX::Is(c, Ns::MC, "AlternateContent")) {
+      // The one DrawTree draws.
+      xmlNode *pick = Child(c, Ns::MC, "Fallback");
+      if (!pick || !pick->children)
+        pick = Child(c, Ns::MC, "Choice");
+      shape = pick ? xmlFirstElementChild(pick) : nullptr;
+    }
+    if (!shape || Hidden(shape))
+      continue;
+    const Chain chain = ChainOf(shape, scope);
+    const xmlNode *const levels[3] = {chain.Own, chain.Layout, chain.Master};
+    const xmlNode *xfrm = nullptr;
+    if (IsP(shape, "grpSp"))
+      xfrm = Child(Child(shape, Ns::P, "grpSpPr"), Ns::A, "xfrm");
+    else if (IsP(shape, "graphicFrame"))
+      xfrm = Child(shape, Ns::P, "xfrm");
+    else if (!IsP(shape, "sp") && !IsP(shape, "pic") && !IsP(shape, "cxnSp"))
+      continue;
+    if (!xfrm && !IsP(shape, "grpSp"))
+      xfrm = First(levels, [](const xmlNode *n) { return Child(Child(n, Ns::P, "spPr"), Ns::A, "xfrm"); });
+    const Box box = ReadXfrm(xfrm);
+    if (!box.Has)
+      continue;
+    PlacedShape placed;
+    placed.Element = c;
+    placed.Shape = shape;
+    placed.X = box.X;
+    placed.Y = box.Y;
+    placed.W = box.W;
+    placed.H = box.H;
+    placed.Rotation = box.Rotation;
+    placed.FlipH = box.FlipH;
+    placed.FlipV = box.FlipV;
+    placed.Placeholder = PlaceholderOf(shape) != nullptr;
+    const xmlNode *props = Child(shape, Ns::P, "spPr");
+    bool said = false;
+    for (const char *fill : {"solidFill", "gradFill", "blipFill", "pattFill", "grpFill"})
+      if (Child(props, Ns::A, fill))
+        said = placed.Filled = true;
+    if (!said && !Child(props, Ns::A, "noFill"))
+      placed.Filled =
+          Long(Child(Child(shape, Ns::P, "style"), Ns::A, "fillRef"), "idx").value_or(0) > 0;
+    out.push_back(placed);
+  }
+  return out;
+}
+
 void PPTXDocument::DrawShape(cairo_t *cr, const xmlNode *sp, const Scope &scope, Collect *collect,
                              const Fill *groupFill) {
   const Chain chain = ChainOf(sp, scope);

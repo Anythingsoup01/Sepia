@@ -1,5 +1,6 @@
 // Changes to the text on slides, made in the slides' XML (DrawingML's a:p,
 // a:r), and undoing them.
+#include "PPTXEdit/Nodes.h"
 #include "PPTXEdit/SlideText.h"
 
 #include "DOCX/Xml.h"
@@ -24,46 +25,10 @@ namespace {
 
 constexpr size_t MaxSteps = 200;
 
-const xmlChar *X(const char *s) { return reinterpret_cast<const xmlChar *>(s); }
-const char *C(const xmlChar *s) { return reinterpret_cast<const char *>(s); }
 bool IsA(const xmlNode *n, const char *name) { return DOCX::Is(n, Ns::A, name); }
-
-void Remove(xmlNode *n) {
-  xmlUnlinkNode(n);
-  xmlFreeNode(n);
-}
 
 xmlNode *New(const xmlNode *near, const char *name) {
   return xmlNewDocNode(near->doc, near->ns, X(name), nullptr);
-}
-
-// Elements and attributes using one namespace declaration moved to another.
-void Rename(xmlNode *n, const xmlNs *from, xmlNs *to) {
-  if (n->ns == from)
-    n->ns = to;
-  for (xmlAttr *a = n->properties; a; a = a->next)
-    if (a->ns == from)
-      a->ns = to;
-  for (xmlNode *c = n->children; c; c = c->next)
-    if (c->type == XML_ELEMENT_NODE)
-      Rename(c, from, to);
-}
-
-// libxml2 declares namespaces again on what it copies; what the copy now
-// sits in declares them already.
-void Tidy(xmlNode *n) {
-  for (xmlNs **at = &n->nsDef; *at;) {
-    xmlNs *own = *at;
-    xmlNs *above = n->parent ? xmlSearchNs(n->doc, n->parent, own->prefix) : nullptr;
-    if (!above || !above->href || !own->href || !xmlStrEqual(above->href, own->href)) {
-      at = &own->next;
-      continue;
-    }
-    Rename(n, own, above);
-    *at = own->next;
-    own->next = nullptr;
-    xmlFreeNs(own);
-  }
 }
 
 // A run's or paragraph mark's look (an a:rPr), on its own: what new text
@@ -405,15 +370,6 @@ std::string Cleaned(const std::string &text) {
   return out;
 }
 
-std::string Serialize(xmlDoc *doc) {
-  xmlChar *buffer = nullptr;
-  int size = 0;
-  xmlDocDumpMemoryEnc(doc, &buffer, &size, "UTF-8");
-  std::string out = buffer ? std::string(C(buffer), static_cast<size_t>(size)) : "";
-  xmlFree(buffer);
-  return out;
-}
-
 // What PowerPoint shrinks text to, to fit its box: the size, and how much
 // is taken off the line spacing.
 constexpr struct {
@@ -444,10 +400,37 @@ SlideText::Fitting SlideText::FitOf(uint32_t slide, uint32_t body) {
   const View &view = ViewOf(slide);
   if (body >= bodies.size() || first >= view.Paragraphs.size() || view.Paragraphs[first].first < 0)
     return {};
-  return {true, view.Bodies[view.Paragraphs[first].first].Total};
+  const LaidBody &laid = view.Bodies[view.Paragraphs[first].first];
+  return {true, laid.Fits == LaidBody::Grow, laid.Total};
 }
 
-void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before) {
+SlideText::Fitting SlideText::FitOf(uint32_t slide, const xmlNode *body) {
+  const std::vector<xmlNode *> bodies = m_Slides.TextBodies(slide);
+  const auto at = std::find(bodies.begin(), bodies.end(), body);
+  return at == bodies.end() ? Fitting{} : FitOf(slide, static_cast<uint32_t>(at - bodies.begin()));
+}
+
+void SlideText::FitAgain(uint32_t slide, const xmlNode *body, const Fitting &before, bool resized) {
+  const std::vector<xmlNode *> bodies = m_Slides.TextBodies(slide);
+  if (const auto at = std::find(bodies.begin(), bodies.end(), body); at != bodies.end())
+    FitAgain(slide, static_cast<uint32_t>(at - bodies.begin()), before, resized);
+}
+
+void SlideText::ChangeSlide(uint32_t slide, Parts others, const std::string &what, bool join) {
+  if (!others.empty()) {
+    xmlDoc *doc = m_Slides.SlideXml(slide);
+    others[m_Slides.SlidePart(slide)] = doc ? Serialize(doc) : std::string();
+    ChangeParts(std::move(others));
+  } else {
+    bool newStep = false;
+    std::string error;
+    Forget(slide);
+    Finish({slide}, false, join && !what.empty() && what == m_What && !m_Undo.empty(), newStep, error);
+  }
+  m_What = what;
+}
+
+void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before, bool resized) {
   if (!before.Known)
     return;
   auto laid = [&]() -> const LaidBody * {
@@ -458,9 +441,11 @@ void SlideText::FitAgain(uint32_t slide, uint32_t body, const Fitting &before) {
     return b < 0 ? nullptr : &view.Bodies[b];
   };
   const LaidBody *now = laid();
-  if (!now || now->Fits == LaidBody::None || std::fabs(now->Total - before.Total) < 0.01)
+  if (!now || now->Fits == LaidBody::None ||
+      (!resized && std::fabs(now->Total - before.Total) < 0.01))
     return;
-  const bool taller = now->Total > before.Total;
+  const bool taller = resized && now->Fits == LaidBody::Shrink ? now->Total > now->Room + 0.5
+                                                               : now->Total > before.Total;
   xmlNode *txBody = m_Slides.TextBodies(slide)[body];
 
   if (now->Fits == LaidBody::Grow) {
@@ -556,6 +541,7 @@ bool SlideText::Finish(const std::vector<uint32_t> &slides, bool typing, bool jo
   m_State = m_NextState++;
   m_Redo.clear();
   m_Typing = typing;
+  m_What.clear();
   (void)error;
   return true;
 }
@@ -577,6 +563,7 @@ void SlideText::Swap(Undone &step) {
   }
   std::swap(m_State, step.State);
   m_Typing = false;
+  m_What.clear();
 }
 
 void SlideText::Exchange(Parts &parts) {
@@ -605,6 +592,7 @@ void SlideText::ChangeParts(Parts parts) {
   m_State = m_NextState++;
   m_Redo.clear();
   m_Typing = false;
+  m_What.clear();
 }
 
 bool SlideText::Undo(std::string &error) {

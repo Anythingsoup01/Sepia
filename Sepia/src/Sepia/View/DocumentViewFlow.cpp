@@ -49,7 +49,8 @@ static void AppendUtf8(std::string &out, unsigned int c) {
 }
 
 bool DocumentView::WantsTextKeys() const {
-  return IsWriting() && m_FlowCursor.has_value();
+  // Chosen shapes have the arrows and Delete.
+  return IsWriting() && (m_FlowCursor.has_value() || m_ShapeChoice.has_value());
 }
 
 // ---------------------------------------------------------------------------
@@ -429,6 +430,8 @@ void DocumentView::HandleFlowKeys() {
     move(ctrl ? CaretMove::End : CaretMove::LineEnd);
     return;
   }
+  if (pressed(ImGuiKey_Escape) && ChooseTypedShape())
+    return;
   if (pressed(ImGuiKey_Escape)) {
     if (selection)
       FlowMoveTo(cursor.Caret, false);

@@ -33,6 +33,7 @@ table-cells-split between-horizontal-end between-vertical-end
 between-horizontal-start between-vertical-start panel-top panel-bottom
 file-sliders replace list-tree hash text-quote pilcrow rectangle-vertical rectangle-horizontal
 file-diff check-check message-square-plus copy-plus square-plus
+shapes bring-to-front send-to-back
 """.split()
 
 version = sys.argv[1] if len(sys.argv) > 1 else "latest"

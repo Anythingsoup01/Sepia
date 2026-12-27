@@ -72,6 +72,16 @@ struct LaidBody {
   std::vector<LaidParagraph> Paragraphs;
 };
 
+// A shape on a slide itself, for an editor: where it's drawn, in points.
+struct PlacedShape {
+  xmlNode *Element = nullptr; // In the slide's tree: the shape, or an mc:AlternateContent
+  xmlNode *Shape = nullptr;   // The one that's drawn
+  double X = 0, Y = 0, W = 0, H = 0, Rotation = 0;
+  bool FlipH = false, FlipV = false;
+  bool Placeholder = false;
+  bool Filled = false; // Has a fill of its own (as far as its own XML says)
+};
+
 // A PowerPoint presentation, a slide to a page, drawn as PowerPoint draws
 // them: each slide over its layout and master (their backgrounds and
 // shapes, their placeholders' places and text styles), with the theme's
@@ -109,6 +119,9 @@ public:
   std::vector<xmlNode *> TextBodies(uint32_t index);
   // Those bodies laid out.
   void LayOutText(uint32_t index, std::vector<LaidBody> &out);
+  // The shapes on a slide, back to front. Those with no place, or hidden,
+  // aren't there.
+  std::vector<PlacedShape> ShapesOn(uint32_t index);
   // A slide's new XML as it's to be saved, or nothing if it's as it was in
   // the file; and setting it. parsed: the kept XML already is what bytes
   // say (it's what they were made from).

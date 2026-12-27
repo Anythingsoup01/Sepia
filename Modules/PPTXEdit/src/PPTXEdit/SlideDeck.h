@@ -39,6 +39,20 @@ public:
   // [Content_Types].xml without the one and with the other.
   std::string ContentTypes(const std::set<std::string> &gone, const std::set<std::string> &added);
 
+  // For what puts parts in and takes them out of slides (SlideShapes).
+  void NoteOriginal(); // Before the first such change
+  std::optional<std::string> Read(const std::string &part, const SlideText::Parts &parts) const;
+  // A name for a new part like another's, with a number none has.
+  std::string NewName(const std::string &like, const SlideText::Parts &parts);
+  // A part copied with what belongs to it alone (charts, their data,
+  // notes); pictures, layouts and the like are shared.
+  std::string CopyPart(const std::string &part, std::map<std::string, std::string> &copied,
+                       SlideText::Parts &parts);
+  // Whether parts related this way can be more than one part's.
+  static bool Shared(const std::string &type);
+  static std::string Relative(const std::string &base, const std::string &target);
+  static std::string NewId(const xmlNode *relationships);
+
 private:
   // A slide as the presentation is to list it.
   struct Entry {
@@ -51,19 +65,11 @@ private:
   // Links to parts that are going, taken out of what has them.
   void DropLinks(const std::set<std::string> &going, SlideText::Parts &parts);
 
-  std::optional<std::string> Read(const std::string &part, const SlideText::Parts &parts) const;
-  // A name for a new part like another's, with a number none has.
-  std::string NewName(const std::string &like, const SlideText::Parts &parts);
-  // A part copied with what belongs to it alone (charts, their data,
-  // notes); pictures, layouts and the like are shared.
-  std::string CopyPart(const std::string &part, std::map<std::string, std::string> &copied,
-                       SlideText::Parts &parts);
   std::vector<std::string> LayoutParts(uint32_t at);
   std::string NewSlide(const std::string &layout, int neighbour, SlideText::Parts &parts);
 
   // Every part something refers to, from the package's own relationships.
   std::set<std::string> Reached() const;
-  void NoteOriginal(); // Before the first change
 
   PPTX::PPTXDocument &m_Slides;
   SlideText &m_Text;

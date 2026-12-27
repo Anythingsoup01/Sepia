@@ -68,7 +68,8 @@ void DocumentView::DrawToolbar() {
     };
     const Section sections[] = {
         {ToolbarSection::Home, "Home", true},
-        {ToolbarSection::Insert, "Insert", CanAddItems() || (m_Flow && HasRichText())},
+        {ToolbarSection::Insert, "Insert",
+         CanAddItems() || (m_Flow && (HasRichText() || HasSlides()))},
         {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
         {ToolbarSection::Picture, m_FlowChart ? "Chart" : "Picture",
          m_Flow && m_FlowPicture.has_value() && IsWriting()},
@@ -76,6 +77,7 @@ void DocumentView::DrawToolbar() {
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
+        {ToolbarSection::Shape, "Shape", m_ShapeChoice.has_value() && IsWriting()},
         {ToolbarSection::Pages, HasSlides() ? "Slides" : "Pages", CanEditPages()},
         {ToolbarSection::Redact, "Redact", HasTool(EditTool::RedactArea)},
     };
@@ -139,7 +141,9 @@ void DocumentView::DrawToolbar() {
     Widgets::BeginCentered(m_ToolbarWidths[1]);
     switch (m_Section) {
     case ToolbarSection::Insert:
-      if (m_Flow)
+      if (HasSlides())
+        DrawSlideInsertSection();
+      else if (m_Flow)
         DrawFlowInsertSection();
       else
         DrawInsertSection();
@@ -152,6 +156,9 @@ void DocumentView::DrawToolbar() {
       break;
     case ToolbarSection::Review:
       DrawReviewSection();
+      break;
+    case ToolbarSection::Shape:
+      DrawShapeSection();
       break;
     case ToolbarSection::Pages:
       DrawPagesSection();

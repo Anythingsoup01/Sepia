@@ -71,6 +71,11 @@ void DocumentView::SetDocument(DocumentCore::IDocument *document,
   m_ChoiceField.reset();
   m_PageItems.clear();
   m_SelectedItem = m_HoveredItem = -1;
+  m_Shapes.clear();
+  m_ShapeChoice.reset();
+  m_ShapeDrag.reset();
+  m_NewShape.clear();
+  m_HoveredShape = -1;
   m_ItemDrag.reset();
   m_TextEdit.reset();
   m_Back.clear();
@@ -480,6 +485,7 @@ void DocumentView::Draw() {
   }
 
   HandleSlideKeys();
+  HandleShapeKeys();
   HandleFlowKeys();
   HandleShortcuts();
   HandleTextShortcuts();
@@ -547,11 +553,14 @@ void DocumentView::Draw() {
                               HasSlides());
     // Slides are what keys act on after choosing them, not the text.
     if (HasSlides() && m_SidebarTab == SidebarTab::Pages &&
-        m_Sidebar.WasClicked() && m_FlowCursor) {
-      m_FlowCursor.reset();
-      FlowCaretChanged();
+        m_Sidebar.WasClicked()) {
+      m_ShapeChoice.reset();
+      if (m_FlowCursor) {
+        m_FlowCursor.reset();
+        FlowCaretChanged();
+      }
     }
-    if (HasSlides() && m_FlowCursor && action.Type == SidebarAction::Delete)
+    if (HasSlides() && (m_FlowCursor || m_ShapeChoice) && action.Type == SidebarAction::Delete)
       action = {}; // The key, while typing
     ImGui::EndGroup();
     ImGui::SameLine(0.0f, 0.0f);
@@ -869,6 +878,7 @@ void DocumentView::DrawPages() {
   HandlePageInput(scale);
   DrawForm(drawList, scale);
   DrawPageItems(drawList, scale);
+  DrawShapeFrames(drawList, scale);
   if (AnnotationsShown())
     for (const VisiblePage &visible : m_Visible)
       DrawAnnotations(drawList, visible, scale);
@@ -962,8 +972,10 @@ void DocumentView::Undo() {
   }
   m_Annotations.Undo();
   ForgetMissingSelection();
-  if (HasSlides() && kind == AnnotationStore::StepKind::Pages)
+  if (HasSlides() && kind == AnnotationStore::StepKind::Pages) {
     m_FlowCursor.reset();
+    m_ShapeChoice.reset();
+  }
   if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
     RelocateKept();
     FlowCaretChanged();
@@ -987,8 +999,10 @@ void DocumentView::Redo() {
   }
   m_Annotations.Redo();
   ForgetMissingSelection();
-  if (HasSlides() && kind == AnnotationStore::StepKind::Pages)
+  if (HasSlides() && kind == AnnotationStore::StepKind::Pages) {
     m_FlowCursor.reset();
+    m_ShapeChoice.reset();
+  }
   if (m_Flow && kind != AnnotationStore::StepKind::Annotations) {
     RelocateKept();
     FlowCaretChanged();
@@ -1133,6 +1147,8 @@ std::vector<uint32_t> DocumentView::GetTargetPages() const {
   // The slide being typed on; choosing slides in the list ends typing.
   if (HasSlides() && m_FlowCursor && m_FlowCaretValid)
     return {m_FlowCaretPage};
+  if (HasSlides() && m_ShapeChoice)
+    return {m_ShapeChoice->Page};
   std::vector<uint32_t> pages = m_Sidebar.GetSelection();
   if (pages.empty() && HasDocument())
     pages.push_back(m_CurrentPage);
@@ -1178,6 +1194,7 @@ void DocumentView::DeletePages() {
 }
 
 void DocumentView::SlidesMoved() {
+  m_ShapeChoice.reset();
   m_FlowCursor.reset();
   FlowCaretChanged();
 }
@@ -1267,10 +1284,14 @@ void DocumentView::HandleSlideKeys() {
   if (!HasSlides() || !CanEditPages() || m_EditorOpen ||
       ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
     return;
-  if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_M, ImGuiInputFlags_RouteGlobal))
+  if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_M, ImGuiInputFlags_RouteGlobal)) {
     NewSlide();
-  else if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal))
-    DuplicatePages();
+  } else if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal)) {
+    if (m_ShapeChoice)
+      DuplicateChosenShapes();
+    else
+      DuplicatePages();
+  }
 }
 
 void DocumentView::MovePages(const std::vector<uint32_t> &pages,

@@ -119,7 +119,8 @@ public:
 //     IFlowText::ReplaceAll
 // 19: EditFeature_Slides, IFlowText::GetPrompts: text on slides
 // 20: DuplicatePages, GetSlideLayouts and InsertSlide
-#define DOCUMENT_MODULE_API_VERSION 20
+// 21: AsSlideShapes
+#define DOCUMENT_MODULE_API_VERSION 21
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

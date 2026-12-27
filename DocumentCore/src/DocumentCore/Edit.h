@@ -4,6 +4,7 @@
 #include "DocumentCore/FlowText.h"
 #include "DocumentCore/Form.h"
 #include "DocumentCore/PageItem.h"
+#include "DocumentCore/SlideShapes.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -97,6 +98,8 @@ public:
   // Editing text that flows from page to page (EditFeature_FlowText), or
   // null.
   virtual IFlowText *AsFlowText() { return nullptr; }
+  // Shapes on slides (EditFeature_Slides), or null.
+  virtual ISlideShapes *AsSlideShapes() { return nullptr; }
 
   // EditFeature flags. Fixed for the document's lifetime.
   virtual uint32_t GetEditFeatures() const = 0;

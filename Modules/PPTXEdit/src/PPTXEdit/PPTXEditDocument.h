@@ -5,6 +5,7 @@
 #include "DocumentCore/Zip.h"
 #include "PPTX/PPTXDocument.h"
 #include "PPTXEdit/SlideDeck.h"
+#include "PPTXEdit/SlideShapes.h"
 #include "PPTXEdit/SlideText.h"
 
 #include <filesystem>
@@ -15,8 +16,8 @@ namespace PPTXEdit {
 
 // A presentation opened for editing. It is drawn by the view module's
 // PPTXDocument, compiled in. The text on its slides can be changed
-// (SlideText), and which slides there are (SlideDeck); shapes themselves
-// can't yet. Saving writes the parts that were changed, and copies every
+// (SlideText), which slides there are (SlideDeck), and the shapes on them
+// (SlideShapes). Saving writes the parts that were changed, and copies every
 // other one as it is stored.
 class PPTXEditDocument : public DocumentCore::IEditableDocument {
 public:
@@ -51,6 +52,7 @@ public:
            DocumentCore::EditFeature_Pages;
   }
   DocumentCore::IFlowText *AsFlowText() override { return m_Text.get(); }
+  DocumentCore::ISlideShapes *AsSlideShapes() override { return m_Shapes.get(); }
   bool DeletePages(const std::vector<uint32_t> &pages, DocumentCore::PageMap &map,
                    std::string &error) override {
     return m_Deck->Delete(pages, map, error);
@@ -152,6 +154,7 @@ private:
   std::unique_ptr<PPTX::PPTXDocument> m_Slides;
   std::unique_ptr<SlideText> m_Text;
   std::unique_ptr<SlideDeck> m_Deck;
+  std::unique_ptr<SlideShapes> m_Shapes;
   std::filesystem::path m_Path;
 };
 

@@ -579,7 +579,9 @@ void DocumentView::DrawPictureDialog() {
     return;
   m_PictureFolder = file->parent_path();
   // Flowing text: in the text at the caret; a page: where it was clicked.
-  if (m_Flow)
+  if (HasSlides())
+    AddSlidePicture(*file);
+  else if (m_Flow)
     FlowInsertPicture(*file);
   else
     AddPicture(*file);

@@ -28,7 +28,7 @@ class SignatureDialog;
 // The toolbar's sections, each with its own row of tools in edit mode.
 // (Comment comes after Pages in the enum only because the chosen one is
 // saved as a number; it's shown before Pages.)
-enum class ToolbarSection { Home, Insert, Table, Picture, Review, Pages, Comment, Redact };
+enum class ToolbarSection { Home, Insert, Table, Picture, Review, Shape, Pages, Comment, Redact };
 
 enum class EditTool {
   Select,    // Pick an annotation to move, recolour, edit or delete
@@ -613,6 +613,64 @@ private:
   // are counted through the whole presentation.
   void SlidesMoved();
   std::vector<std::string> m_SlideLayouts; // As the open menu lists them
+
+  // Shapes on slides (DocumentViewShapes.cpp): read for a page when first
+  // needed, and again after every edit.
+  struct ShapeChoice {
+    uint32_t Page = 0;
+    std::vector<uint32_t> Items; // In order; never empty
+    size_t Count = 0;            // How many shapes the slide had
+  };
+  struct ShapeHit {
+    int Index = -1;
+    bool OnText = false; // A click there types
+  };
+  struct ShapeDrag {
+    enum Kind { Move, Resize, Turn, End, New, Band } Type = Move;
+    uint32_t Page = 0;
+    ImVec2 Start, Current; // Page points
+    int Handle = -1;
+    std::vector<DocumentCore::SlideShape> Shapes; // As they were
+  };
+  using ShapeFunction = std::function<bool(DocumentCore::ISlideShapes &, std::string &error)>;
+  // Null unless slides are being edited.
+  DocumentCore::ISlideShapes *SlideShapes() const;
+  const std::vector<DocumentCore::SlideShape> &ShapesOn(uint32_t page);
+  std::vector<DocumentCore::SlideShape> ChosenShapes();
+  void ChooseShapes(uint32_t page, std::vector<uint32_t> items);
+  ShapeHit ShapeAt(const PagePoint &at, float scale);
+  int ShapeHandleAt(ImVec2 mouse, float scale);
+  bool EditShapes(uint32_t page, const ShapeFunction &edit);
+  void PlaceShapes(const std::vector<DocumentCore::SlideShape> &shapes, bool join);
+  void RemoveChosenShapes();
+  void DuplicateChosenShapes();
+  void OrderChosenShapes(DocumentCore::ShapeOrder order);
+  void TurnChosenShapes(float degrees);
+  void TypeInShape(uint32_t page, uint32_t item);
+  // The shape the caret's in, on the page it's on, or -1.
+  int TypedShape();
+  bool ChooseTypedShape(); // Done typing: picks it up
+  // The next drag draws one (again: stops).
+  void DrawNewShape(const std::string &outline);
+  void AddDrawnShape(const ShapeDrag &drag, bool moved);
+  void AddSlidePicture(const std::filesystem::path &file);
+  std::vector<DocumentCore::SlideShape> DraggedShapes(const ShapeDrag &drag) const;
+  static ImVec2 Steadied(ImVec2 from, ImVec2 to);
+  void FinishShapeDrag(const ShapeDrag &drag, float scale);
+  bool HandleShapeInput(const std::optional<PagePoint> &under, float scale);
+  void HandleShapeKeys();
+  void DrawShapeFrames(ImDrawList *drawList, float scale);
+  void DrawShapeMenu();
+  void DrawShapeOrderItems();
+  void DrawSlideInsertSection();
+  void DrawShapeSection();
+  std::map<uint32_t, std::vector<DocumentCore::SlideShape>> m_Shapes;
+  uint64_t m_ShapesVersion = 0;
+  std::optional<ShapeChoice> m_ShapeChoice;
+  std::optional<ShapeDrag> m_ShapeDrag;
+  std::string m_NewShape; // What the next drag draws; empty for nothing
+  int m_HoveredShape = -1;
+  uint32_t m_HoveredShapePage = 0;
   void DrawFlowPrompts(ImDrawList *drawList, float scale);
   std::map<uint32_t, std::vector<DocumentCore::FlowPrompt>> m_FlowPrompts;
   uint64_t m_FlowPromptsVersion = 0;

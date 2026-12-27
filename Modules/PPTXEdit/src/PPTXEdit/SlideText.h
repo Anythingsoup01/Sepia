@@ -75,6 +75,28 @@ public:
   // twice changes nothing. Not a step.
   void Exchange(Parts &parts);
 
+  // A slide's XML, changed in place by something else (SlideShapes), as a
+  // step, with other parts it needs changed. what says which change it
+  // was: one that says the same can join the last step.
+  void ChangeSlide(uint32_t slide, Parts others, const std::string &what = {}, bool join = false);
+  // How a body's text (its txBody) fitted its box, to fit it again after a
+  // change. resized: its box is what changed.
+  struct Fitting {
+    bool Known = false;
+    bool Grows = false; // Its box is as tall as it is
+    double Total = 0;
+  };
+  Fitting FitOf(uint32_t slide, const xmlNode *body);
+  void FitAgain(uint32_t slide, const xmlNode *body, const Fitting &before, bool resized);
+  // Where shapes' text is: each body's lines, on the page, and its end.
+  struct TextPlace {
+    const xmlNode *Body = nullptr;
+    DocumentCore::Rect Lines, Box;
+    bool Empty = true;
+    Position End;
+  };
+  std::vector<TextPlace> PlacesOf(uint32_t slide);
+
   uint64_t GetStepCount() const override { return m_StepCount; }
 
   bool CanUndo() const { return !m_Undo.empty(); }
@@ -85,6 +107,7 @@ public:
   void MarkSaved() {
     m_Saved = m_State;
     m_Typing = false;
+    m_What.clear();
   }
 
 private:
@@ -143,13 +166,8 @@ private:
   };
   // The a:p a paragraph is now.
   xmlNode *Element(uint32_t paragraph);
-  // How a body's text fitted its box, to fit it again after a change.
-  struct Fitting {
-    bool Known = false;
-    double Total = 0;
-  };
   Fitting FitOf(uint32_t slide, uint32_t body);
-  void FitAgain(uint32_t slide, uint32_t body, const Fitting &before);
+  void FitAgain(uint32_t slide, uint32_t body, const Fitting &before, bool resized = false);
   // The changed slides' XML handed over, as one step (or part of the one
   // before, for typing that goes on).
   bool Finish(const std::vector<uint32_t> &slides, bool typing, bool join, bool &newStep,
@@ -171,6 +189,7 @@ private:
   uint64_t m_State = 0, m_Saved = 0, m_NextState = 1;
   bool m_Typing = false;  // The last change was typing
   Position m_TypingAt;    // Where it left the caret
+  std::string m_What;     // What ChangeSlide's last change was, if that was the last
 };
 
 } // namespace PPTXEdit
