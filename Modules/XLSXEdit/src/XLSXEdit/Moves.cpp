@@ -441,7 +441,7 @@ static std::string HeadingsAfter(const Move &move, const std::string &formula) {
 }
 
 std::string FormulaAfter(const Move &move, const std::string &formula, uint32_t on) {
-  if (move.What == Kind::CopySheet)
+  if (move.What == Kind::CopySheet || move.IsObject())
     return formula;
   if (move.What == Kind::Headings)
     return HeadingsAfter(move, formula);
@@ -554,8 +554,14 @@ uint32_t SourceOf(const std::vector<Move> &log, uint32_t id) {
   return id;
 }
 
-std::string FormulaNow(const std::vector<Move> &log, uint32_t id, std::string formula, bool follows) {
+bool HasMoved(const std::vector<Move> &log) {
+  return std::any_of(log.begin(), log.end(), [](const Move &m) { return !m.IsObject(); });
+}
+
+std::string FormulaNow(const std::vector<Move> &log, uint32_t id, std::string formula, bool follows, size_t since) {
   Through(log, id, [&](const Move &move, uint32_t on) {
+    if (move.IsObject() || static_cast<size_t>(&move - log.data()) < since)
+      return;
     if (move.What == Kind::CopySheet && on == move.ToId && follows) {
       Move named;
       named.What = Kind::Rename;

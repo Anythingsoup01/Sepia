@@ -318,13 +318,20 @@ bool Workbook::IsHistogram(const std::string &part) const {
 }
 
 void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
-  const DOCX::ParsedPart parsed(Package, part);
-  const xmlNode *root = parsed ? xmlDocGetRootElement(parsed.Doc()) : nullptr;
+  const std::unique_ptr<DrawingNow> now = DrawingOf ? DrawingOf(sheet, part) : nullptr;
+  if (DrawingOf && !now)
+    return;
+  const DOCX::ParsedPart parsed(Package, now ? std::string() : part);
+  xmlDoc *doc = now ? now->Doc : parsed.Doc();
+  const xmlNode *root = doc ? xmlDocGetRootElement(doc) : nullptr;
   if (!root)
     return;
   const DOCX::Relationships &rels = Package.RelationshipsOf(part);
   auto target = [&](const xmlNode *n, const char *attribute) -> std::string {
     const auto id = n ? DOCX::Attr(n, DOCX::Ns::R, attribute) : std::nullopt;
+    if (now && id)
+      if (const auto it = now->More.find(*id); it != now->More.end())
+        return it->second.Target;
     const auto it = id ? rels.find(*id) : rels.end();
     return it == rels.end() || it->second.External ? "" : it->second.Target;
   };
@@ -416,6 +423,20 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
       box.Line = ink(line, "lnRef");
       if (const auto width = Whole(line, "w"))
         box.LineWidth = static_cast<float>(std::clamp(*width / 12700.0, 0.0, 100.0));
+      if (box.Fill >= 0)
+        for (const xmlNode *c = Sub(props, "solidFill") ? Sub(props, "solidFill")->children : nullptr; c; c = c->next)
+          if (const xmlNode *alpha = Sub(c, "alpha"))
+            box.Opacity = static_cast<float>(std::clamp(Whole(alpha, "val").value_or(100000) / 100000.0, 0.0, 1.0));
+      box.OtherFill = name == "sp" && (Sub(props, "gradFill") || Sub(props, "blipFill") || Sub(props, "pattFill"));
+      if (const std::string dash = Text(Sub(line, "prstDash"), "val").value_or("solid"); dash != "solid") {
+        using DocumentCore::LineDash;
+        box.Dash = dash.find("DashDot") != std::string::npos || dash == "dashDot" ? LineDash::DashDot
+                   : dash == "lgDash"                                             ? LineDash::LongDashes
+                   : dash.find("ot") != std::string::npos                         ? LineDash::Dots
+                                                                                  : LineDash::Dashes;
+      }
+      box.HeadAtStart = Text(Sub(line, "headEnd"), "type").value_or("none") != "none";
+      box.HeadAtEnd = Text(Sub(line, "tailEnd"), "type").value_or("none") != "none";
       if (const xmlNode *font = Sub(style, "fontRef"))
         box.TextColour = std::max(0, DOCX::ReadColour(font, Theme));
       const xmlNode *body = Sub(n, "txBody");
@@ -438,6 +459,9 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
           font.Bold = Flag(look, "b", false);
           font.Italic = Flag(look, "i", false);
           font.Underline = Text(look, "u").value_or("none") != "none";
+          font.Strike = Text(look, "strike").value_or("noStrike") != "noStrike";
+          const long raised = Whole(look, "baseline").value_or(0);
+          font.Script = static_cast<int8_t>(raised > 0 ? 1 : raised < 0 ? -1 : 0);
           if (const xmlNode *solid = Sub(look, "solidFill"))
             font.Colour = DOCX::ReadColour(solid, Theme);
           const std::string words = DOCX::TextOf(Sub(r, "t"));
@@ -452,16 +476,16 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
     }
   };
 
+  uint32_t anchor = 0;
   for (const xmlNode *a = root->children; a; a = a->next) {
     if (a->type != XML_ELEMENT_NODE)
       continue;
+    const uint32_t key = now && anchor < now->Keys.size() ? now->Keys[anchor] : anchor;
+    ++anchor;
     Object box;
     const xmlNode *from = Sub(a, "from"), *to = Sub(a, "to"), *ext = Sub(a, "ext");
     CellRef last;
-    Corner start = corner(from), end = to ? corner(to) : start;
-    const std::string moves = Text(a, "editAs").value_or("twoCell");
-    if (from && AnchorNow && moves != "absolute" && !AnchorNow(sheet, start, end, to && moves == "twoCell"))
-      continue;
+    const Corner start = corner(from), end = to ? corner(to) : start;
     if (from)
       last = place(start, box.X, box.Y);
     else if (const xmlNode *pos = Sub(a, "pos"))
@@ -479,6 +503,10 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
     if (box.Width < 0 || box.Height < 0 || box.Width > 1e6 || box.Height > 1e6)
       continue;
     const size_t before = sheet.Objects.size();
+    Placed placed;
+    placed.Key = key;
+    placed.Locked = Flag(Sub(a, "clientData"), "fLocksWithSheet", true);
+    bool whole = false;
     for (const xmlNode *n = a->children; n; n = n->next) {
       const xmlNode *what = n;
       // Newer things have an older one beside them: the first known.
@@ -494,10 +522,36 @@ void Workbook::ReadDrawing(Sheet &sheet, const std::string &part) {
         while (what && what->type != XML_ELEMENT_NODE)
           what = what->next;
       }
-      if (what && what->type == XML_ELEMENT_NODE && !Named(what, "from") && !Named(what, "to"))
-        add(add, what, box, 0);
+      if (!what || what->type != XML_ELEMENT_NODE || Named(what, "from") || Named(what, "to") || Named(what, "clientData") ||
+          Named(what, "pos") || Named(what, "ext"))
+        continue;
+      if (!whole) {
+        whole = true;
+        // One turned on its side is anchored by the box it'd have lying down.
+        const xmlNode *own = Sub(Sub(what, Named(what, "grpSp") ? "grpSpPr" : "spPr"), "xfrm");
+        placed.Turn = static_cast<float>(std::fmod(std::fmod(Whole(own, "rot").value_or(0) / 60000.0, 360) + 360, 360));
+        placed.FlipH = Flag(own, "flipH", false), placed.FlipV = Flag(own, "flipV", false);
+        if (IsSideways(placed.Turn)) {
+          box.X += (box.Width - box.Height) / 2, box.Y += (box.Height - box.Width) / 2;
+          std::swap(box.Width, box.Height);
+        }
+        placed.X = box.X, placed.Y = box.Y, placed.Width = box.Width, placed.Height = box.Height;
+        for (const char *props : {"nvSpPr", "nvPicPr", "nvGraphicFramePr", "nvGrpSpPr", "nvCxnSpPr"})
+          if (const xmlNode *name = Sub(Sub(what, props), "cNvPr"))
+            placed.Name = Text(name, "name").value_or("");
+        const std::string outline = Text(Sub(Sub(what, "spPr"), "prstGeom"), "prst").value_or("");
+        placed.Type = Named(what, "pic") ? Placed::Picture : Named(what, "grpSp") ? Placed::Group
+                      : Named(what, "cxnSp") || outline == "line" ? Placed::Line : Named(what, "sp") ? Placed::Shape : Placed::Other;
+      }
+      add(add, what, box, 0);
     }
     if (sheet.Objects.size() > before) {
+      placed.First = before, placed.Count = sheet.Objects.size() - before;
+      for (size_t i = before; i < sheet.Objects.size(); ++i)
+        sheet.Objects[i].Key = key;
+      if (placed.Type == Placed::Other)
+        placed.Type = sheet.Objects[before].Type == Object::Chart ? Placed::Chart : sheet.Objects[before].Type == Object::Slicer ? Placed::Slicer : Placed::Other;
+      sheet.Placings.push_back(std::move(placed));
       sheet.UsedRows = std::max(sheet.UsedRows, last.Row + 1);
       sheet.UsedColumns = std::max(sheet.UsedColumns, last.Column + 1);
     }

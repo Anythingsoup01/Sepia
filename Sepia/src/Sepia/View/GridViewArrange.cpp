@@ -38,6 +38,10 @@ bool GridView::Make(const Change &change, bool show) {
 }
 
 void GridView::Format(const GridFormat &format) {
+  if (!m_Chosen.empty()) {
+    FormatObjects(format);
+    return;
+  }
   Make([&](IGridEdit &edit, std::string &why) { return edit.FormatCells(m_Sheet, Now().Range, format, why); });
 }
 
@@ -47,6 +51,11 @@ void GridView::Format(const GridFormat &format) {
 void GridView::Copy(bool cut) {
   if (!m_Worker || (m_Typing && !CommitTyping()))
     return;
+  if (m_Edit && !m_Chosen.empty()) {
+    CopyObjects(cut);
+    return;
+  }
+  m_HeldText.clear();
   std::string text = GetSelectedText();
   m_Copied.reset();
   if (m_Edit) {
@@ -74,6 +83,10 @@ void GridView::PasteHeld(GridPaste what) {
     std::erase(b, '\r');
     return a == b;
   };
+  if (!m_HeldText.empty() && held && same(m_HeldText, held)) {
+    PasteObjects();
+    return;
+  }
   if (!m_Copied || (held && *held && !same(m_Copied->Text, held))) {
     m_Copied.reset();
     if (held)
@@ -350,17 +363,23 @@ void GridView::DrawCellMenu(std::optional<bool> lines) {
     }
     ImGui::Separator();
   }
+  if (!lines && ImGui::BeginMenu("Panes")) {
+    DrawPanesMenu();
+    ImGui::EndMenu();
+  }
   if (ImGui::MenuItem("Select All", "Ctrl+A"))
     SelectAll();
 }
 
 // Where a row or a column starts, on screen.
-float GridView::LineAt(bool rows, uint32_t index) const {
+float GridView::LineAt(bool rows, uint32_t index, std::optional<bool> lead) const {
   const Sheet &s = m_Sheets[m_Sheet];
   const DocumentCore::GridAxis &axis = rows ? s.Info.Rows : s.Info.Columns;
   const uint32_t frozen = rows ? s.Info.FrozenRows : s.Info.FrozenColumns;
   const float grid = rows ? m_GridMin.y : m_GridMin.x, cells = rows ? m_CellsMin.y : m_CellsMin.x;
   const double at = double(Pixel(axis.StartOf(index)));
+  if (IsSplit(rows) && lead.value_or(rows ? s.InLeadY : s.InLeadX))
+    return grid + static_cast<float>(std::clamp(at - double(std::llround((rows ? s.LeadY : s.LeadX) * m_Scale)), -1e6, 1e6));
   if (index < frozen || (index == frozen && frozen && (rows ? s.Y : s.X) > 0))
     return grid + static_cast<float>(at);
   return cells + static_cast<float>(std::clamp(at - double(Pixel(axis.StartOf(frozen))) - double(std::llround((rows ? s.Y : s.X) * m_Scale)), -1e6, 1e6));
@@ -370,9 +389,10 @@ float GridView::LineAt(bool rows, uint32_t index) const {
 std::optional<uint32_t> GridView::EdgeUnder(bool rows, ImVec2 mouse, uint32_t under) const {
   const DocumentCore::GridAxis &axis = rows ? m_Sheets[m_Sheet].Info.Rows : m_Sheets[m_Sheet].Info.Columns;
   const float at = rows ? mouse.y : mouse.x, near = std::min(5.0f, axis.SizeOf(under) * m_Scale * 0.4f);
-  if (std::fabs(at - LineAt(rows, under + 1)) <= near)
+  const bool lead = at < (rows ? m_CellsMin.y : m_CellsMin.x);
+  if (std::fabs(at - LineAt(rows, under + 1, lead)) <= near)
     return under;
-  if (under > 0 && std::fabs(at - LineAt(rows, under)) <= near) {
+  if (under > 0 && std::fabs(at - LineAt(rows, under, lead)) <= near) {
     // (Of those hidden there, the last that isn't.)
     uint32_t before = under - 1;
     for (int i = 0; i < 5000 && before > 0 && axis.SizeOf(before) <= 0; ++i)

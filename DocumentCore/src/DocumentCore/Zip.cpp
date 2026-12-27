@@ -143,6 +143,18 @@ bool Zip::Open(const std::filesystem::path &path) {
     m_Folded.emplace(Folded(name), name);
     at += 46 + nameLength + extra + comment;
   }
+  // Some programs write folders as empty files with the folder's name. Those
+  // aren't files, and copied to another archive they stop LibreOffice from
+  // opening it.
+  std::erase_if(m_Order, [this](const std::string &name) {
+    const auto it = m_Entries.find(name);
+    const auto inside = m_Entries.lower_bound(name + "/");
+    if (it->second.Size != 0 || inside == m_Entries.end() || !inside->first.starts_with(name + "/"))
+      return false;
+    m_Folded.erase(Folded(name));
+    m_Entries.erase(it);
+    return true;
+  });
   if (m_Entries.empty()) {
     Close();
     return false;

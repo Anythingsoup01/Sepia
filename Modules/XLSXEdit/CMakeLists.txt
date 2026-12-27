@@ -5,8 +5,10 @@ target_sources(XLSXEditModule PRIVATE
 src/XLSXEdit/Arrange.cpp
 src/XLSXEdit/BookWriter.cpp
 src/XLSXEdit/CellEdit.cpp
+src/XLSXEdit/ChartEdit.cpp
 src/XLSXEdit/Format.cpp
 src/XLSXEdit/Moves.cpp
+src/XLSXEdit/ObjectEdit.cpp
 src/XLSXEdit/Parts.cpp
 src/XLSXEdit/Reshape.cpp
 src/XLSXEdit/SheetWriter.cpp
@@ -14,6 +16,7 @@ src/XLSXEdit/XLSXEditModule.cpp
 src/XLSXEdit/XLSXTemplates.cpp
 src/XLSXEdit/BookWriter.h
 src/XLSXEdit/CellEdit.h
+src/XLSXEdit/ChartEdit.h
 src/XLSXEdit/Moves.h
 src/XLSXEdit/Parts.h
 src/XLSXEdit/SheetWriter.h

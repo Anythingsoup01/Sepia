@@ -296,10 +296,27 @@ void Workbook::ReadSettings(Sheet &sheet, const xmlNode *root) {
     const bool normal = Text(view, "view").value_or("normal") == "normal";
     const double zoom = Real(view, normal ? "zoomScale" : "zoomScaleNormal").value_or(100);
     sheet.Zoom = static_cast<float>(std::clamp(zoom <= 0 ? 100 : zoom, 10.0, 400.0) / 100);
-    if (const xmlNode *pane = Sub(view, "pane");
-        pane && Text(pane, "state").value_or("split").rfind("frozen", 0) == 0) {
-      sheet.FrozenColumns = static_cast<uint32_t>(std::clamp(Real(pane, "xSplit").value_or(0), 0.0, 1000.0));
-      sheet.FrozenRows = static_cast<uint32_t>(std::clamp(Real(pane, "ySplit").value_or(0), 0.0, 1000.0));
+    if (const xmlNode *pane = Sub(view, "pane")) {
+      const double x = std::max(0.0, Real(pane, "xSplit").value_or(0)), y = std::max(0.0, Real(pane, "ySplit").value_or(0));
+      if (Text(pane, "state").value_or("split").rfind("frozen", 0) == 0) {
+        sheet.FrozenColumns = static_cast<uint32_t>(std::min(x, 1000.0));
+        sheet.FrozenRows = static_cast<uint32_t>(std::min(y, 1000.0));
+      } else {
+        // In twentieths of a point, from the window's edge: with the headings.
+        sheet.SplitX = static_cast<float>(x > 0 ? std::clamp(x / 20 - SplitHeadingX, 1.0, 5000.0) : 0);
+        sheet.SplitY = static_cast<float>(y > 0 ? std::clamp(y / 20 - SplitHeadingY, 1.0, 5000.0) : 0);
+        const auto first = DocumentCore::ReadCellName(Text(view, "topLeftCell").value_or("")),
+                   last = DocumentCore::ReadCellName(Text(pane, "topLeftCell").value_or(""));
+        if (first)
+          sheet.First = {first->Row0, first->Column0};
+        if (last)
+          sheet.Last = {last->Row0, last->Column0};
+        // (What isn't split goes by the first.)
+        if (sheet.SplitX <= 0)
+          sheet.Last.Column = sheet.First.Column;
+        if (sheet.SplitY <= 0)
+          sheet.Last.Row = sheet.First.Row;
+      }
     }
     for (const xmlNode *s = Sub(view, "selection"); s; s = After(s, "selection"))
       if (auto ranges = RangesOf(Text(s, "sqref").value_or("A1")); !ranges.empty())
@@ -515,6 +532,7 @@ void Workbook::ReadSheet(Sheet &sheet, const Measuring &measured) {
     ReadRules(sheet, root);
     ReadValidations(sheet, root);
     sheet.Protected = Flag(Sub(root, "sheetProtection"), "sheet", false);
+    sheet.KeepsObjects = sheet.Protected && Flag(Sub(root, "sheetProtection"), "objects", false);
     ReadFilter(sheet, Sub(root, "autoFilter"));
     Measure(sheet, measured);
     for (const xmlNode *l = Sub(Sub(root, "hyperlinks"), "hyperlink"); l; l = After(l, "hyperlink")) {
@@ -637,12 +655,15 @@ void Workbook::PlaceAll(Sheet &sheet) {
     sheet.UsedRows = std::max(sheet.UsedRows, t.Where.Row1 + 1);
     sheet.UsedColumns = std::max(sheet.UsedColumns, t.Where.Column1 + 1);
   }
+  PlaceObjects(sheet);
+}
+
+void Workbook::PlaceObjects(Sheet &sheet) {
   sheet.Objects.clear();
-  for (const auto &[id, rel] : Package.RelationshipsOf(sheet.Part))
-    if (rel.Type == "drawing" && !rel.External) {
-      ReadDrawing(sheet, rel.Target);
-      break;
-    }
+  sheet.Placings.clear();
+  const std::string part = Package.Related(sheet.Part, "drawing");
+  if (!part.empty() || DrawingOf)
+    ReadDrawing(sheet, part);
 }
 
 // Where the rows are, those with no height of their own as tall as what's

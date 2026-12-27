@@ -36,11 +36,11 @@ void GridView::SetEditor(DocumentCore::IGridEdit *edit, Editor editor) {
   m_Edit = edit;
   m_Editor = std::move(editor);
   if (edit)
-    m_Functions = edit->GetFunctions();
+    m_Functions = edit->GetFunctions(), m_ThemeColours = edit->GetThemeColours();
 }
 
 bool GridView::NeedsFrame() const {
-  return m_Dragging || m_Sizing || m_Filling || m_DraggedTab || IsSearching() || m_TypingEnded || (m_Typing && (m_Typing->Focus || m_Typing->Replaced)) || !m_Message.empty();
+  return m_Dragging || m_ObjectDrag || m_Splitting || (m_ObjectText && m_ObjectText->Focus) || m_Sizing || m_Filling || m_DraggedTab || IsSearching() || m_TypingEnded || (m_Typing && (m_Typing->Focus || m_Typing->Replaced)) || !m_Message.empty();
 }
 
 void GridView::Refresh() {
@@ -68,7 +68,11 @@ void GridView::Refresh() {
   }
   if (now.empty())
     return;
-  m_Sheets = std::move(now);
+  // In place, as whatever made the change (a drag, a key) may be using them.
+  if (now.size() == m_Sheets.size())
+    std::move(now.begin(), now.end(), m_Sheets.begin());
+  else
+    m_Sheets = std::move(now);
   if (!same) {
     // What's kept by sheets' places.
     m_Sheet = std::min(places[m_Sheet].value_or(m_Sheet), static_cast<uint32_t>(m_Sheets.size() - 1));
@@ -109,13 +113,16 @@ void GridView::Refresh() {
   for (auto &[key, tile] : m_Tiles)
     tile.Stale = true;
   m_Hovered.reset();
-  m_Stale = true;
+  m_Stale = m_ObjectsStale = true;
+  m_ChartData.Read &= !m_ChartData.Error.empty(); // (Unless it's being put right)
 }
 
 void GridView::ShowChange(const DocumentCore::GridChange &change) {
   if (change.Sheet >= m_Sheets.size() || m_Sheets[change.Sheet].Info.Hidden)
     return;
   ShowSheet(change.Sheet);
+  if (change.Objects)
+    return;
   Select({change.Range.Row0, change.Range.Column0}, {change.Range.Row1, change.Range.Column1}, false);
   m_Follow = CellRef{change.Range.Row0, change.Range.Column0};
 }
@@ -401,6 +408,7 @@ bool GridView::DrawTyping(const char *id, std::string &text, bool multiline, ImV
 void GridView::CellBox(CellRef cell, ImVec2 &min, ImVec2 &max) const {
   const Sheet &s = m_Sheets[m_Sheet];
   const CellRange *merged = MergedAt(cell);
+  const bool splitX = IsSplit(false), splitY = IsSplit(true);
   const CellRange r = merged ? *merged : CellRange{cell.Row, cell.Column, cell.Row, cell.Column};
   auto along = [&](const DocumentCore::GridAxis &axis, uint32_t index, uint32_t frozen, float origin, float past, double scrolled) {
     const double start = axis.StartOf(index);
@@ -410,6 +418,10 @@ void GridView::CellBox(CellRef cell, ImVec2 &min, ImVec2 &max) const {
   };
   min = ImVec2(along(s.Info.Columns, r.Column0, s.Info.FrozenColumns, m_GridMin.x, m_CellsMin.x, s.X),
                along(s.Info.Rows, r.Row0, s.Info.FrozenRows, m_GridMin.y, m_CellsMin.y, s.Y));
+  if (splitX)
+    min.x = LineAt(false, r.Column0);
+  if (splitY)
+    min.y = LineAt(true, r.Row0);
   max = ImVec2(min.x + static_cast<float>(Pixel(s.Info.Columns.StartOf(r.Column1 + 1)) - Pixel(s.Info.Columns.StartOf(r.Column0))),
                min.y + static_cast<float>(Pixel(s.Info.Rows.StartOf(r.Row1 + 1)) - Pixel(s.Info.Rows.StartOf(r.Row0))));
 }
@@ -881,6 +893,8 @@ void GridView::HandleEditKeys() {
   if (io.KeyAlt) {
     if (pressed(ImGuiKey_DownArrow) && m_HasList)
       m_OpenList = true;
+    else if (pressed(ImGuiKey_Equal) && m_Chosen.empty())
+      InsertSum();
     return;
   }
   if (io.KeyCtrl) {

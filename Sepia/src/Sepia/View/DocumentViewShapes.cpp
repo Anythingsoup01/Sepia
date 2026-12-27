@@ -110,6 +110,19 @@ void DocumentView::ChooseShapes(uint32_t page, std::vector<uint32_t> items) {
 
 std::vector<SlideShape> DocumentView::ChosenShapes() {
   std::vector<SlideShape> out;
+  if (m_Grid) {
+    // What's over a sheet's cells, as far as the tools go by it.
+    using DocumentCore::GridObject;
+    for (const GridObject &o : m_Grid->GetChosenObjects()) {
+      SlideShape s;
+      s.Type = o.Type == GridObject::Line ? SlideShape::Line : o.Type == GridObject::Chart ? SlideShape::Chart : SlideShape::Shape;
+      s.Index = o.Id;
+      s.Look = o.Look;
+      s.CanFill = o.CanFill, s.CanOutline = o.CanOutline, s.CanType = o.CanType, s.Turns = o.Turns;
+      out.push_back(std::move(s));
+    }
+    return out;
+  }
   if (!m_ShapeChoice)
     return out;
   const uint32_t page = m_ShapeChoice->Page;
@@ -209,6 +222,8 @@ bool DocumentView::ShowChosenStyle() {
 }
 
 void DocumentView::SetShapeLook(const DocumentCore::ShapeLook &look) {
+  if (m_Grid)
+    return m_Grid->SetObjectLook(look);
   if (!m_ShapeChoice)
     return;
   const ShapeChoice choice = *m_ShapeChoice;
@@ -218,6 +233,8 @@ void DocumentView::SetShapeLook(const DocumentCore::ShapeLook &look) {
 }
 
 const std::vector<uint32_t> &DocumentView::SlideColors() {
+  if (m_Grid)
+    return m_Grid->GetThemeColours();
   DocumentCore::ISlideShapes *slides = SlideShapes();
   if (!slides || !m_Worker) {
     m_SlideColors.clear();
@@ -252,6 +269,8 @@ void DocumentView::PlaceShapes(const std::vector<SlideShape> &shapes, bool join)
 }
 
 void DocumentView::RemoveChosenShapes() {
+  if (m_Grid)
+    return m_Grid->RemoveObjects();
   if (!m_ShapeChoice)
     return;
   const ShapeChoice choice = *m_ShapeChoice;
@@ -262,6 +281,8 @@ void DocumentView::RemoveChosenShapes() {
 }
 
 void DocumentView::DuplicateChosenShapes() {
+  if (m_Grid)
+    return m_Grid->DuplicateObjects();
   if (!m_ShapeChoice)
     return;
   const ShapeChoice choice = *m_ShapeChoice;
@@ -273,6 +294,8 @@ void DocumentView::DuplicateChosenShapes() {
 }
 
 void DocumentView::OrderChosenShapes(ShapeOrder order) {
+  if (m_Grid)
+    return m_Grid->OrderObjects(order);
   if (!m_ShapeChoice)
     return;
   const uint32_t page = m_ShapeChoice->Page;
@@ -284,6 +307,8 @@ void DocumentView::OrderChosenShapes(ShapeOrder order) {
 }
 
 void DocumentView::TurnChosenShapes(float degrees) {
+  if (m_Grid)
+    return m_Grid->TurnObjects(degrees);
   std::vector<SlideShape> shapes = ChosenShapes();
   std::erase_if(shapes, [](const SlideShape &s) { return !s.Turns; });
   for (SlideShape &s : shapes)
@@ -328,6 +353,8 @@ bool DocumentView::ChooseTypedShape() {
 }
 
 void DocumentView::DrawNewShape(const std::string &outline) {
+  if (m_Grid)
+    return m_Grid->DrawNewObject(outline);
   m_ShapeChoice.reset();
   m_NewShape = m_NewShape == outline ? std::string() : outline;
 }
@@ -860,29 +887,38 @@ void DocumentView::DrawShapeOrderItems() {
     OrderChosenShapes(ShapeOrder::ToBack);
 }
 
-// Insert, for slides.
+// Insert, for slides and for sheets.
 void DocumentView::DrawSlideInsertSection() {
-  const bool ready = SlideShapes() != nullptr;
-  if (Widgets::IconLabelButton(Icons::Type, "Text Box", "Click on a slide, or drag, to put a text box there and type in it",
-                               m_NewShape == "text", ready))
+  const bool cells = m_Grid != nullptr, ready = cells ? m_Grid->CanEdit() : SlideShapes() != nullptr;
+  const std::string now = cells ? m_Grid->GetNewObject() : m_NewShape;
+  if (Widgets::IconLabelButton(Icons::Type, "Text Box", cells ? "Click on the sheet, or drag, to put a text box there and type in it"
+                                     : "Click on a slide, or drag, to put a text box there and type in it",
+                               now == "text", ready))
     DrawNewShape("text");
   ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::Image, "Picture", "Put a picture from a file on this slide", false, ready))
+  if (Widgets::IconLabelButton(Icons::Image, "Picture", cells ? "Put a picture from a file on this sheet" : "Put a picture from a file on this slide", false, ready))
     m_PictureRequested = true;
   ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::Table, "Table", "A table on this slide: pick how many rows and columns", false, ready))
-    ImGui::OpenPopup("##table-grid");
-  if (uint32_t rows = 0, columns = 0; PickTableSize(rows, columns))
-    AddSlideTable(rows, columns);
-  ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::ChartColumn, "Chart", "A chart on this slide, with data to change", false, ready))
+  if (!cells) {
+    if (Widgets::IconLabelButton(Icons::Table, "Table", "A table on this slide: pick how many rows and columns", false, ready))
+      ImGui::OpenPopup("##table-grid");
+    if (uint32_t rows = 0, columns = 0; PickTableSize(rows, columns))
+      AddSlideTable(rows, columns);
+    ImGui::SameLine();
+  }
+  if (Widgets::IconLabelButton(Icons::ChartColumn, "Chart", cells ? "A chart of the chosen cells" : "A chart on this slide, with data to change", false, ready))
     ImGui::OpenPopup("##chart-types");
-  if (const std::optional<DocumentCore::ChartType> type = PickChartType())
-    AddSlideChart(*type);
+  if (const std::optional<DocumentCore::ChartType> type = PickChartType()) {
+    if (!cells)
+      AddSlideChart(*type);
+    else if (m_Grid->AddChart(*type))
+      m_Section = ToolbarSection::Picture;
+  }
   ImGui::SameLine();
-  const bool drawing = !m_NewShape.empty() && m_NewShape != "text";
+  const bool drawing = !now.empty() && now != "text";
   if (Widgets::IconLabelButton(Icons::Shapes, "Shape",
-                               drawing ? "Drag on a slide to draw it (Esc to stop)" : "Choose a shape, then drag on a slide to draw it",
+                               drawing ? "Drag to draw it (Esc to stop)" : cells ? "Choose a shape, then drag on the sheet to draw it"
+                                                                                 : "Choose a shape, then drag on a slide to draw it",
                                drawing, ready))
     ImGui::OpenPopup("##new-shape");
   ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f), ImGuiCond_Appearing);
@@ -1033,7 +1069,7 @@ void DocumentView::DrawShapeLook(const std::vector<SlideShape> &chosen) {
 // Shape: what can be done to those chosen.
 void DocumentView::DrawShapeSection() {
   DrawShapeLook(ChosenShapes());
-  const bool ready = m_ShapeChoice.has_value();
+  const bool ready = m_ShapeChoice.has_value() || m_Grid;
   if (Widgets::IconLabelButton(Icons::CopyPlus, "Duplicate", "Copy the chosen shapes (Ctrl+D)", false, ready))
     DuplicateChosenShapes();
   ImGui::SameLine();

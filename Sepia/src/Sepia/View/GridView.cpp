@@ -19,6 +19,7 @@ using DocumentCore::GridAxis;
 static constexpr int64_t TileSize = RenderWorker::TileSize;
 static constexpr size_t UploadsPerFrame = 6;
 static constexpr float ZoomStep = 1.1f;
+static constexpr float SplitBar = 6.0f; // Between a split sheet's parts
 
 static const ImU32 HeadingBack = IM_COL32(48, 48, 53, 255);
 static const ImU32 HeadingChosen = IM_COL32(66, 82, 74, 255);
@@ -36,6 +37,13 @@ GridView::GridView(DocumentCore::IGrid &grid) : m_Grid(grid) {
     sheet.Info = grid.GetSheet(i);
     sheet.Range = sheet.Info.Selected;
     sheet.Anchor = sheet.Active = {sheet.Range.Row0, sheet.Range.Column0};
+    // Scrolled as it was left.
+    const DocumentCore::GridSheet &info = sheet.Info;
+    const bool parted = info.SplitX > 0 || info.SplitY > 0 || info.FrozenRows || info.FrozenColumns;
+    const CellRef last = parted ? info.SplitCorner : info.Corner;
+    sheet.LeadX = info.Columns.StartOf(info.Corner.Column), sheet.LeadY = info.Rows.StartOf(info.Corner.Row);
+    sheet.X = std::max(0.0, info.Columns.StartOf(info.SplitX > 0 || info.FrozenColumns ? last.Column : info.Corner.Column) - info.Columns.StartOf(info.FrozenColumns));
+    sheet.Y = std::max(0.0, info.Rows.StartOf(info.SplitY > 0 || info.FrozenRows ? last.Row : info.Corner.Row) - info.Rows.StartOf(info.FrozenRows));
     m_Sheets.push_back(std::move(sheet));
   }
   if (m_Sheets.empty())
@@ -48,7 +56,7 @@ void GridView::Attach(RenderWorker &worker, size_t budgetBytes) {
   m_Worker = &worker;
   m_Client = worker.AddClient();
   m_Budget = budgetBytes;
-  m_Stale = true;
+  m_Stale = m_ObjectsStale = true;
 }
 
 void GridView::Detach() {
@@ -61,6 +69,9 @@ void GridView::Detach() {
   m_Hovered.reset();
   m_Dragging = false;
   m_Typing.reset();
+  m_ObjectDrag.reset();
+  m_ObjectText.reset();
+  m_Splitting.reset();
   m_Sizing.reset();
   m_Filling.reset();
   m_Naming.reset();
@@ -112,6 +123,8 @@ void GridView::Select(CellRef anchor, CellRef active, bool follow) {
   s.Range = Grown({std::min(anchor.Row, active.Row), std::min(anchor.Column, active.Column),
                    std::max(anchor.Row, active.Row), std::max(anchor.Column, active.Column)});
   m_SearchFrom = {m_Sheet, active};
+  m_Chosen.clear();
+  m_ChartRead = false;
   m_Message.clear();
   if (follow)
     m_Follow = active;
@@ -134,6 +147,13 @@ void GridView::Selected() {
   m_Totals = one || (merged && *merged == s.Range) ? DocumentCore::GridTotals{} : m_Grid.GetTotals(m_Sheet, s.Range);
 }
 
+std::pair<float, float> GridView::Room(bool rows) const {
+  const Sheet &s = m_Sheets[m_Sheet];
+  if (IsSplit(rows) && (rows ? s.InLeadY : s.InLeadX))
+    return rows ? std::pair(m_GridMin.y, m_LeadMax.y) : std::pair(m_GridMin.x, m_LeadMax.x);
+  return rows ? std::pair(m_CellsMin.y, m_CellsMax.y) : std::pair(m_CellsMin.x, m_CellsMax.x);
+}
+
 // Scrolls no more than it takes to have a cell in sight.
 void GridView::Follow(CellRef cell) {
   Sheet &s = Now();
@@ -148,8 +168,10 @@ void GridView::Follow(CellRef cell) {
     else if (to > at + view)
       at = to - view;
   };
-  along(s.Info.Columns, cell.Column, s.Info.FrozenColumns, m_CellsMax.x - m_CellsMin.x, s.X);
-  along(s.Info.Rows, cell.Row, s.Info.FrozenRows, m_CellsMax.y - m_CellsMin.y, s.Y);
+  const auto [left, right] = Room(false);
+  const auto [top, bottom] = Room(true);
+  along(s.Info.Columns, cell.Column, s.Info.FrozenColumns, right - left, Scrolled(false));
+  along(s.Info.Rows, cell.Row, s.Info.FrozenRows, bottom - top, Scrolled(true));
 }
 
 // The next cell that way that isn't hidden, out of a merged one it's in.
@@ -191,6 +213,10 @@ CellRef GridView::Step(CellRef from, int rows, int columns) const {
 void GridView::ShowSheet(uint32_t sheet) {
   if (sheet >= m_Sheets.size() || sheet == m_Sheet)
     return;
+  CommitObjectText();
+  m_Chosen.clear();
+  m_ObjectDrag.reset();
+  m_ObjectsStale = true;
   m_Sheet = sheet;
   m_Dragging = false;
   m_Hovered.reset();
@@ -259,6 +285,8 @@ void GridView::SelectAll() {
   const DocumentCore::GridSheet &info = Now().Info;
   Now().Anchor = Now().Active = {0, 0};
   Now().Range = {0, 0, info.Rows.GetCount() - 1, info.Columns.GetCount() - 1};
+  m_Chosen.clear();
+  m_ChartRead = false;
   Selected();
 }
 
@@ -403,6 +431,7 @@ void GridView::DrawPart(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, int
         else
           it->second.LastUsed = m_Frame;
   DrawChosen(draw, min, max, x, y);
+  DrawObjectFrames(draw, {min, max, x, y});
   draw->PopClipRect();
 }
 
@@ -432,6 +461,10 @@ void GridView::DrawChosen(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, i
   }
   if (m_Typing)
     DrawReferences(draw, box);
+  else if (m_ChartData.Open || !m_Chosen.empty())
+    DrawChartCells(draw, box);
+  if (!m_Chosen.empty())
+    return; // Something over the cells is, instead of them
   box(s.Range, a, b);
   const CellRange *merged = MergedAt(s.Anchor);
   const CellRange anchor = merged ? *merged : CellRange{s.Anchor.Row, s.Anchor.Column, s.Anchor.Row, s.Anchor.Column};
@@ -457,7 +490,7 @@ void GridView::DrawChosen(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, i
   // Inside the edge where the part begins, so it isn't cut off there.
   draw->AddRect(ImVec2(std::max(a.x - 1, min.x), std::max(a.y - 1, min.y)), b, ChosenEdge, 0, 0, 2.0f);
   // To fill others from them: a square at their corner.
-  if (m_Edit && !m_Typing && s.Range.Row1 + 1 < s.Info.Rows.GetCount() && s.Range.Column1 + 1 < s.Info.Columns.GetCount()) {
+  if (m_Edit && !m_Typing && m_Chosen.empty() && s.Range.Row1 + 1 < s.Info.Rows.GetCount() && s.Range.Column1 + 1 < s.Info.Columns.GetCount()) {
     draw->AddRectFilled(ImVec2(b.x - 5, b.y - 5), ImVec2(b.x + 3, b.y + 3), IM_COL32_WHITE);
     draw->AddRectFilled(ImVec2(b.x - 4, b.y - 4), ImVec2(b.x + 2, b.y + 2), ChosenEdge);
   }
@@ -485,12 +518,14 @@ void GridView::Draw(float &zoom, float unitsPerPoint) {
   }
   if (m_Stale)
     Selected();
+  ReadObjects();
   HandleTyping();
   DrawBar();
   const float tabs = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
   DrawCells(zoom, unitsPerPoint, ImGui::GetContentRegionAvail().y - tabs);
   DrawTabs();
   DrawSort();
+  DrawChartData();
 }
 
 // Which cell it is, to type another in, and what's in it.
@@ -605,6 +640,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
       s.X += dx / m_Scale - dx / scale;
       s.Y += dy / m_Scale - dy / scale;
     }
+    m_Units = unitsPerPoint;
     // Only one other zoom is kept, the last with something drawn at it.
     const bool drawn = std::any_of(m_Tiles.begin(), m_Tiles.end(), [&](const auto &t) {
       return std::get<0>(t.first) == m_Sheet && std::get<1>(t.first) == m_Scale;
@@ -629,9 +665,15 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   const float headingWidth = info.Headings ? std::floor(ImGui::CalcTextSize(widest.c_str()).x + 14.0f) : 0.0f;
   m_GridMin = ImVec2(min.x + headingWidth, min.y + headingHeight);
   // (What's frozen can't take the whole window.)
-  const float frozenWidth = std::min(float(Pixel(info.Columns.StartOf(info.FrozenColumns))), (size.x - headingWidth) * 0.8f);
-  const float frozenHeight = std::min(float(Pixel(info.Rows.StartOf(info.FrozenRows))), (size.y - headingHeight) * 0.8f);
-  m_CellsMin = ImVec2(m_GridMin.x + std::floor(frozenWidth), m_GridMin.y + std::floor(frozenHeight));
+  m_Units = unitsPerPoint;
+  const bool splitX = info.SplitX > 0, splitY = info.SplitY > 0;
+  auto lead = [&](float split, const GridAxis &axis, uint32_t frozen, float room) {
+    return split > 0 ? std::clamp(std::floor(split * unitsPerPoint), 1.0f, std::max(1.0f, room - bar - SplitBar))
+                     : std::floor(std::min(float(Pixel(axis.StartOf(frozen))), room * 0.8f));
+  };
+  m_LeadMax = ImVec2(m_GridMin.x + lead(info.SplitX, info.Columns, info.FrozenColumns, size.x - headingWidth),
+                     m_GridMin.y + lead(info.SplitY, info.Rows, info.FrozenRows, size.y - headingHeight));
+  m_CellsMin = ImVec2(m_LeadMax.x + (splitX ? SplitBar : 0), m_LeadMax.y + (splitY ? SplitBar : 0));
   m_CellsMax = ImVec2(min.x + size.x - bar, min.y + size.y - bar);
   const float viewWidth = std::max(1.0f, m_CellsMax.x - m_CellsMin.x), viewHeight = std::max(1.0f, m_CellsMax.y - m_CellsMin.y);
 
@@ -640,13 +682,19 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     float across = io.MouseWheelH, down = io.MouseWheel;
     if (io.KeyShift && across == 0.0f)
       std::swap(across, down);
-    s.X -= across * line / m_Scale;
-    s.Y -= down * line / m_Scale;
+    // The part under the mouse; or the slicer there.
+    if ((across == 0.0f && down == 0.0f) || !ScrollObjectAt(io.MousePos, down)) {
+      (splitX && io.MousePos.x < m_CellsMin.x ? s.LeadX : s.X) -= across * line / m_Scale;
+      (splitY && io.MousePos.y < m_CellsMin.y ? s.LeadY : s.Y) -= down * line / m_Scale;
+    }
   }
   // (Not until where the cells are is known: another sheet has other rows
   // and columns frozen.)
-  HandleKeys();
-  HandleEditKeys();
+  if (!HandleObjectKeys()) {
+    if (m_Chosen.empty())
+      HandleKeys();
+    HandleEditKeys();
+  }
   if (m_Follow)
     Follow(*std::exchange(m_Follow, std::nullopt));
   // The scrollbars go as far as there's anything, and a screen more; past
@@ -666,12 +714,30 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     if (px != before)
       at = double(px) / m_Scale;
   };
-  scroll("##down", ImGuiAxis_Y, ImRect(m_CellsMax.x, m_GridMin.y, min.x + size.x, m_CellsMax.y), s.Y, viewHeight, contentHeight);
-  scroll("##across", ImGuiAxis_X, ImRect(m_GridMin.x, m_CellsMax.y, m_CellsMax.x, min.y + size.y), s.X, viewWidth, contentWidth);
-  const bool onBar = ImGui::GetActiveID() == ImGui::GetID("##down") || ImGui::GetActiveID() == ImGui::GetID("##across");
+  scroll("##down", ImGuiAxis_Y, ImRect(m_CellsMax.x, splitY ? m_CellsMin.y : m_GridMin.y, min.x + size.x, m_CellsMax.y), s.Y, viewHeight, contentHeight);
+  scroll("##across", ImGuiAxis_X, ImRect(splitX ? m_CellsMin.x : m_GridMin.x, m_CellsMax.y, m_CellsMax.x, min.y + size.y), s.X, viewWidth, contentWidth);
+  if (splitX) {
+    const float room = std::max(1.0f, m_LeadMax.x - m_GridMin.x);
+    const ImS64 content = limit(s.LeadX, info.Columns, 0, info.UsedColumns, room);
+    scroll("##across-lead", ImGuiAxis_X, ImRect(m_GridMin.x, m_CellsMax.y, m_LeadMax.x, min.y + size.y), s.LeadX, room, content);
+  }
+  if (splitY) {
+    const float room = std::max(1.0f, m_LeadMax.y - m_GridMin.y);
+    const ImS64 content = limit(s.LeadY, info.Rows, 0, info.UsedRows, room);
+    scroll("##down-lead", ImGuiAxis_Y, ImRect(m_CellsMax.x, m_GridMin.y, min.x + size.x, m_LeadMax.y), s.LeadY, room, content);
+  }
+  bool onBar = false;
+  for (const char *id : {"##down", "##across", "##down-lead", "##across-lead"})
+    onBar |= ImGui::GetActiveID() == ImGui::GetID(id);
 
   const int64_t frozenX = Pixel(originX), frozenY = Pixel(originY);
   const int64_t x = frozenX + std::llround(s.X * m_Scale), y = frozenY + std::llround(s.Y * m_Scale);
+
+  const int64_t leadX = splitX ? std::llround(s.LeadX * m_Scale) : 0, leadY = splitY ? std::llround(s.LeadY * m_Scale) : 0;
+  m_Panes[0] = {m_CellsMin, m_CellsMax, x, y};
+  m_Panes[1] = {ImVec2(m_GridMin.x, m_CellsMin.y), ImVec2(m_LeadMax.x, m_CellsMax.y), leadX, y};
+  m_Panes[2] = {ImVec2(m_CellsMin.x, m_GridMin.y), ImVec2(m_CellsMax.x, m_LeadMax.y), x, leadY};
+  m_Panes[3] = {m_GridMin, m_LeadMax, leadX, leadY};
 
   // Which cell a place on screen is over, the nearest if outside.
   auto cellAt = [&](ImVec2 p) {
@@ -679,12 +745,20 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
                                          : double(p.x - m_CellsMin.x) + double(x);
     const double py = p.y < m_CellsMin.y ? std::max(0.0f, p.y - m_GridMin.y) + (m_Dragging && p.y < m_GridMin.y && !info.FrozenRows ? double(y) : 0)
                                          : double(p.y - m_CellsMin.y) + double(y);
+    // A split's parts are each a sheet of their own: a drag stays in its.
+    auto parted = [&](float at, bool inLead, float cells, float grid, int64_t main, int64_t first) {
+      const bool in = m_Dragging || m_Filling ? inLead : at < cells;
+      return std::max(0.0, double(at - (in ? grid : cells)) + double(in ? first : main));
+    };
+    if (splitX || splitY)
+      return CellRef{info.Rows.At(((splitY ? parted(p.y, s.InLeadY, m_CellsMin.y, m_GridMin.y, y, leadY) : py) + 0.5) / m_Scale),
+                     info.Columns.At(((splitX ? parted(p.x, s.InLeadX, m_CellsMin.x, m_GridMin.x, x, leadX) : px) + 0.5) / m_Scale)};
     return CellRef{info.Rows.At((py + 0.5) / m_Scale), info.Columns.At((px + 0.5) / m_Scale)};
   };
   const ImVec2 mouse = io.MousePos;
   const bool inside = hovered && mouse.x >= min.x && mouse.x < m_CellsMax.x && mouse.y >= min.y && mouse.y < m_CellsMax.y && !onBar;
-  const bool overColumns = inside && mouse.y < m_GridMin.y, overRows = inside && mouse.x < m_GridMin.x;
-  const bool overCells = inside && !overColumns && !overRows;
+  bool overColumns = inside && mouse.y < m_GridMin.y, overRows = inside && mouse.x < m_GridMin.x;
+  bool overCells = inside && !overColumns && !overRows;
   const uint32_t lastR = info.Rows.GetCount() - 1, lastC = info.Columns.GetCount() - 1;
 
   // The button for a cell's list is over the cells beside it.
@@ -694,6 +768,19 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   const bool overButton = m_HasList && !m_Typing && overCells && mouse.x >= cellMax.x && mouse.x < cellMax.x + button &&
                           mouse.y >= cellMax.y - button - 1 && mouse.y < cellMax.y;
   bool pressed = inside && !overButton && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+  // (Those that take the mouse leave none of it to the cells.)
+  bool taken = HandleSplit(mouse, inside, pressed);
+  if (!taken && !overButton)
+    taken = HandleObjectMouse(mouse, overCells, pressed);
+  if (taken)
+    pressed = overColumns = overRows = overCells = false;
+  // The one the chosen cells are used in now.
+  if (pressed) {
+    if (splitX && !overRows)
+      s.InLeadX = mouse.x < m_CellsMin.x;
+    if (splitY && !overColumns)
+      s.InLeadY = mouse.y < m_CellsMin.y;
+  }
   // A heading's edge sizes its row or column: twice, to what's in it.
   if (m_Edit && !m_Typing && !m_Dragging && !m_Filling && !m_Sizing && overColumns != overRows) {
     const CellRef at = cellAt(mouse);
@@ -702,7 +789,8 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
       if (std::exchange(pressed, false)) {
         ImGui::SetWindowFocus();
         const GridAxis &axis = overRows ? info.Rows : info.Columns;
-        m_Sizing = Sizing{overRows, *edge, (overRows ? mouse.y : mouse.x) - LineAt(overRows, *edge + 1), axis.SizeOf(*edge)};
+        const bool first = overRows ? mouse.y < m_CellsMin.y : mouse.x < m_CellsMin.x;
+        m_Sizing = Sizing{overRows, *edge, (overRows ? mouse.y : mouse.x) - LineAt(overRows, *edge + 1, first), axis.SizeOf(*edge), first};
         m_Press = mouse;
       }
     }
@@ -718,7 +806,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     ImGui::SetMouseCursor(z.Rows ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeEW);
     const float at = (z.Rows ? mouse.y : mouse.x) - z.Grab, moved = z.Rows ? mouse.y - m_Press.y : mouse.x - m_Press.x;
     if (std::fabs(moved) >= 2)
-      z.Size = std::max(0.0f, (at - LineAt(z.Rows, z.Index)) / m_Scale);
+      z.Size = std::max(0.0f, (at - LineAt(z.Rows, z.Index, z.Lead)) / m_Scale);
     const Sizing now = z;
     const auto [first, last] = sized(now.Rows, now.Index);
     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
@@ -735,7 +823,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   }
   // The square at the chosen cells' corner fills others from them.
   const ImVec2 corner(LineAt(false, s.Range.Column1 + 1), LineAt(true, s.Range.Row1 + 1));
-  const bool overHandle = m_Edit && !m_Typing && !m_Dragging && !m_Sizing && !overButton && overCells && s.Range.Row1 < lastR && s.Range.Column1 < lastC &&
+  const bool overHandle = m_Edit && !m_Typing && m_Chosen.empty() && !m_Dragging && !m_Sizing && !overButton && overCells && s.Range.Row1 < lastR && s.Range.Column1 < lastC &&
                           std::fabs(mouse.x - corner.x + 1) <= 5 && std::fabs(mouse.y - corner.y + 1) <= 5;
   if (overHandle || m_Filling)
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
@@ -749,8 +837,11 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   }
   if (m_Filling) {
     auto past = [](float at, float low, float high) { return at < low ? at - low : at > high ? at - high : 0.0f; };
-    s.X = std::max(0.0, s.X + past(mouse.x, m_Press.x >= m_CellsMin.x ? m_CellsMin.x : -1e9f, m_CellsMax.x) * io.DeltaTime * 10.0f / m_Scale);
-    s.Y = std::max(0.0, s.Y + past(mouse.y, m_Press.y >= m_CellsMin.y ? m_CellsMin.y : -1e9f, m_CellsMax.y) * io.DeltaTime * 10.0f / m_Scale);
+    for (const bool rows : {false, true}) {
+      const auto [low, high] = Room(rows);
+      const float began = rows ? m_Press.y : m_Press.x;
+      Scrolled(rows) = std::max(0.0, Scrolled(rows) + past(rows ? mouse.y : mouse.x, began >= low ? low : -1e9f, high) * io.DeltaTime * 10.0f / m_Scale);
+    }
     const CellRef at = cellAt(ImVec2(std::min(mouse.x, m_CellsMax.x - 1), std::min(mouse.y, m_CellsMax.y - 1)));
     // One way only: the one it's been dragged farther.
     const CellRange &from = s.Range;
@@ -819,14 +910,16 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
         (!m_Current.Uri.empty() || m_Current.Target))
       FollowLink(m_Current);
   } else if (m_Dragging && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || mouse.x > m_CellsMax.x || mouse.y > m_CellsMax.y ||
-                            mouse.x < m_CellsMin.x || mouse.y < m_CellsMin.y)) {
+                            mouse.x < m_CellsMin.x || mouse.y < m_CellsMin.y || splitX || splitY)) {
     // Past an edge the sheet scrolls along, faster the farther.
     auto past = [](float at, float low, float high) { return at < low ? at - low : at > high ? at - high : 0.0f; };
     const bool moved = std::abs(mouse.x - m_Press.x) >= 4 || std::abs(mouse.y - m_Press.y) >= 4;
-    if (moved && m_Picking != Pick::Rows && (m_Press.x >= m_CellsMin.x || mouse.x > m_CellsMax.x))
-      s.X = std::max(0.0, s.X + past(mouse.x, m_CellsMin.x, m_CellsMax.x) * io.DeltaTime * 10.0f / m_Scale);
-    if (moved && m_Picking != Pick::Columns && (m_Press.y >= m_CellsMin.y || mouse.y > m_CellsMax.y))
-      s.Y = std::max(0.0, s.Y + past(mouse.y, m_CellsMin.y, m_CellsMax.y) * io.DeltaTime * 10.0f / m_Scale);
+    const auto [left, right] = Room(false);
+    const auto [top, bottom] = Room(true);
+    if (moved && m_Picking != Pick::Rows && (m_Press.x >= left || mouse.x > right))
+      Scrolled(false) = std::max(0.0, Scrolled(false) + past(mouse.x, left, right) * io.DeltaTime * 10.0f / m_Scale);
+    if (moved && m_Picking != Pick::Columns && (m_Press.y >= top || mouse.y > bottom))
+      Scrolled(true) = std::max(0.0, Scrolled(true) + past(mouse.y, top, bottom) * io.DeltaTime * 10.0f / m_Scale);
     CellRef at = cellAt(ImVec2(std::min(mouse.x, m_CellsMax.x - 1), std::min(mouse.y, m_CellsMax.y - 1)));
     if (m_Picking == Pick::Columns)
       at.Row = lastR;
@@ -841,10 +934,8 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   }
 
   // Four parts: what's frozen both ways, one way, and what scrolls.
-  DrawPart(draw, m_CellsMin, m_CellsMax, x, y);
-  DrawPart(draw, ImVec2(m_GridMin.x, m_CellsMin.y), ImVec2(m_CellsMin.x, m_CellsMax.y), 0, y);
-  DrawPart(draw, ImVec2(m_CellsMin.x, m_GridMin.y), ImVec2(m_CellsMax.x, m_CellsMin.y), x, 0);
-  DrawPart(draw, m_GridMin, m_CellsMin, 0, 0);
+  for (const Pane &p : m_Panes)
+    DrawPart(draw, p.Min, p.Max, p.X, p.Y);
   const ImU32 split = IM_COL32(120, 120, 125, 255);
   // As far as the sheet goes.
   const float endX = std::min(double(m_CellsMax.x), m_CellsMin.x + double(Pixel(info.Columns.GetLength()) - x));
@@ -853,6 +944,14 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     draw->AddLine(ImVec2(m_CellsMin.x - 0.5f, m_GridMin.y), ImVec2(m_CellsMin.x - 0.5f, endY), split);
   if (info.FrozenRows)
     draw->AddLine(ImVec2(m_GridMin.x, m_CellsMin.y - 0.5f), ImVec2(endX, m_CellsMin.y - 0.5f), split);
+
+  for (const bool rows : {false, true})
+    if (rows ? splitY : splitX) {
+      const ImVec2 a = rows ? ImVec2(m_GridMin.x, m_LeadMax.y) : ImVec2(m_LeadMax.x, m_GridMin.y);
+      const ImVec2 b = rows ? ImVec2(m_CellsMax.x, m_CellsMin.y) : ImVec2(m_CellsMin.x, m_CellsMax.y);
+      draw->AddRectFilled(a, b, HeadingBack);
+      draw->AddRectFilled(rows ? ImVec2(a.x, a.y + 2) : ImVec2(a.x + 2, a.y), rows ? ImVec2(b.x, b.y - 2) : ImVec2(b.x - 2, b.y), split);
+    }
 
   if (info.Headings) {
     draw->AddRectFilled(min, ImVec2(m_CellsMax.x, m_GridMin.y), HeadingBack);
@@ -899,9 +998,9 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
       }
       draw->PopClipRect();
     };
-    headings(info.Columns, true, m_GridMin.x, m_CellsMin.x, 0, s.Range.Column0, s.Range.Column1);
+    headings(info.Columns, true, m_GridMin.x, m_LeadMax.x, leadX, s.Range.Column0, s.Range.Column1);
     headings(info.Columns, true, m_CellsMin.x, m_CellsMax.x, x, s.Range.Column0, s.Range.Column1);
-    headings(info.Rows, false, m_GridMin.y, m_CellsMin.y, 0, s.Range.Row0, s.Range.Row1);
+    headings(info.Rows, false, m_GridMin.y, m_LeadMax.y, leadY, s.Range.Row0, s.Range.Row1);
     headings(info.Rows, false, m_CellsMin.y, m_CellsMax.y, y, s.Range.Row0, s.Range.Row1);
     draw->AddRectFilled(min, m_GridMin, HeadingBack);
     draw->AddLine(ImVec2(min.x, m_GridMin.y - 0.5f), ImVec2(m_CellsMax.x, m_GridMin.y - 0.5f), HeadingLine);
@@ -909,7 +1008,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   }
   if (m_Sizing) {
     // Where the edge would be, and how far that is.
-    const float at = std::floor(LineAt(m_Sizing->Rows, m_Sizing->Index) + m_Sizing->Size * m_Scale) - 0.5f;
+    const float at = std::floor(LineAt(m_Sizing->Rows, m_Sizing->Index, m_Sizing->Lead) + m_Sizing->Size * m_Scale) - 0.5f;
     const ImU32 colour = IM_COL32(33, 135, 80, 255);
     if (m_Sizing->Rows)
       draw->AddLine(ImVec2(min.x, at), ImVec2(m_CellsMax.x, at), colour, 1.5f);
@@ -920,8 +1019,9 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
   FinishTiles();
   if (m_Typing && m_Typing->Sheet == m_Sheet)
     DrawTypingInCell(m_GridMin, m_CellsMax);
-  else if (!m_Typing)
+  else if (!m_Typing && m_Chosen.empty())
     DrawChoices(m_GridMin, m_CellsMax);
+  DrawObjectText();
 
   // A comment, or where a link goes, beside the cell.
   if (overCells && !m_Dragging && !m_Typing && !overButton && !m_Filling && !m_Sizing && !overHandle) {
@@ -953,7 +1053,7 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
     m_Hovered.reset();
   }
 
-  if (inside && !m_Typing && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+  if (inside && !taken && !m_Typing && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
     const CellRef at = cellAt(mouse);
     if (overCells) {
       if (!s.Range.Contains(at))
@@ -967,6 +1067,10 @@ void GridView::DrawCells(float &zoom, float unitsPerPoint, float height) {
       m_MenuRows = overRows;
       ImGui::OpenPopup("##lines");
     }
+  }
+  if (ImGui::BeginPopup("##object")) {
+    DrawObjectMenu();
+    ImGui::EndPopup();
   }
   if (ImGui::BeginPopup("##lines")) {
     DrawCellMenu(m_MenuRows);
@@ -1037,9 +1141,10 @@ void GridView::HandleKeys() {
     to = io.KeyCtrl ? CellRef{row, column} : CellRef{s.Active.Row, column};
   } else if ((pressed(ImGuiKey_PageDown) || pressed(ImGuiKey_PageUp)) && !io.KeyCtrl) {
     const bool down = pressed(ImGuiKey_PageDown);
-    const double room = std::max(10.0f, m_CellsMax.y - m_CellsMin.y) / m_Scale, by = down ? room : -room;
+    const auto [top, bottom] = Room(true);
+    const double room = std::max(10.0f, bottom - top) / m_Scale, by = down ? room : -room;
     const double at = info.Rows.StartOf(s.Active.Row) + by;
-    s.Y = std::max(0.0, s.Y + by);
+    Scrolled(true) = std::max(0.0, Scrolled(true) + by);
     to = CellRef{info.Rows.At(std::max(0.0, at + 0.01)), s.Active.Column};
   } else if (pressed(ImGuiKey_Space) && io.KeyCtrl) {
     Select({0, s.Range.Column0}, {info.Rows.GetCount() - 1, s.Range.Column1}, false);

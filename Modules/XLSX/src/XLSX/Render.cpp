@@ -828,18 +828,24 @@ const XLSXDocument::KeptChart &XLSXDocument::ChartIn(uint32_t sheet, const std::
   KeptChart &kept = it->second;
   if (!isNew)
     return kept;
-  const DOCX::ParsedPart parsed(m_Book.Package, part);
-  if (!parsed)
+  // (As it is now, if it was changed or names cells that moved.)
+  std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> now(nullptr, xmlFreeDoc);
+  if (m_Book.ChartOf)
+    if (const auto bytes = m_Book.ChartOf(m_Book.Sheets[sheet], part))
+      now.reset(DOCX::Parse(*bytes));
+  const DOCX::ParsedPart stored(m_Book.Package, now ? std::string() : part);
+  xmlDoc *const doc = now ? now.get() : stored.Doc();
+  if (!doc)
     return kept;
   auto chart = std::make_unique<DOCX::Chart>();
-  if (DOCX::ReadChart(parsed.Doc(), m_Book.Theme, *chart)) {
+  if (DOCX::ReadChart(doc, m_Book.Theme, *chart)) {
     if (!chart->Pivot)
       FollowCells(sheet, *chart);
     kept.Drawn = std::move(chart);
-  } else if (ReadHistogram(sheet, xmlDocGetRootElement(parsed.Doc()), *chart)) {
+  } else if (ReadHistogram(sheet, xmlDocGetRootElement(doc), *chart)) {
     kept.Drawn = std::move(chart);
   }
-  const xmlNode *look = Sub(xmlDocGetRootElement(parsed.Doc()), "spPr");
+  const xmlNode *look = Sub(xmlDocGetRootElement(doc), "spPr");
   auto ink = [&](const xmlNode *from, int32_t &to) {
     if (Sub(from, "noFill"))
       to = -1;
@@ -903,7 +909,7 @@ void XLSXDocument::DrawObjects(const Canvas &c, uint32_t sheet) {
       if (chart.Drawn && o.Width > 10 && o.Height > 10)
         DOCX::DrawChart(cr, m_ChartContext, *chart.Drawn, 0, 0, o.Width, o.Height);
     } else if (o.Type == Object::Slicer) {
-      DrawSlicer(c, o);
+      DrawSlicer(c, sheet, o);
     } else {
       cairo_save(cr);
       cairo_scale(cr, c.Scale, c.Scale);
@@ -924,14 +930,32 @@ void XLSXDocument::DrawObjects(const Canvas &c, uint32_t sheet) {
                                 : path.Fill == Path::DarkenLess  ? -0.2
                                                                  : 0;
             Ink(cr, Tinted(o.Fill, tint));
+            if (o.Opacity < 1) {
+              double r = 0, g = 0, b = 0;
+              cairo_pattern_get_rgba(cairo_get_source(cr), &r, &g, &b, nullptr);
+              cairo_set_source_rgba(cr, r, g, b, o.Opacity);
+            }
             cairo_fill_preserve(cr);
           }
           if (o.Line >= 0 && path.Stroke) {
             Ink(cr, o.Line);
-            cairo_set_line_width(cr, std::max(0.5f, o.LineWidth));
+            const double wide = std::max(0.5f, o.LineWidth);
+            cairo_set_line_width(cr, wide);
+            using DocumentCore::LineDash;
+            const std::vector<double> dash = o.Dash == LineDash::Dots         ? std::vector<double>{wide, wide}
+                                             : o.Dash == LineDash::Dashes     ? std::vector<double>{4 * wide, 3 * wide}
+                                             : o.Dash == LineDash::DashDot    ? std::vector<double>{4 * wide, 3 * wide, wide, 3 * wide}
+                                             : o.Dash == LineDash::LongDashes ? std::vector<double>{8 * wide, 3 * wide}
+                                                                              : std::vector<double>();
+            cairo_set_dash(cr, dash.data(), static_cast<int>(dash.size()), 0);
             cairo_stroke_preserve(cr);
+            cairo_set_dash(cr, nullptr, 0, 0);
           }
         }
+      if (!c.Words && o.Line >= 0 && (o.HeadAtStart || o.HeadAtEnd)) {
+        Ink(cr, o.Line);
+        DrawHeads(cr, o);
+      }
       cairo_new_path(cr);
       cairo_restore(cr);
       // Its text, a paragraph under another.

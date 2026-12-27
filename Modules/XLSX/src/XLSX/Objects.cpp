@@ -10,11 +10,173 @@
 namespace XLSX {
 
 std::vector<Area> XLSXDocument::CellsNamed(uint32_t sheet, const std::string &formula) {
-  std::string of = m_Book.FormulaNow && sheet < m_Book.Sheets.size() ? m_Book.FormulaNow(m_Book.Sheets[sheet], formula) : formula;
+  std::string of = formula;
   if (of.starts_with('('))
     of = "(" + of + ")"; // Several: one argument
   const auto v = of.empty() ? std::nullopt : m_Calc.Evaluate(of, sheet, {}, {}, true);
   return v && v->Is(Value::Kind::Cells) ? v->Where : std::vector<Area>();
+}
+
+bool XLSXDocument::ReadPoints(uint32_t sheet, const std::string &formula, std::vector<ChartPoint> &out) {
+  out.clear();
+  const std::vector<Area> areas = CellsNamed(sheet, formula);
+  for (const Area &a : areas) {
+    const Sheet &s = m_Book.Sheets[a.Sheet];
+    if (uint64_t(a.Where.Row1 - a.Where.Row0 + 1) * (a.Where.Column1 - a.Where.Column0 + 1) > 100000)
+      continue;
+    for (uint32_t r = a.Where.Row0; r <= a.Where.Row1; ++r)
+      for (uint32_t c = a.Where.Column0; c <= a.Where.Column1; ++c) {
+        const Row *row = s.RowAt(r);
+        if ((row && row->Hidden) || s.Along.SizeOf(c) <= 0)
+          continue;
+        ChartPoint p;
+        p.Number = std::numeric_limits<double>::quiet_NaN();
+        if (const Cell *cell = s.CellAt({r, c})) {
+          p.Text = m_Book.ShownOf(s, *cell, m_Book.Looks[cell->Look]).Text;
+          p.Format = m_Book.Looks[cell->Look].Format;
+          p.IsNumber = cell->Kind == CellKind::Number;
+          if (cell->Kind != CellKind::Empty)
+            p.Number = p.IsNumber ? cell->Number : 0;
+        }
+        out.push_back(std::move(p));
+      }
+  }
+  return !areas.empty();
+}
+
+// How far a slicer's buttons go, and how much of them there's room for.
+static void SlicerRoom(const Object &o, double &top, double &room, double &length) {
+  const Slicer &s = *o.Buttons;
+  const size_t columns = static_cast<size_t>(s.Columns), rows = (s.Items.size() + columns - 1) / columns;
+  top = s.Caption.empty() ? 6 : 29;
+  room = o.Height - top - 6;
+  length = double(rows) * (s.RowHeight + 2) - 2;
+}
+
+bool XLSXDocument::ScrollObject(uint32_t sheet, uint32_t id, double by) {
+  if (sheet >= m_Book.Sheets.size())
+    return false;
+  for (const Object &o : m_Book.Sheets[sheet].Objects) {
+    if (o.Key != id || o.Type != Object::Slicer)
+      continue;
+    double top = 0, room = 0, length = 0;
+    SlicerRoom(o, top, room, length);
+    double &at = m_Scrolled[{m_Book.Sheets[sheet].Id, id}];
+    const double before = at;
+    at = std::clamp(at + by, 0.0, std::max(0.0, length - room));
+    return at != before;
+  }
+  return false;
+}
+
+std::vector<DocumentCore::GridObject> XLSXDocument::GetObjects(uint32_t sheet) {
+  using DocumentCore::GridObject;
+  std::vector<GridObject> out;
+  if (sheet >= m_Book.Sheets.size())
+    return out;
+  const Sheet &s = m_Book.Sheets[sheet];
+  for (const Placed &p : s.Placings) {
+    GridObject g;
+    switch (p.Type) {
+    case Placed::Picture: g.Type = GridObject::Picture; break;
+    case Placed::Chart: g.Type = GridObject::Chart; break;
+    case Placed::Shape: g.Type = GridObject::Shape; break;
+    case Placed::Line: g.Type = GridObject::Line; break;
+    case Placed::Group: g.Type = GridObject::Group; break;
+    case Placed::Slicer: g.Type = GridObject::Slicer; break;
+    case Placed::Other: g.Type = GridObject::Other; break;
+    }
+    g.Id = p.Key;
+    g.Name = p.Name;
+    g.X = p.X, g.Y = p.Y, g.Width = p.Width, g.Height = p.Height;
+    g.Rotation = p.Type == Placed::Group ? 0 : p.Turn;
+    g.FlipH = p.FlipH, g.FlipV = p.FlipV;
+    g.KeepsRatio = p.Type == Placed::Picture;
+    g.Turns = p.Type == Placed::Picture || p.Type == Placed::Shape || p.Type == Placed::Line;
+    const Object *first = nullptr; // With text, or the first there is
+    for (size_t i = p.First; i < p.First + p.Count; ++i)
+      if (const Object &o = s.Objects[i]; !first || (first->Type != Object::Shape && o.Type == Object::Shape))
+        first = &o;
+    if (first && first->Type == Object::Slicer) {
+      double top = 0, room = 0, length = 0;
+      SlicerRoom(*first, top, room, length);
+      g.Scrolls = length > room;
+    }
+    if (first && first->Type == Object::Shape) {
+      g.CanOutline = true;
+      g.CanFill = p.Type != Placed::Line;
+      g.CanType = p.Type == Placed::Shape;
+      if (first->Fill >= 0)
+        g.Look.Fill = static_cast<uint32_t>(first->Fill);
+      if (first->Line >= 0)
+        g.Look.Line = static_cast<uint32_t>(first->Line);
+      g.Look.Opacity = first->Opacity;
+      g.Look.LineWidth = first->LineWidth;
+      g.Look.Dash = first->Dash;
+      g.Look.ArrowStart = first->HeadAtStart, g.Look.ArrowEnd = first->HeadAtEnd;
+      g.Look.Anchor = first->Anchor == 'c' ? DocumentCore::TextAnchor::Middle : first->Anchor == 'b' ? DocumentCore::TextAnchor::Bottom : DocumentCore::TextAnchor::Top;
+      g.OtherFill = first->OtherFill;
+      Font font;
+      font.Family = m_Book.Theme.Minor;
+      font.Colour = first->TextColour;
+      for (size_t i = 0; i < first->Paragraphs.size(); ++i) {
+        const auto &[text, align] = first->Paragraphs[i];
+        g.Text += (i ? "\n" : "") + text.Text;
+        if (!i)
+          g.TextStyle.Align = align == 'c' ? DocumentCore::TextAlign::Center : align == 'r' ? DocumentCore::TextAlign::Right : DocumentCore::TextAlign::Left;
+      }
+      for (const auto &[text, align] : first->Paragraphs)
+        if (!text.Runs.empty()) {
+          const int32_t usual = font.Colour;
+          font = text.Runs.front().Style;
+          if (font.Colour < 0)
+            font.Colour = usual;
+          break;
+        }
+      g.TextStyle.Font = font.Family;
+      g.TextStyle.Size = font.Size;
+      g.TextStyle.Bold = font.Bold, g.TextStyle.Italic = font.Italic;
+      g.TextStyle.Underline = font.Underline, g.TextStyle.Strike = font.Strike;
+      g.TextStyle.Script = font.Script > 0 ? DocumentCore::TextScript::Superscript : font.Script < 0 ? DocumentCore::TextScript::Subscript : DocumentCore::TextScript::Normal;
+      if (font.Colour >= 0)
+        g.TextStyle.Color = static_cast<uint32_t>(font.Colour);
+    }
+    out.push_back(std::move(g));
+  }
+  return out;
+}
+
+// A triangle at each end of a line that has one.
+void XLSXDocument::DrawHeads(cairo_t *cr, const Object &o) {
+  std::vector<std::pair<double, double>> points;
+  for (const PPTX::Outline::Path &path : o.Outline->Paths) {
+    for (const PPTX::Outline::Segment &s : path.Segments) {
+      if (s.Type == PPTX::Outline::Segment::Close)
+        return;
+      const bool curve = s.Type == PPTX::Outline::Segment::Curve;
+      for (int k = 0; k < (curve ? 3 : 1); ++k)
+        if (points.empty() || std::hypot(points.back().first - s.X[k], points.back().second - s.Y[k]) > 1e-6)
+          points.push_back({s.X[k], s.Y[k]});
+    }
+    break;
+  }
+  if (points.size() < 2)
+    return;
+  const double size = 3 * std::max(2.0f, o.LineWidth);
+  auto head = [&](std::pair<double, double> tip, std::pair<double, double> from) {
+    const double far = std::hypot(tip.first - from.first, tip.second - from.second);
+    const double dx = (tip.first - from.first) / far, dy = (tip.second - from.second) / far;
+    cairo_new_path(cr);
+    cairo_move_to(cr, tip.first, tip.second);
+    cairo_line_to(cr, tip.first - dx * size - dy * size / 2, tip.second - dy * size + dx * size / 2);
+    cairo_line_to(cr, tip.first - dx * size + dy * size / 2, tip.second - dy * size - dx * size / 2);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+  };
+  if (o.HeadAtStart)
+    head(points[0], points[1]);
+  if (o.HeadAtEnd)
+    head(points.back(), points[points.size() - 2]);
 }
 
 void XLSXDocument::FollowCells(uint32_t sheet, DOCX::Chart &chart) {
@@ -200,7 +362,7 @@ bool XLSXDocument::ReadHistogram(uint32_t sheet, const xmlNode *root, DOCX::Char
   return true;
 }
 
-void XLSXDocument::DrawSlicer(const Canvas &c, const Object &o) {
+void XLSXDocument::DrawSlicer(const Canvas &c, uint32_t sheet, const Object &o) {
   const Slicer &slicer = *o.Buttons;
   cairo_t *cr = c.Cr;
   auto ink = [&](int32_t colour) {
@@ -230,7 +392,8 @@ void XLSXDocument::DrawSlicer(const Canvas &c, const Object &o) {
     Show(c, x * c.Scale, (y + (height - double(h) / PANGO_SCALE) / 2) * c.Scale, colour);
     pango_layout_set_ellipsize(m_Layout, PANGO_ELLIPSIZE_NONE);
   };
-  double top = 6;
+  double top = 0, room = 0, length = 0;
+  SlicerRoom(o, top, room, length);
   if (!slicer.Caption.empty()) {
     Font bold = font;
     bold.Bold = true;
@@ -243,18 +406,21 @@ void XLSXDocument::DrawSlicer(const Canvas &c, const Object &o) {
     cairo_line_to(cr, o.Width - 6, 25);
     cairo_stroke(cr);
     cairo_restore(cr);
-    top = 29;
   }
-  const double room = o.Height - top - 6, gap = 2;
-  const size_t columns = static_cast<size_t>(slicer.Columns), rows = (slicer.Items.size() + columns - 1) / columns;
-  const bool more = double(rows) * (slicer.RowHeight + gap) - gap > room; // Scrolled, in Excel
+  const double gap = 2;
+  const size_t columns = static_cast<size_t>(slicer.Columns);
+  const bool more = length > room;
+  const auto scrolled = m_Scrolled.find({m_Book.Sheets[sheet].Id, o.Key});
+  const double from = more && scrolled != m_Scrolled.end() ? std::clamp(scrolled->second, 0.0, length - room) : 0;
   const double width = o.Width - 14 - (more ? 10 : 0), each = (width - gap * double(columns - 1)) / double(columns);
   if (room > 4 && each > 4) {
     cairo_rectangle(cr, 0, top * c.Scale, o.Width * c.Scale, room * c.Scale);
     cairo_clip(cr);
     for (size_t i = 0; i < slicer.Items.size(); ++i) {
       const Slicer::Item &item = slicer.Items[i];
-      const double x = 7 + double(i % columns) * (each + gap), y = top + double(i / columns) * (slicer.RowHeight + gap);
+      const double x = 7 + double(i % columns) * (each + gap), y = top + double(i / columns) * (slicer.RowHeight + gap) - from;
+      if (y + slicer.RowHeight < top)
+        continue;
       if (y > top + room)
         break;
       cairo_save(cr);
@@ -275,7 +441,8 @@ void XLSXDocument::DrawSlicer(const Canvas &c, const Object &o) {
       cairo_rectangle(cr, o.Width - 14, top, 8, room);
       cairo_fill(cr);
       ink(0xC1C1C1);
-      cairo_rectangle(cr, o.Width - 13, top + 1, 6, std::max(12.0, room * room / (double(rows) * (slicer.RowHeight + gap))));
+      const double size = std::max(12.0, room * room / length);
+      cairo_rectangle(cr, o.Width - 13, top + 1 + (room - 2 - size) * from / (length - room), 6, size);
       cairo_fill(cr);
       cairo_restore(cr);
     }

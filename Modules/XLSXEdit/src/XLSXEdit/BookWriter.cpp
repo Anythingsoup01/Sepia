@@ -114,7 +114,8 @@ public:
     };
 
     const std::vector<Move> &log = m_Edit.Log();
-    bool formulas = !log.empty(), any = !log.empty();
+    const bool changed = HasMoved(log);
+    bool formulas = changed, any = changed;
     for (uint32_t i = 0; i < m_Book.Sheets.size(); ++i) {
       const Sheet &s = m_Book.Sheets[i];
       if (s.Part.empty())
@@ -133,7 +134,9 @@ public:
         Changes(i, follower, changes, formulas, spills);
       if (!s.Chart)
         how.Merged = &s.Merged;
-      const bool moved = !log.empty() || copy || how.TabColour || m_Edit.OriginalOf(i).Merges;
+      if (m_Edit.PanesChanged(i))
+        how.Panes = &s;
+      const bool moved = changed || copy || how.TabColour || how.Panes || !how.Drawing.empty() || m_Edit.OriginalOf(i).Merges;
       if (!moved && !made && changes.Cells.empty() && changes.Columns.empty())
         continue;
       auto xml = m_Book.SheetXml(s);
@@ -167,9 +170,9 @@ public:
       Styles();
     if (formulas)
       Chain();
-    if (!log.empty())
+    if (changed)
       Sources();
-    if (!log.empty() || m_Edit.SheetsChanged())
+    if (changed || m_Edit.SheetsChanged())
       Book();
     if (any)
       Recalculate();
@@ -605,7 +608,7 @@ private:
       stem.pop_back();
     for (int n = 1;; ++n) {
       const std::string part = stem + std::to_string(n) + (dot == std::string::npos ? "" : like.substr(dot));
-      if (!m_Book.Package.Files().Has(part) && !m_Out.Parts.count(part) && m_Taken.insert(part).second)
+      if (!m_Book.Package.Files().Has(part) && !m_Out.Parts.count(part) && !m_Book.Package.Added().count(part) && m_Taken.insert(part).second)
         return part;
     }
   }
@@ -613,17 +616,76 @@ private:
   // From one part's folder to another part.
   static std::string PathFrom(const std::string &, const std::string &part) { return "/" + part; }
 
+  // A part (or an address) told of in another's relationships, by an id
+  // that's given, or one of its own.
+  std::string RelateTo(const std::string &from, const std::string &type, const std::string &target, bool external, std::string id = "") {
+    const std::string path = DOCX::Package::RelsPath(from);
+    std::string links = Bytes(path).value_or("");
+    size_t end = links.rfind("</");
+    if (end == std::string::npos) {
+      links = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
+      end = links.rfind("</");
+    }
+    for (int n = 1; id.empty() || links.find("\"" + id + "\"") != std::string::npos; ++n)
+      id = "rId" + std::to_string(n);
+    const std::string space = type == "chartEx" ? "http://schemas.microsoft.com/office/2014/relationships/"
+                              : Links().find("purl.oclc.org") != std::string::npos ? "http://purl.oclc.org/ooxml/officeDocument/relationships/"
+                                                                                   : "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    const size_t colon = links.find(':', end), close = links.find('>', end);
+    links.insert(end, "<" + (colon < close ? links.substr(end + 2, colon - end - 1) : std::string()) + "Relationship Id=\"" + id + "\" Type=\"" + space + type +
+                          "\" Target=\"" + (external ? Escaped(target) + "\" TargetMode=\"External" : PathFrom(from, target)) + "\"/>");
+    m_Out.Parts[path] = std::move(links);
+    return id;
+  }
+
+  // A sheet's drawing (at, or of the file's part) with what it uses.
+  void Drawn(const Drawing &now, const std::string &part, const std::string &at, const Follower &follower, bool copy) {
+    if (now.Changed || part.empty())
+      m_Out.Parts[at] = now.Written();
+    else if (copy)
+      m_Out.Parts[at] = m_Book.Package.Read(part).value_or("");
+    const std::set<std::string> used = LinksIn(xmlDocGetRootElement(now.Doc));
+    if (!part.empty()) {
+      std::set<std::string> gone;
+      if (now.Changed)
+        for (const auto &[id, rel] : m_Book.Package.RelationshipsOf(part))
+          if (!used.count(id))
+            gone.insert(id);
+      Used(part, at, follower, copy, nullptr, nullptr, gone);
+    }
+    for (const auto &[id, rel] : now.More) {
+      if (!used.count(id))
+        continue;
+      std::string target = rel.Target;
+      if (!rel.External && rel.Type != "image") {
+        if (copy || m_Out.Parts.count(target))
+          target = FreshPart(target);
+        const auto bytes = m_Book.Package.Read(rel.Target);
+        if (!bytes)
+          continue;
+        const auto followed = ChartAfter(*bytes, follower, rel.Target);
+        m_Out.Parts[target] = followed ? *followed : *bytes;
+        if (const auto own = m_Book.Package.Read(DOCX::Package::RelsPath(rel.Target)))
+          m_Out.Parts[DOCX::Package::RelsPath(target)] = *own;
+        Declare(target, "", rel.Type == "chartEx" ? "application/vnd.ms-office.chartex+xml" : "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+      } else if (const auto &added = m_Book.Package.Added(); !rel.External && added.count(target)) {
+        m_Out.Parts[target] = added.at(target);
+        const std::string end = target.substr(target.rfind('.') + 1);
+        Declare(target, "", "image/" + end);
+      }
+      RelateTo(at, rel.Type, target, rel.External, id);
+    }
+  }
+
   // What's told of a part by where it's used.
-  void Follow(const std::string &type, const std::string &part, const std::string &to, const Follower &follower, bool copy, const std::string &from) {
+  void Follow(const std::string &type, const std::string &part, const std::string &to, const Follower &follower) {
     // (As it was: a copy's follows from there, whatever the other's did.)
     const auto bytes = m_Book.Package.Read(part);
     if (!bytes)
       return;
     std::optional<std::string> now;
-    if (type == "drawing")
-      now = DrawingAfter(*bytes, follower, copy);
-    else if (type == "chart" || type == "chartEx")
-      now = ChartAfter(*bytes, follower);
+    if (type == "chart" || type == "chartEx")
+      now = ChartAfter(*bytes, follower, part);
     else if (type == "comments" || type == "threadedComment")
       now = CommentsAfter(*bytes, follower);
     else if (type == "vmlDrawing")
@@ -632,7 +694,6 @@ private:
       now = PivotAfter(*bytes, follower);
     else if (type == "ctrlProp")
       now = ControlAfter(*bytes, follower);
-    (void)from;
     if (now)
       m_Out.Parts[to] = std::move(*now);
     else if (to != part)
@@ -641,15 +702,14 @@ private:
 
   // The parts one uses, for it or a copy of it (to): each followed, or
   // copied too.
-  void Used(const std::string &part, const std::string &to, const Follower &follower, bool copy, const Sheet *sheet, SheetPart *how) {
+  void Used(const std::string &part, const std::string &to, const Follower &follower, bool copy, const Sheet *sheet, SheetPart *how, std::set<std::string> gone = {}) {
     const DOCX::Relationships &rels = m_Book.Package.RelationshipsOf(part);
     if (rels.empty())
       return;
     const std::string path = DOCX::Package::RelsPath(part);
     std::map<std::string, std::string> targets; // By their ids, for a copy
-    std::set<std::string> gone;
     for (const auto &[id, rel] : rels) {
-      if (rel.External)
+      if (rel.External || gone.count(id))
         continue;
       if (rel.Type == "table" && sheet) {
         const auto t = std::find_if(sheet->Tables.begin(), sheet->Tables.end(), [&](const XLSX::Table &x) { return x.Part == rel.Target; });
@@ -684,8 +744,17 @@ private:
       const bool shared = rel.Type == "image" || rel.Type == "pivotCacheDefinition";
       if (shared)
         continue;
+      if (rel.Type == "drawing" && sheet) {
+        if (const auto now = DrawingAfter(m_Book.Package.Read(rel.Target), follower, copy)) {
+          const std::string at = copy ? FreshPart(rel.Target) : rel.Target;
+          Drawn(*now, rel.Target, at, follower, copy);
+          if (copy)
+            targets[id] = at, Declare(at, rel.Target);
+        }
+        continue;
+      }
       const std::string at = copy ? FreshPart(rel.Target) : rel.Target;
-      Follow(rel.Type, rel.Target, at, follower, copy, to);
+      Follow(rel.Type, rel.Target, at, follower);
       if (copy)
         targets[id] = at, Declare(at, rel.Target);
       if (rel.Type != "slicer")
@@ -721,7 +790,19 @@ private:
   }
 
   void Around(const Sheet &s, const Follower &follower, bool copy, SheetPart &how) {
-    Used(s.Part, copy ? s.SavedAs : s.Part, follower, copy, &s, &how);
+    const std::string own = copy ? s.SavedAs : s.Part;
+    Used(s.Part, own, follower, copy, &s, &how);
+    if (!m_Book.Package.Related(s.Part, "drawing").empty())
+      return;
+    // Its first, if there's anything over its cells now.
+    const auto now = DrawingAfter(std::nullopt, follower, copy);
+    if (!now || now->Keys.empty())
+      return;
+    const size_t slash = m_Main.rfind('/');
+    const std::string at = FreshPart((slash == std::string::npos ? "" : m_Main.substr(0, slash + 1)) + "drawings/drawing1.xml");
+    Drawn(*now, "", at, follower, copy);
+    Declare(at, "", "application/vnd.openxmlformats-officedocument.drawing+xml");
+    how.Drawing = RelateTo(own, "drawing", at, false);
   }
 
   // Where pivot tables read what they show from.

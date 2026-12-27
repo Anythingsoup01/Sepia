@@ -324,6 +324,12 @@ bool CellEdit::FollowState(uint32_t index, const Move &move) {
     const auto now = RangeAfter(move, f);
     if (now)
       static_cast<CellRange &>(f) = *now;
+    // Rows put in right above a table's totals are the table's.
+    if (now && move.IsRows() && !move.IsDrop() && move.At == f.Row1 + 1 &&
+        std::any_of(to.Tables.begin(), to.Tables.end(), [&](const Table &t) {
+          return t.Totals && t.Where.Row0 == f.Row0 && t.Where.Column0 == f.Column0 && t.Where.Row1 == f.Row1 + 1 + move.Count;
+        }))
+      f.Row1 += move.Count;
     if (!move.IsRows())
       std::erase_if(f.Columns, [&](uint32_t &c) {
         const auto to = LineAfter(move, c);

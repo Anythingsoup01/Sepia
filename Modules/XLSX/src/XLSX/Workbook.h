@@ -265,6 +265,7 @@ struct Object {
   enum Kind : uint8_t { Picture, Chart, Shape, Slicer } Type = Picture;
   // Its box, in points of the sheet.
   double X = 0, Y = 0, Width = 0, Height = 0;
+  uint32_t Key = 0; // The Placed it's in
   float Turn = 0;
   bool FlipH = false, FlipV = false;
   std::string Part; // The picture's or the chart's
@@ -273,10 +274,38 @@ struct Object {
   // A shape's.
   std::shared_ptr<PPTX::Outline> Outline;
   int32_t Fill = -1, Line = -1;
-  float LineWidth = 0.75f;
+  float LineWidth = 0.75f, Opacity = 1;
+  DocumentCore::LineDash Dash = DocumentCore::LineDash::Solid;
+  bool HeadAtStart = false, HeadAtEnd = false; // A line's arrowheads
+  bool OtherFill = false; // A gradient or a picture, which isn't drawn as one
   std::vector<std::pair<CellText, char>> Paragraphs; // And 'l', 'c' or 'r'
   char Anchor = 't';
   int32_t TextColour = 0;
+};
+
+// What can be picked up over the cells: an object, or a group of them, as
+// one anchor of the sheet's drawing has it.
+struct Placed {
+  enum Kind : uint8_t { Picture, Chart, Shape, Line, Group, Slicer, Other } Type = Other;
+  uint32_t Key = 0; // Its own, in the drawing: it stays when others go
+  std::string Name;
+  double X = 0, Y = 0, Width = 0, Height = 0;
+  float Turn = 0;
+  bool FlipH = false, FlipV = false;
+  bool Locked = true; // On a protected sheet it can't be changed
+  size_t First = 0, Count = 0; // Of the sheet's Objects
+};
+
+// A sheet's drawing as it is now, for a workbook that's being edited: its
+// anchors' keys in order, and relationships its file hasn't got.
+struct DrawingNow {
+  virtual ~DrawingNow() {
+    if (Doc)
+      xmlFreeDoc(Doc);
+  }
+  xmlDoc *Doc = nullptr;
+  std::vector<uint32_t> Keys;
+  DOCX::Relationships More;
 };
 
 struct FilteredRows : CellRange { // Some hidden by a filter
@@ -305,6 +334,8 @@ struct Sheet {
   bool Gridlines = true, Headings = true, Zeros = true, ShowFormulas = false;
   float Zoom = 1;
   uint32_t FrozenRows = 0, FrozenColumns = 0;
+  float SplitX = 0, SplitY = 0; // Or its parts' sizes, in points
+  CellRef First, Last;          // Where the first part starts, and the last
   CellRange Selected;
   float DefaultHeight = 15, DefaultWidth = 48;
   std::vector<Row> Rows;             // Those that say anything, in order
@@ -321,7 +352,9 @@ struct Sheet {
   std::vector<FilteredRows> Filtered; // Rows of these are hidden by a filter
   std::map<std::string, std::string> Names; // Its own defined names, folded
   bool Protected = false;
+  bool KeepsObjects = false; // Protected, those too
   std::vector<Object> Objects;
+  std::vector<Placed> Placings; // From the back to the front
   PageSetup Page;
   DocumentCore::GridAxis Down, Along; // Where its rows and columns are
   uint32_t UsedRows = 0, UsedColumns = 0;
@@ -375,11 +408,13 @@ public:
   std::string FileName;
   uint32_t NextId = 0;       // For another sheet
   bool KeepsSheets = false;  // Protected: none are added, moved or taken out
-  // Set by an editor that moved cells and sheets: what a formula in a part
-  // of the file (a chart's) on a sheet is now, and where a drawing's
-  // corners are (false if it's gone; sizes: they move apart too).
-  std::function<std::string(const Sheet &sheet, const std::string &formula)> FormulaNow;
-  std::function<bool(const Sheet &sheet, Corner &from, Corner &to, bool sizes)> AnchorNow;
+  // Set by an editor: what a sheet's drawing is now (part is its file's, or
+  // empty; null if there's none), and a chart of it, if that's other than
+  // its part.
+  std::function<std::unique_ptr<DrawingNow>(const Sheet &sheet, const std::string &part)> DrawingOf;
+  std::function<std::optional<std::string>(const Sheet &sheet, const std::string &part)> ChartOf;
+  // What's over the cells read again.
+  void PlaceObjects(Sheet &sheet);
   bool Iterates = false; // Formulas going round in a circle are meant to
   float DigitWidth = 7; // Pixels at 96 to the inch, of the usual font's
 
@@ -469,6 +504,10 @@ std::string Shift(const std::string &formula, int64_t rows, int64_t columns);
 LookChange BuiltInTablePart(const Workbook &book, const std::string &style, const std::string &part);
 
 int32_t Tinted(int32_t colour, double tint);
+// A split's sizes in a file have the headings' in them: Excel's, in points.
+constexpr double SplitHeadingX = 19.5, SplitHeadingY = 15;
+// Turned nearer to lying on its side than not.
+inline bool IsSideways(float degrees) { return (degrees >= 45 && degrees < 135) || (degrees >= 225 && degrees < 315); }
 // "2024-03-05T10:00:00" as Excel counts days.
 double IsoDate(const std::string &text, bool from1904);
 

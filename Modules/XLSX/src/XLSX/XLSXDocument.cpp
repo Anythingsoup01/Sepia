@@ -184,6 +184,8 @@ GridSheet XLSXDocument::GetSheet(uint32_t index) {
   out.UsedColumns = s.UsedColumns;
   out.FrozenRows = s.FrozenRows;
   out.FrozenColumns = s.FrozenColumns;
+  out.SplitX = s.SplitX, out.SplitY = s.SplitY;
+  out.Corner = s.First, out.SplitCorner = s.Last;
   out.Selected = s.Selected;
   out.Merged = s.Merged;
   return out;

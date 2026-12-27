@@ -128,7 +128,9 @@ public:
 // 25: AsGridEdit: changing spreadsheets' cells
 // 26: rows, columns and sheets put in, taken out and moved, and cells copied,
 //     filled, sorted and formatted
-#define DOCUMENT_MODULE_API_VERSION 26
+// 27: what's over spreadsheets' cells: IGrid's GetObjects and ScrollObject,
+//     IGridEdit's objects, charts and SetPanes
+#define DOCUMENT_MODULE_API_VERSION 27
 
 #define DOCUMENT_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
 

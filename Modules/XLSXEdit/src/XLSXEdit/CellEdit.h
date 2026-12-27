@@ -4,6 +4,7 @@
 #include "XLSX/XLSXDocument.h"
 #include "XLSXEdit/Moves.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
@@ -62,6 +63,27 @@ public:
   bool ShowSheet(uint32_t sheet, bool shown, std::string &error) override;
   bool ColourSheet(uint32_t sheet, int32_t colour, std::string &error) override;
 
+  // ObjectEdit.cpp
+  bool SetPanes(uint32_t sheet, uint32_t rows, uint32_t columns, float splitX, float splitY, std::string &error) override;
+  bool PlaceObjects(uint32_t sheet, const std::vector<DocumentCore::GridObject> &objects, bool join, std::string &error) override;
+  bool RemoveObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) override;
+  bool DuplicateObjects(uint32_t sheet, const std::vector<uint32_t> &ids, uint32_t to, double right, double down,
+                        std::vector<uint32_t> &copies, std::string &error) override;
+  bool CopyObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) override;
+  bool PasteObjects(uint32_t sheet, double x, double y, std::vector<uint32_t> &copies, std::string &error) override;
+  std::vector<uint32_t> GetThemeColours() const override;
+  bool OrderObjects(uint32_t sheet, const std::vector<uint32_t> &ids, DocumentCore::ShapeOrder order, std::string &error) override;
+  bool AddObject(uint32_t sheet, const DocumentCore::GridObject &where, const std::string &outline, uint32_t &id, std::string &error) override;
+  bool AddPicture(uint32_t sheet, double x, double y, const std::filesystem::path &file, uint32_t &id, std::string &error) override;
+  bool AddChart(uint32_t sheet, const DocumentCore::GridObject &where, const DocumentCore::GridChart &chart, uint32_t &id, std::string &error) override;
+  DocumentCore::GridChart GuessChart(uint32_t sheet, const CellRange &cells, DocumentCore::ChartType type, std::optional<bool> byRows) override;
+  bool GetChart(uint32_t sheet, uint32_t id, DocumentCore::GridChart &out) override;
+  bool SetChart(uint32_t sheet, uint32_t id, const DocumentCore::GridChart &chart, std::string &error) override;
+  bool SetObjectLook(uint32_t sheet, const std::vector<uint32_t> &ids, const DocumentCore::ShapeLook &look, std::string &error) override;
+  bool SetObjectText(uint32_t sheet, uint32_t id, const std::string &text, std::string &error) override;
+  bool FormatObjectText(uint32_t sheet, const std::vector<uint32_t> &ids, const DocumentCore::TextFormat &format,
+                        std::optional<DocumentCore::TextAlign> align, std::string &error) override;
+
   bool CanUndo() const { return m_Done > 0; }
   bool CanRedo() const { return m_Done < m_Steps.size(); }
   bool Undo();
@@ -108,6 +130,8 @@ public:
   bool SheetsChanged() const;
   // A sheet's tab's colour, if that's other than in the file.
   std::optional<int32_t> TabColourOf(uint32_t sheet) const;
+  // Whether it's frozen or split other than when it was opened.
+  bool PanesChanged(uint32_t sheet) const;
   XLSX::XLSXDocument &Document() const { return m_Document; }
 
 private:
@@ -136,6 +160,8 @@ private:
     std::map<std::string, std::string> NamesBefore, NamesAfter;
     std::vector<XLSX::Pivot> PivotsBefore, PivotsAfter;
     uint32_t ActiveBefore = 0, ActiveAfter = 0;
+    bool Quiet = false;           // No cell of it is other than it was
+    std::vector<uint32_t> Nudged; // Only those placed
   };
   struct Step {
     struct Change {
@@ -235,6 +261,31 @@ private:
   std::string FreeName(const std::string &stem, bool numbered) const;
   std::string FreePart(const std::string &stem) const;
 
+  struct Drawn;
+  struct Held { // An object copied: its anchor, and what that uses
+    DocumentCore::GridObject Where;
+    std::string Xml;
+    std::map<std::string, DOCX::Relationship> Links;
+    std::map<std::string, std::pair<std::string, std::string>> Charts; // By links' ids: a part, and its relationships
+  };
+  bool Hold(uint32_t sheet, const std::vector<uint32_t> &ids, std::vector<Held> &out, std::string &error) const;
+  bool Put(uint32_t sheet, const std::vector<Held> &held, double right, double down, std::vector<uint32_t> &copies, std::string &error);
+  std::vector<Held> m_Held;
+  Drawn DrawingOf(uint32_t sheet) const;
+  bool CheckObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) const;
+  bool ChangeObjects(uint32_t sheet, std::vector<Move> moves);
+  bool EditObjects(uint32_t sheet, const std::vector<uint32_t> &ids, const std::function<void(xmlNode *, uint32_t)> &change, std::string &error);
+  XLSX::Corner CornerAt(uint32_t sheet, double x, double y) const;
+  void PutAnchor(uint32_t sheet, xmlNode *anchor, const DocumentCore::GridObject &where) const;
+  bool AddAnchor(uint32_t sheet, const DocumentCore::GridObject &where, const std::string &content, const std::string &name,
+                 DOCX::Relationships links, uint32_t &id, std::string &error);
+  bool IsStrict() const;
+  std::string FreeIn(const std::string &stem, const std::string &end) const;
+  std::string FreeLink();
+  size_t MovesMade() const { return static_cast<size_t>(std::count_if(m_Log.begin(), m_Log.end(), [](const Move &m) { return !m.IsObject(); })); }
+  std::string ChartPart(uint32_t sheet, uint32_t id) const;
+  std::string ChartXml(uint32_t sheet, const std::string &part) const; // As it is now
+
   struct Clip { // What was copied
     uint32_t Sheet = 0; // Its id
     std::string Name;
@@ -259,6 +310,9 @@ private:
   XLSX::Calculator &m_Calc;
   std::unordered_map<uint32_t, Original> m_Original; // By sheets' ids
   std::vector<std::tuple<uint32_t, std::string, bool, int32_t>> m_SheetsWere;
+  std::map<uint32_t, std::tuple<uint32_t, uint32_t, float, float>> m_PanesWere; // By sheets' ids
+  uint32_t m_NextObject = 1 << 20; // Past any file's own
+  uint32_t m_LastLink = 0;
   std::vector<Move> m_Log;
   std::vector<Step> m_Steps;
   size_t m_Done = 0, m_Saved = 0;

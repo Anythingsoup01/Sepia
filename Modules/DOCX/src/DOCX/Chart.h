@@ -57,6 +57,7 @@ struct Chart {
   std::string NumberFormat = "General"; // The value axis's
   double Min = 0, Max = 0;              // The value axis's, if Fixed*
   bool FixedMin = false, FixedMax = false;
+  std::string XTitle, YTitle; // The axes': the categories' (or X), and the values'
   std::vector<uint32_t> Palette; // The theme's accents
   // Text sizes, in points: the file's, or Word's usual ones.
   float TitleSize = 14, AxisSize = 9, LegendSize = 9, LabelSize = 9;

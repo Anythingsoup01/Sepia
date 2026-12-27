@@ -346,8 +346,30 @@ bool ReadChart(xmlDoc *doc, const Theme &theme, Chart &out) {
     out.LegendAt = at.empty() ? 'r' : at[0];
   }
   // The value axis: its gridlines, scale and number format.
-  for (const char *axis : {"valAx"})
-    if (const xmlNode *ax = Child(plotArea, Ns::C, axis)) {
+  // (A scatter plot has two, the one up its side being the values'.)
+  const xmlNode *values = Child(plotArea, Ns::C, "valAx"), *across = nullptr;
+  for (const char *axis : {"catAx", "dateAx", "serAx"})
+    if (!across)
+      across = Child(plotArea, Ns::C, axis);
+  if (!across)
+    if (const xmlNode *second = Next(values, Ns::C, "valAx")) {
+      const std::string at = ValOf(Child(second, Ns::C, "axPos"));
+      const bool side = at == "l" || at == "r";
+      across = side ? values : second;
+      values = side ? second : values;
+    }
+  auto named = [&](const xmlNode *ax) {
+    const xmlNode *t = ax && !IsTrue(ValOf(Child(ax, Ns::C, "delete"))) ? Child(ax, Ns::C, "title") : nullptr;
+    if (!t)
+      return std::string();
+    const std::vector<std::string> ref = Points(Child(t, Ns::C, "tx"));
+    const std::string text = RichText(Child(t, Ns::C, "tx"));
+    return !text.empty() ? text : !ref.empty() ? ref[0] : std::string("Axis Title");
+  };
+  out.XTitle = named(across);
+  out.YTitle = named(values);
+  for (const xmlNode *ax : {values})
+    if (ax) {
       out.Gridlines = Child(ax, Ns::C, "majorGridlines") != nullptr;
       out.Between = ValOf(Child(ax, Ns::C, "crossBetween")) != "midCat";
       if (const xmlNode *scaling = Child(ax, Ns::C, "scaling")) {
@@ -662,49 +684,55 @@ uint32_t PointColour(const Chart &chart, const ChartPlot &plot,
   return SeriesColour(chart, s, series);
 }
 
+// A pie, or a doughnut: a ring for each series, the first inside.
 void DrawPie(cairo_t *cr, PangoContext *context, const Chart &chart,
              const ChartPlot &plot, double x, double y, double w, double h) {
-  const ChartSeries &s = plot.Series.front();
-  double total = 0;
-  for (double v : s.Values)
-    if (!std::isnan(v) && v > 0)
-      total += v;
-  if (total <= 0)
-    return;
+  const bool ring = plot.Kind == ChartKind::Doughnut;
+  const size_t rings = ring ? plot.Series.size() : 1;
   const double r = std::max(4.0, std::min(w, h) / 2 - 4);
   const double cx = x + w / 2, cy = y + h / 2;
-  double angle = (plot.FirstSlice - 90) * M_PI / 180;
-  for (size_t i = 0; i < s.Values.size(); ++i) {
-    const double v = s.Values[i];
-    if (std::isnan(v) || v <= 0)
+  for (size_t k = 0; k < rings; ++k) {
+    const ChartSeries &s = plot.Series[k];
+    double total = 0;
+    for (double v : s.Values)
+      if (!std::isnan(v) && v > 0)
+        total += v;
+    if (total <= 0)
       continue;
-    const double sweep = v / total * 2 * M_PI;
-    cairo_new_path(cr);
-    if (plot.Kind == ChartKind::Doughnut) {
-      cairo_arc(cr, cx, cy, r, angle, angle + sweep);
-      cairo_arc_negative(cr, cx, cy, r * plot.Hole, angle + sweep, angle);
-    } else {
-      cairo_move_to(cr, cx, cy);
-      cairo_arc(cr, cx, cy, r, angle, angle + sweep);
+    const double hole = ring ? r * plot.Hole : 0, wide = (r - hole) / rings;
+    const double inner = hole + k * wide, outer = inner + wide;
+    double angle = (plot.FirstSlice - 90) * M_PI / 180;
+    for (size_t i = 0; i < s.Values.size(); ++i) {
+      const double v = s.Values[i];
+      if (std::isnan(v) || v <= 0)
+        continue;
+      const double sweep = v / total * 2 * M_PI;
+      cairo_new_path(cr);
+      if (ring) {
+        cairo_arc(cr, cx, cy, outer, angle, angle + sweep);
+        cairo_arc_negative(cr, cx, cy, inner, angle + sweep, angle);
+      } else {
+        cairo_move_to(cr, cx, cy);
+        cairo_arc(cr, cx, cy, r, angle, angle + sweep);
+      }
+      cairo_close_path(cr);
+      SetColour(cr, PointColour(chart, plot, s, k, i));
+      cairo_fill_preserve(cr);
+      SetColour(cr, 0xFFFFFF);
+      cairo_set_line_width(cr, 1.0);
+      cairo_stroke(cr);
+      if (plot.ShowValues || plot.ShowPercent) {
+        const double mid = angle + sweep / 2;
+        const double at = ring ? (inner + outer) / 2 : r * 0.65;
+        const std::string label =
+            plot.ShowPercent ? FormatChartNumber(v / total, "0%")
+                             : FormatChartNumber(v, chart.NumberFormat);
+        Text t(context, label, chart.LabelSize);
+        t.Show(cr, cx + std::cos(mid) * at - t.W / 2,
+               cy + std::sin(mid) * at - t.H / 2, 0xFFFFFF);
+      }
+      angle += sweep;
     }
-    cairo_close_path(cr);
-    SetColour(cr, PointColour(chart, plot, s, 0, i));
-    cairo_fill_preserve(cr);
-    SetColour(cr, 0xFFFFFF);
-    cairo_set_line_width(cr, 1.0);
-    cairo_stroke(cr);
-    if (plot.ShowValues || plot.ShowPercent) {
-      const double mid = angle + sweep / 2;
-      const double at =
-          plot.Kind == ChartKind::Doughnut ? r * (1 + plot.Hole) / 2 : r * 0.65;
-      const std::string label = plot.ShowPercent
-                                    ? FormatChartNumber(v / total, "0%")
-                                    : FormatChartNumber(v, chart.NumberFormat);
-      Text t(context, label, chart.LabelSize);
-      t.Show(cr, cx + std::cos(mid) * at - t.W / 2,
-             cy + std::sin(mid) * at - t.H / 2, 0xFFFFFF);
-    }
-    angle += sweep;
   }
 }
 
@@ -740,6 +768,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     std::string Label;
     uint32_t Colour;
     bool Line;
+    bool Dot = false;
   };
   std::vector<Entry> entries;
   if (chart.Legend) {
@@ -756,8 +785,9 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
           entries.push_back(
               {s.Name.empty() ? "Series" + std::to_string(index + 1) : s.Name,
                SeriesColour(chart, s, index),
-               p.Kind == ChartKind::Line || p.Kind == ChartKind::Scatter ||
-                   p.Kind == ChartKind::Radar});
+               p.Kind == ChartKind::Line || p.Kind == ChartKind::Radar ||
+                   (p.Kind == ChartKind::Scatter && s.Joined),
+               p.Kind == ChartKind::Scatter && !s.Joined});
           ++index;
         }
     }
@@ -774,7 +804,11 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
     }
     auto drawSwatch = [&](const Entry &e, double sx, double sy) {
       SetColour(cr, e.Colour);
-      if (e.Line) {
+      if (e.Dot) {
+        cairo_new_path(cr);
+        cairo_arc(cr, sx + swatch / 2, sy + lineH / 2, 2.75, 0, 2 * M_PI);
+        cairo_fill(cr);
+      } else if (e.Line) {
         cairo_set_line_width(cr, 2);
         cairo_move_to(cr, sx - 2, sy + lineH / 2);
         cairo_line_to(cr, sx + swatch + 2, sy + lineH / 2);
@@ -985,6 +1019,18 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
       Text t(context, c, chart.AxisSize);
       categoryLabelW = std::max(categoryLabelW, t.W);
     }
+  // The axes' own titles, under them and up the side.
+  const std::string &under = horizontal ? chart.YTitle : chart.XTitle, &beside = horizontal ? chart.XTitle : chart.YTitle;
+  std::unique_ptr<Text> underText, besideText;
+  if (!under.empty()) {
+    underText = std::make_unique<Text>(context, under, chart.AxisSize + 1, false, right - left);
+    bottom -= underText->H + 3;
+  }
+  const double besideAt = left;
+  if (!beside.empty()) {
+    besideText = std::make_unique<Text>(context, beside, chart.AxisSize + 1, false, std::max(20.0, bottom - top));
+    left += besideText->H + 4;
+  }
   double tilt = 0;     // Of the labels under an axis, when they're crowded
   size_t eachLabel = 1; // Then only so many of them, if need be
   double plotL = left, plotR = right, plotT = top + valueLabelH / 2,
@@ -1033,6 +1079,16 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
   if (plotR - plotL < 10 || plotB - plotT < 10) {
     cairo_restore(cr);
     return;
+  }
+
+  if (underText)
+    underText->Show(cr, (plotL + plotR) / 2 - (right - besideAt) / 2, bottom + 3);
+  if (besideText) {
+    cairo_save(cr);
+    cairo_translate(cr, besideAt, (plotT + plotB) / 2 + (bottom - top) / 2);
+    cairo_rotate(cr, -M_PI / 2);
+    besideText->Show(cr, 0, 0);
+    cairo_restore(cr);
   }
 
   auto valuePos = [&](double v) {
@@ -1191,7 +1247,9 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
           }
           const double centre =
               horizontal ? plotB - (c + 0.5) * slot : plotL + (c + 0.5) * slot;
-          const double offset = -groupWidth / 2 + si * step + (stacked ? 0 : 0);
+          // (Bars across go up from the first, as the categories do.)
+          const double along = si * step - groupWidth / 2;
+          const double offset = horizontal ? -along - barWidth : along;
           const double a = valuePos(std::clamp(base, scale.Lo, scale.Hi));
           const double b = valuePos(std::clamp(end, scale.Lo, scale.Hi));
           SetColour(cr, PointColour(chart, p, s, firstIndex + si, c));
@@ -1237,8 +1295,7 @@ void DrawChart(cairo_t *cr, PangoContext *context, const Chart &chart, double x,
                         valuePos(std::clamp(stacked ? base[c] : 0.0, scale.Lo,
                                             scale.Hi)));
         cairo_close_path(cr);
-        SetColour(cr, SeriesColour(chart, s, firstIndex + si),
-                  stacked ? 1.0 : 0.85);
+        SetColour(cr, SeriesColour(chart, s, firstIndex + si));
         cairo_fill(cr);
         if (stacked)
           base = top;

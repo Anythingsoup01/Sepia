@@ -2,9 +2,11 @@
 
 #include "DocumentCore/Document.h"
 #include "DocumentCore/FlowText.h"
+#include "DocumentCore/SlideShapes.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -96,6 +98,11 @@ struct GridSheet {
   GridAxis Rows, Columns;
   uint32_t UsedRows = 0, UsedColumns = 0;     // Those with anything in them
   uint32_t FrozenRows = 0, FrozenColumns = 0; // Kept in sight
+  // Or split, in parts that scroll by themselves: how wide the left one is,
+  // and how tall the top one (points at zoom 1, 0 for not split), and the
+  // cell each part starts at.
+  float SplitX = 0, SplitY = 0;
+  CellRef Corner, SplitCorner; // The first part's, and the last's
   CellRange Selected;                         // As it was left
   std::vector<CellRange> Merged;              // Cells joined into one
 };
@@ -119,6 +126,51 @@ struct GridTotals {
 struct GridMatch {
   uint32_t Sheet = 0;
   CellRef Cell;
+};
+
+// Something over the cells that can be picked up: a chart, a picture, a
+// shape, a slicer. A group counts as one.
+struct GridObject {
+  enum Kind : uint8_t { Shape, Line, Picture, Chart, Group, Slicer, Other } Type = Shape;
+  uint32_t Id = 0;  // Its own, on its sheet
+  std::string Name; // As the workbook has it ("Chart 2")
+  // Its box, in points of the sheet, before it's turned about its middle.
+  double X = 0, Y = 0, Width = 0, Height = 0;
+  float Rotation = 0;                // Degrees clockwise
+  bool FlipH = false, FlipV = false; // A line's: as SlideShape's
+  bool KeepsRatio = false; // Resizing keeps its proportions
+  bool Turns = false;      // Can be rotated
+  bool Scrolls = false;    // A slicer with more buttons than it has room for
+  bool CanType = false;    // Has text of its own, or may
+  std::string Text;        // A line for each paragraph
+  FlowStyle TextStyle;     // Its first letter's
+  ShapeLook Look;
+  bool OtherFill = false; // A gradient, picture or pattern: not in Look
+  bool CanFill = false, CanOutline = false;
+};
+
+// A chart over the cells: what's drawn, from which cells ("Sheet1!$B$2:$B$9"),
+// and its look.
+struct GridChart {
+  ChartType Type = ChartType::Column;
+  bool Stacked = false;
+  std::string Title; // Empty for none
+  bool Legend = true;
+  bool Gridlines = true;
+  std::string XTitle, YTitle;     // The axes', empty for none
+  std::optional<double> Min, Max; // Of the values' axis; or as suits them
+  std::string Categories;         // Cells; none for a scatter plot
+  struct Series {
+    std::string Name;    // A cell, or a text of its own
+    std::string Values;  // Cells
+    std::string X;       // A scatter plot's
+    std::optional<uint32_t> Colour; // Or the theme's next
+    std::string Shown;   // What it's called now
+    uint32_t Now = 0;    // The colour it's drawn in now
+    int From = -1;       // Which of the chart's it is; -1 for a new one
+  };
+  std::vector<Series> Data;
+  bool OfPivot = false; // From a pivot table, which says what's in it
 };
 
 class IGrid {
@@ -152,12 +204,18 @@ public:
     size_t Row = 0; // Of those with cells
   };
   virtual bool Find(const std::string &text, bool matchCase, GridSearch &place, std::vector<GridMatch> &found) = 0;
+
+  // What's over a sheet's cells, from the back to the front.
+  virtual std::vector<GridObject> GetObjects(uint32_t sheet) = 0;
+  // Scrolls a slicer's buttons by some points; false if it's at its end.
+  virtual bool ScrollObject(uint32_t sheet, uint32_t id, double by) = 0;
 };
 
 // Where something was changed: shown after it, and after undoing it.
 struct GridChange {
   uint32_t Sheet = 0;
   CellRange Range;
+  bool Objects = false; // Something over the cells, or its panes, and none of them
 };
 
 // A function to put in a formula, for a menu of them.
@@ -232,6 +290,7 @@ public:
   virtual bool SortCells(uint32_t sheet, const CellRange &range, const std::vector<GridSortKey> &keys, std::string &error) = 0;
 
   virtual GridStyle GetStyle(uint32_t sheet, CellRef cell) = 0;
+  virtual std::vector<uint32_t> GetThemeColours() const = 0; // To choose from
   // Whole columns or rows keep it for what's put in them later.
   virtual bool FormatCells(uint32_t sheet, const CellRange &range, const GridFormat &format, std::string &error) = 0;
 
@@ -251,6 +310,41 @@ public:
   virtual bool MoveSheet(uint32_t sheet, uint32_t to, std::string &error) = 0; // To be at that place
   virtual bool ShowSheet(uint32_t sheet, bool shown, std::string &error) = 0;
   virtual bool ColourSheet(uint32_t sheet, int32_t colour, std::string &error) = 0; // 0xRRGGBB, or -1 for none
+
+  // Rows and columns kept in sight; or, with none, the sheet split in parts
+  // so wide and tall (points at zoom 1). All 0 for neither.
+  virtual bool SetPanes(uint32_t sheet, uint32_t rows, uint32_t columns, float splitX, float splitY, std::string &error) = 0;
+
+  // What's over the cells (IGrid::GetObjects). Puts objects where their box,
+  // Rotation, FlipH and FlipV now say; join: part of the last step, if that
+  // placed the same ones (nudging).
+  virtual bool PlaceObjects(uint32_t sheet, const std::vector<GridObject> &objects, bool join, std::string &error) = 0;
+  virtual bool RemoveObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) = 0;
+  // Copies, on any sheet, that much farther right and down.
+  virtual bool DuplicateObjects(uint32_t sheet, const std::vector<uint32_t> &ids, uint32_t to, double right, double down,
+                                std::vector<uint32_t> &copies, std::string &error) = 0;
+  // Or kept, whatever becomes of them, until others are; and put in with the
+  // corner of them all at a place.
+  virtual bool CopyObjects(uint32_t sheet, const std::vector<uint32_t> &ids, std::string &error) = 0;
+  virtual bool PasteObjects(uint32_t sheet, double x, double y, std::vector<uint32_t> &copies, std::string &error) = 0;
+  virtual bool OrderObjects(uint32_t sheet, const std::vector<uint32_t> &ids, ShapeOrder order, std::string &error) = 0;
+  // Each in front of the rest, with id set to its own. A shape's outline is
+  // a DrawingML one, "line", "arrow", or "text" for a text box.
+  virtual bool AddObject(uint32_t sheet, const GridObject &where, const std::string &outline, uint32_t &id, std::string &error) = 0;
+  virtual bool AddPicture(uint32_t sheet, double x, double y, const std::filesystem::path &file, uint32_t &id, std::string &error) = 0;
+  // Of some cells, which GuessChart finds the headings and series in.
+  virtual bool AddChart(uint32_t sheet, const GridObject &where, const GridChart &chart, uint32_t &id, std::string &error) = 0;
+  // byRows: whether each row is a series, or as there seem to be fewer.
+  virtual GridChart GuessChart(uint32_t sheet, const CellRange &cells, ChartType type, std::optional<bool> byRows) = 0;
+  // False if it's not one that can be read. Changing it keeps the rest of
+  // its look, even when it's made another type.
+  virtual bool GetChart(uint32_t sheet, uint32_t id, GridChart &out) = 0;
+  virtual bool SetChart(uint32_t sheet, uint32_t id, const GridChart &chart, std::string &error) = 0;
+  virtual bool SetObjectLook(uint32_t sheet, const std::vector<uint32_t> &ids, const ShapeLook &look, std::string &error) = 0;
+  // Its text, in the look its first letter has; and that look changed.
+  virtual bool SetObjectText(uint32_t sheet, uint32_t id, const std::string &text, std::string &error) = 0;
+  virtual bool FormatObjectText(uint32_t sheet, const std::vector<uint32_t> &ids, const TextFormat &format,
+                                std::optional<TextAlign> align, std::string &error) = 0;
 
   // What a cell is to be chosen from, if it has a list; hasList is set for
   // one that's empty too.

@@ -8,6 +8,7 @@
 
 #include <imgui.h>
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -59,7 +60,7 @@ public:
   void OpenFunctions(); // To look for one, from the bar
 
   // The chosen cells, rows and columns (GridViewArrange.cpp).
-  const DocumentCore::GridStyle &GetStyle() const { return m_Style; }
+  const DocumentCore::GridStyle &GetStyle() const; // Of what's over them, if that's chosen
   void Format(const DocumentCore::GridFormat &format);
   void Copy(bool cut);
   void PasteHeld(DocumentCore::GridPaste what = DocumentCore::GridPaste::All); // Of what was copied
@@ -67,6 +68,28 @@ public:
   void Sort(bool descending);
   void OpenSort(); // By several columns
   void DrawLinesMenu(bool rows);
+
+  // What's over the cells, chosen in place of some (GridViewObjects.cpp).
+  struct Spot {
+    double X = 0, Y = 0; // In points of the sheet
+  };
+  std::vector<DocumentCore::GridObject> GetChosenObjects() const;
+  bool HasChosenObjects() const { return !m_Chosen.empty(); }
+  // The next drag draws one: an outline as IGridEdit::AddObject has them.
+  void DrawNewObject(const std::string &outline);
+  const std::string &GetNewObject() const { return m_NewObject; }
+  void AddPicture(const std::filesystem::path &file);
+  bool AddChart(DocumentCore::ChartType type); // Of the chosen cells
+  void RemoveObjects();
+  void DuplicateObjects(double right = 12, double down = 12);
+  void OrderObjects(DocumentCore::ShapeOrder order);
+  void TurnObjects(float degrees);
+  void SetObjectLook(const DocumentCore::ShapeLook &look);
+  const DocumentCore::GridChart *GetChart(); // The one chosen, or null
+  void SetChart(const DocumentCore::GridChart &chart);
+  void OpenChartData();
+  const std::vector<uint32_t> &GetThemeColours() const { return m_ThemeColours; }
+  void DrawPanesMenu(); // Frozen rows and columns, and splitting
 
   // Everything between the toolbar and the status bar. zoom changes with
   // Ctrl and the wheel; scale is the pixels to a point at zoom 1.
@@ -106,6 +129,10 @@ private:
   struct Sheet {
     DocumentCore::GridSheet Info;
     double X = 0, Y = 0; // Scrolled, in points past what's frozen
+    // Split, the first part's are its own, and the chosen cells are used in
+    // that one or the other.
+    double LeadX = 0, LeadY = 0;
+    bool InLeadX = false, InLeadY = false;
     DocumentCore::CellRef Anchor, Active;
     DocumentCore::CellRange Range;
   };
@@ -144,6 +171,71 @@ private:
     bool NoHints = false;
   };
 
+  // One of the four parts of a sheet that's frozen or split: where it is on
+  // screen, and the sheet's pixel at its corner.
+  struct Pane {
+    ImVec2 Min, Max;
+    int64_t X = 0, Y = 0;
+  };
+  struct ObjectDrag {
+    enum Kind : uint8_t { Move, Resize, Turn, End, New } Type = Move;
+    int Handle = -1;
+    Spot Start, Current;
+    int Pane = 0; // It began in
+    std::vector<DocumentCore::GridObject> Objects; // As they were
+    std::optional<uint32_t> Toggles; // Left out, if it's only a click
+  };
+  struct ObjectText {
+    uint32_t Id = 0;
+    std::string Text, Before;
+    bool Focus = true, Active = false, Starts = true;
+  };
+  static int TypedInObject(ImGuiInputTextCallbackData *data);
+  struct ChartData { // The window it's changed in
+    bool Open = false, Read = false;
+    uint32_t Sheet = 0, Object = 0; // Their ids
+    DocumentCore::GridChart Chart;
+    std::string Min, Max, Error;
+  };
+  void ReadObjects();
+  void ChooseObjects(std::vector<uint32_t> ids);
+  int ObjectAt(Spot p) const;
+  int ObjectHandleAt(Spot p) const;
+  bool ScrollObjectAt(ImVec2 mouse, float wheel);
+  void PlaceObjects(const std::vector<DocumentCore::GridObject> &objects, bool join);
+  void FormatObjects(const DocumentCore::GridFormat &format);
+  bool CopyObjects(bool cut);
+  void PasteObjects();
+  Spot RoomFor(double width, double height) const;
+  std::vector<DocumentCore::GridObject> DraggedObjects() const;
+  void FinishObjectDrag();
+  bool HandleObjectMouse(ImVec2 mouse, bool overCells, bool pressed);
+  bool HandleObjectKeys();
+  void BeginObjectText(uint32_t id, const std::string &typed);
+  bool CommitObjectText();
+  void DrawObjectText();
+  void DrawObjectFrames(ImDrawList *draw, const Pane &pane) const;
+  void DrawObjectMenu();
+  std::vector<std::pair<uint32_t, DocumentCore::CellRange>> CellsOf(const std::string &formula) const;
+  std::string NameOfCells(uint32_t sheet, const DocumentCore::CellRange &range) const;
+  void DrawChartCells(ImDrawList *draw, const std::function<void(const DocumentCore::CellRange &, ImVec2 &, ImVec2 &)> &box);
+  void DrawChartData();
+
+  // Which part a place on screen is in: 1 for the left ones, 2 for the top.
+  int PaneOf(ImVec2 p) const { return (p.x < m_CellsMin.x ? 1 : 0) | (p.y < m_CellsMin.y ? 2 : 0); }
+  Spot PlaceAt(ImVec2 p) const;
+  bool IsSplit(bool rows) const { return (rows ? m_Sheets[m_Sheet].Info.SplitY : m_Sheets[m_Sheet].Info.SplitX) > 0; }
+  // What a split's rows, or columns, are scrolled by in the part in use.
+  double &Scrolled(bool rows) {
+    Sheet &s = Now();
+    return rows ? (IsSplit(true) && s.InLeadY ? s.LeadY : s.Y) : (IsSplit(false) && s.InLeadX ? s.LeadX : s.X);
+  }
+  std::pair<float, float> Room(bool rows) const; // Of that part, on screen
+  void SetPanes(uint32_t rows, uint32_t columns, float splitX, float splitY);
+  void Freeze(uint32_t rows, uint32_t columns);
+  void Split();
+  bool HandleSplit(ImVec2 mouse, bool inside, bool pressed);
+
   Sheet &Now() { return m_Sheets[m_Sheet]; }
   bool BeginTyping(const std::string &text, bool arrows, bool inBar = false);
   void SetText(std::string text, int caret);
@@ -176,7 +268,8 @@ private:
   void ShowLines(bool rows, bool shown);
   void SizeLines(bool rows, uint32_t first, uint32_t last, float size); // 0 fits
   void DrawCellMenu(std::optional<bool> lines); // Of cells, or of whole rows or columns
-  float LineAt(bool rows, uint32_t index) const;
+  // lead: in a split's first part, rather than the one in use.
+  float LineAt(bool rows, uint32_t index, std::optional<bool> lead = {}) const;
   std::optional<uint32_t> EdgeUnder(bool rows, ImVec2 mouse, uint32_t under) const;
   bool NameSheet(uint32_t sheet, const std::string &name);
   void StartNaming(uint32_t sheet);
@@ -184,8 +277,6 @@ private:
   void DrawBar();
   void DrawCells(float &zoom, float unitsPerPoint, float height);
   void DrawTabs();
-  // One of the four parts of a sheet with frozen rows and columns: where
-  // it is on screen, and the sheet's pixel at its corner.
   void DrawPart(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, int64_t y);
   void DrawChosen(ImDrawList *draw, ImVec2 min, ImVec2 max, int64_t x, int64_t y);
   void TakeTiles();
@@ -214,6 +305,9 @@ private:
   float m_Scale = 1, m_LastScale = 0; // Pixels to a point; the one before
   ImVec2 m_CellsMin, m_CellsMax;      // What scrolls, on screen
   ImVec2 m_GridMin;                   // Its corner with what's frozen
+  ImVec2 m_LeadMax;                   // Where that, or a split's first part, ends
+  Pane m_Panes[4];                    // By PaneOf
+  float m_Units = 1;                  // Pixels to a point at zoom 1
 
   bool m_Dragging = false;
   Pick m_Picking = Pick::Cells;
@@ -259,9 +353,26 @@ private:
     uint32_t Index = 0;
     float Grab = 0; // From the edge to the mouse
     float Size = 0; // Now, in points
+    std::optional<bool> Lead = {}; // The part of a split it's in
   };
   std::optional<Sizing> m_Sizing;
   std::optional<DocumentCore::CellRange> m_Filling; // What the handle's been dragged over
+  std::vector<DocumentCore::GridObject> m_Objects; // The sheet's
+  bool m_ObjectsStale = true;
+  std::vector<uint32_t> m_Chosen; // Their ids
+  std::optional<ObjectDrag> m_ObjectDrag;
+  std::optional<ObjectText> m_ObjectText;
+  std::string m_NewObject; // The outline to be drawn
+  std::string m_HeldText;  // The clipboard's, when it was some of them
+  Spot m_HeldAt;
+  uint32_t m_HeldSheet = 0; // Its id
+  std::optional<DocumentCore::GridChart> m_Chart; // The one chosen
+  bool m_ChartRead = false;
+  ChartData m_ChartData;
+  std::vector<uint32_t> m_ThemeColours;
+  mutable DocumentCore::GridStyle m_ObjectStyle;
+  std::optional<int> m_Splitting; // The bars being dragged: 1 across, 2 down
+  std::pair<float, float> m_SplitWas;
   bool m_CanPaste = false; // While the cells' menu is open
   bool m_MenuRows = false; // Which headings' menu is open
   struct SortDialog {

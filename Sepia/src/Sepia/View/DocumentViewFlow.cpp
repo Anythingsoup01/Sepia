@@ -1505,11 +1505,15 @@ void DocumentView::FlowInsertPicture(const std::filesystem::path &file) {
 }
 
 void DocumentView::DrawPictureSection() {
+  if (m_Grid) {
+    DrawGridChartSection();
+    return;
+  }
   if (HasSlides()) {
     // A chart chosen; its size and place are its frame's to drag.
     if (!m_FlowChart)
       return;
-    DrawChartTools();
+    DrawFlowChartTools();
     Widgets::Separator();
     if (Widgets::IconLabelButton(Icons::Trash2, "Delete", "Delete the chart (Delete)"))
       RemoveChosenShapes();
@@ -1520,7 +1524,7 @@ void DocumentView::DrawPictureSection() {
     return;
   }
   if (m_FlowChart) {
-    DrawChartTools();
+    DrawFlowChartTools();
     Widgets::Separator();
   }
   const TextPosition at = std::min(m_FlowCursor->Anchor, m_FlowCursor->Caret);
@@ -1798,9 +1802,9 @@ void DocumentView::FlowSetChart(const DocumentCore::ChartData &data) {
   FlowCaretChanged();
 }
 
-void DocumentView::DrawChartTools() {
+void DocumentView::DrawChartTools(DocumentCore::ChartData chart, const std::function<void(const DocumentCore::ChartData &)> &set,
+                                  const std::function<void()> &edit) {
   using DocumentCore::ChartType;
-  DocumentCore::ChartData chart = *m_FlowChart;
   const char *names[] = {"Column", "Bar", "Line", "Pie", "Area", "Scatter", "Doughnut", "Other"};
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted("Type");
@@ -1811,20 +1815,20 @@ void DocumentView::DrawChartTools() {
       if (ImGui::Selectable(names[i], static_cast<int>(chart.Type) == i) &&
           static_cast<int>(chart.Type) != i) {
         chart.Type = static_cast<ChartType>(i);
-        FlowSetChart(chart);
+        set(chart);
         ImGui::EndCombo();
         return;
       }
     ImGui::EndCombo();
   }
-  ImGui::SetItemTooltip("Another kind of chart (in the default look)");
+  ImGui::SetItemTooltip(m_Grid ? "Another kind of chart" : "Another kind of chart (in the default look)");
   if (chart.Type == ChartType::Column || chart.Type == ChartType::Bar ||
       chart.Type == ChartType::Area) {
     ImGui::SameLine();
     bool stacked = chart.Stacked;
     if (ImGui::Checkbox("Stacked", &stacked)) {
       chart.Stacked = stacked;
-      FlowSetChart(chart);
+      set(chart);
       return;
     }
   }
@@ -1836,19 +1840,45 @@ void DocumentView::DrawChartTools() {
   ImGui::InputTextWithHint("##chart-title", "None", m_ChartTitle, sizeof m_ChartTitle);
   if (ImGui::IsItemDeactivatedAfterEdit() && chart.Title != m_ChartTitle) {
     chart.Title = m_ChartTitle;
-    FlowSetChart(chart);
+    set(chart);
     return;
   }
   ImGui::SameLine();
   bool legend = chart.Legend;
   if (ImGui::Checkbox("Legend", &legend)) {
     chart.Legend = legend;
-    FlowSetChart(chart);
+    set(chart);
     return;
   }
   ImGui::SameLine();
-  if (Widgets::IconLabelButton(Icons::Table, "Edit Data", "The chart's numbers, in a table"))
-    OpenChartEditor();
+  if (Widgets::IconLabelButton(Icons::Table, "Edit Data", m_Grid ? "The cells it's of, its series and its axes" : "The chart's numbers, in a table"))
+    edit();
+}
+
+// The chart chosen in a text, or on a slide.
+void DocumentView::DrawFlowChartTools() {
+  DrawChartTools(*m_FlowChart, [this](const DocumentCore::ChartData &to) { FlowSetChart(to); }, [this] { OpenChartEditor(); });
+}
+
+// The one chosen over a sheet's cells.
+void DocumentView::DrawGridChartSection() {
+  const DocumentCore::GridChart *chart = m_Grid->GetChart();
+  if (!chart)
+    return;
+  if (m_GridChartShown != m_ContentVersion || !ImGui::IsAnyItemActive()) {
+    std::snprintf(m_ChartTitle, sizeof m_ChartTitle, "%s", chart->Title.c_str());
+    m_GridChartShown = m_ContentVersion;
+  }
+  DocumentCore::ChartData shown;
+  shown.Type = chart->Type, shown.Stacked = chart->Stacked, shown.Title = chart->Title, shown.Legend = chart->Legend;
+  DrawChartTools(shown, [&](const DocumentCore::ChartData &to) {
+    DocumentCore::GridChart changed = *chart;
+    changed.Type = to.Type, changed.Stacked = to.Stacked, changed.Title = to.Title, changed.Legend = to.Legend;
+    m_Grid->SetChart(changed);
+  }, [this] { m_Grid->OpenChartData(); });
+  Widgets::Separator();
+  if (Widgets::IconLabelButton(Icons::Trash2, "Delete", "Delete the chart (Delete)"))
+    m_Grid->RemoveObjects();
 }
 
 void DocumentView::OpenChartEditor() {

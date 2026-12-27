@@ -70,15 +70,17 @@ void DocumentView::DrawToolbar() {
         {ToolbarSection::Home, "Home", true},
         {ToolbarSection::Data, "Data", m_Grid != nullptr},
         {ToolbarSection::Insert, "Insert",
-         CanAddItems() || (m_Flow && (HasRichText() || HasSlides()))},
+         CanAddItems() || (m_Flow && (HasRichText() || HasSlides())) || (m_Grid && m_Grid->CanEdit())},
         {ToolbarSection::Table, "Table", m_Flow && m_FlowTable.has_value() && IsWriting()},
-        {ToolbarSection::Picture, m_FlowChart ? "Chart" : "Picture",
-         m_Flow && (m_FlowPicture.has_value() || (HasSlides() && m_FlowChart)) && IsWriting()},
+        {ToolbarSection::Picture, m_FlowChart || m_Grid ? "Chart" : "Picture",
+         (m_Flow && (m_FlowPicture.has_value() || (HasSlides() && m_FlowChart)) && IsWriting()) ||
+             (m_Grid && m_Grid->GetChart())},
         {ToolbarSection::Review, "Review", m_Flow && HasReview() && IsWriting()},
         {ToolbarSection::Comment, "Comment",
          HasTool(EditTool::Highlight) || HasTool(EditTool::Note) ||
              HasTool(EditTool::Underline) || HasTool(EditTool::Rectangle)},
-        {ToolbarSection::Shape, "Shape", m_ShapeChoice.has_value() && IsWriting()},
+        {ToolbarSection::Shape, "Shape",
+         (m_ShapeChoice.has_value() && IsWriting()) || (m_Grid && m_Grid->HasChosenObjects())},
         {ToolbarSection::Pages, HasSlides() ? "Slides" : "Pages", CanEditPages()},
         {ToolbarSection::Redact, "Redact", HasTool(EditTool::RedactArea)},
     };
@@ -142,7 +144,7 @@ void DocumentView::DrawToolbar() {
     Widgets::BeginCentered(m_ToolbarWidths[1]);
     switch (m_Section) {
     case ToolbarSection::Insert:
-      if (HasSlides())
+      if (HasSlides() || m_Grid)
         DrawSlideInsertSection();
       else if (m_Flow)
         DrawFlowInsertSection();
@@ -264,7 +266,10 @@ void DocumentView::DrawGridSection() {
     fill(f);
     m_Grid->Format(f);
   };
-  ImGui::BeginDisabled(!m_Grid->CanEdit());
+  // Something over the cells with no text in it has none to format.
+  const std::vector<DocumentCore::GridObject> objects = m_Grid->GetChosenObjects();
+  const bool typed = std::any_of(objects.begin(), objects.end(), [](const DocumentCore::GridObject &o) { return o.CanType; });
+  ImGui::BeginDisabled(!m_Grid->CanEdit() || (m_Grid->HasChosenObjects() && !typed));
   DrawTextTools({style.Text, [&](const DocumentCore::TextFormat &t) { format([&](GridFormat &f) { f.Text = t; }); },
                  [&] { format([&](GridFormat &f) { f.Clear = true; }); }, "Clear formatting: plain cells, what's in them kept", true});
   Widgets::Separator();
@@ -273,6 +278,8 @@ void DocumentView::DrawGridSection() {
     // (Again, and it's as what's in the cell usually is.)
     format([&](GridFormat &f) { now == align ? void(f.AlignUsual = true) : void(f.Align = align); });
   });
+  ImGui::EndDisabled();
+  ImGui::BeginDisabled(!m_Grid->CanEdit() || m_Grid->HasChosenObjects());
   ImGui::SameLine();
   if (Widgets::IconButton(Icons::ListIndentDecrease, "Decrease indent"))
     format([&](GridFormat &f) { f.Indent = -1; });
@@ -331,11 +338,6 @@ void DocumentView::DrawGridSection() {
 // What's worked out, sorted, put in and taken out.
 void DocumentView::DrawDataSection() {
   ImGui::BeginDisabled(!m_Grid->CanEdit());
-  if (Widgets::IconLabelButton(Icons::Sigma, "Sum",
-                               "Add up the numbers above the cell, or left of it; with several rows chosen, "
-                               "each column under them"))
-    m_Grid->InsertSum();
-  ImGui::SameLine();
   if (Widgets::IconLabelButton(Icons::SquareFunction, "Function", "Look for a function, and put it in the cell"))
     m_Grid->OpenFunctions();
   Widgets::Separator();
@@ -360,6 +362,14 @@ void DocumentView::DrawDataSection() {
     }
     if (rows)
       ImGui::SameLine();
+  }
+  ImGui::SameLine();
+  if (Widgets::IconLabelButton(Icons::TableCellsSplit, "Panes", "Keep rows and columns in sight, or split the sheet in parts that scroll by themselves"))
+    ImGui::OpenPopup("##panes-menu");
+  ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 2.0f), ImGuiCond_Appearing);
+  if (ImGui::BeginPopup("##panes-menu")) {
+    m_Grid->DrawPanesMenu();
+    ImGui::EndPopup();
   }
   Widgets::Separator();
   if (Widgets::IconLabelButton(Icons::Eraser, "Clear", "Empty the chosen cells (Delete)", false, !m_Grid->IsTyping()))

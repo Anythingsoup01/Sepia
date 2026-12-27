@@ -22,9 +22,9 @@ public:
   std::optional<CellRange> Columns(uint32_t first, uint32_t last) const;
   std::optional<uint32_t> Line(uint32_t line, bool rows) const;
   bool Anchor(Corner &from, Corner &to, bool sizes) const;
-  std::string Formula(const std::string &formula, bool follows = false) const { return FormulaNow(m_Log, m_Id, formula, follows); }
+  std::string Formula(const std::string &formula, bool follows = false, size_t since = 0) const { return FormulaNow(m_Log, m_Id, formula, follows, since); }
   bool Rule(std::vector<CellRange> &where, const std::vector<std::string *> &formulas) const;
-  std::string SheetName(std::string name) const; // One a part of its own names
+  std::string SheetName(std::string name, size_t since = 0) const; // One a part of its own names
   bool HasLines(bool rows) const; // Whether any went in or out
   const std::vector<Move> &Log() const { return m_Log; }
   uint32_t Id() const { return m_Id; }
@@ -39,6 +39,8 @@ struct SheetPart {
   std::optional<int32_t> TabColour;   // Set to this, -1 for none
   const std::vector<CellRange> *Merged = nullptr; // Those there are now
   std::set<std::string> TablesGone;   // Relationships
+  std::string Drawing;                // Its drawing's, for one that had none
+  const XLSX::Sheet *Panes = nullptr; // Frozen or split as it is
 };
 std::optional<std::string> SheetAfter(const std::string &xml, const Follower &follower, const SheetPart &how);
 
@@ -51,8 +53,19 @@ struct TablePart {
 std::optional<std::string> TableAfter(const std::string &xml, const Follower &follower, const TablePart &how,
                                       const std::function<bool(xmlNode *column, uint32_t index)> &total);
 
-std::optional<std::string> DrawingAfter(const std::string &xml, const Follower &follower, bool copy);
-std::optional<std::string> ChartAfter(const std::string &xml, const Follower &follower);
+// A sheet's drawing, which it may have none of in its file: null if there
+// still is none. copy: without what there can't be two of.
+struct Drawing : XLSX::DrawingNow {
+  bool Changed = false;
+  std::string Written() const;
+};
+std::unique_ptr<Drawing> DrawingAfter(const std::optional<std::string> &xml, const Follower &follower, bool copy);
+// The relationships an element, and what's in it, names.
+std::set<std::string> LinksIn(const xmlNode *node);
+// An anchor by itself, with the namespaces declared that it's in.
+std::string AnchorXml(const xmlNode *anchor);
+// A chart part of a sheet's, called part.
+std::optional<std::string> ChartAfter(const std::string &xml, const Follower &follower, const std::string &part);
 std::optional<std::string> CommentsAfter(const std::string &xml, const Follower &follower); // Of both kinds
 std::optional<std::string> NotesDrawingAfter(const std::string &vml, const Follower &follower);
 std::optional<std::string> PivotAfter(const std::string &xml, const Follower &follower);

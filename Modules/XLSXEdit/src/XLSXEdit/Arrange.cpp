@@ -42,7 +42,7 @@ bool CellEdit::CopyCells(uint32_t sheet, const CellRange &range, bool cut, std::
   clip->From = from;
   clip->Cut = cut;
   clip->Version = m_Version;
-  clip->Moves = m_Log.size();
+  clip->Moves = MovesMade();
   for (uint32_t r = from.Row0; r <= from.Row1; ++r)
     if (cut || !IsFilteredOut(s, r, from.Column0))
       clip->Rows.push_back(r - from.Row0);
@@ -73,7 +73,7 @@ bool CellEdit::CopyCells(uint32_t sheet, const CellRange &range, bool cut, std::
 }
 
 bool CellEdit::PasteCells(uint32_t sheet, const CellRange &range, GridPaste what, CellRange &pasted, std::string &error) {
-  if (!m_Clip || m_Clip->Moves != m_Log.size()) {
+  if (!m_Clip || m_Clip->Moves != MovesMade()) {
     error = m_Clip ? "Rows, columns or sheets have changed since these cells were copied: copy them again" : "Nothing has been copied";
     return false;
   }

@@ -63,6 +63,19 @@ public:
   CellRef GetEdge(uint32_t sheet, CellRef cell, int rows, int columns) override;
   bool Find(const std::string &text, bool matchCase, GridSearch &place,
             std::vector<DocumentCore::GridMatch> &found) override;
+  std::vector<DocumentCore::GridObject> GetObjects(uint32_t sheet) override;
+  bool ScrollObject(uint32_t sheet, uint32_t id, double by) override;
+
+  // What some cells a chart names have in them, hidden ones left out: false
+  // if it's no cells.
+  struct ChartPoint {
+    std::string Text;
+    double Number = 0; // NaN for none
+    bool IsNumber = false;
+    uint32_t Format = 0;
+  };
+  bool ReadPoints(uint32_t sheet, const std::string &formula, std::vector<ChartPoint> &out);
+  std::vector<Area> CellsNamed(uint32_t sheet, const std::string &formula);
 
 private:
   XLSXDocument();
@@ -153,9 +166,8 @@ private:
   // A chart's numbers, as its cells are now.
   void FollowCells(uint32_t sheet, DOCX::Chart &chart);
   bool ReadHistogram(uint32_t sheet, const xmlNode *root, DOCX::Chart &out);
-  // The cells a formula (or a name in one) is, or none.
-  std::vector<Area> CellsNamed(uint32_t sheet, const std::string &formula);
-  void DrawSlicer(const Canvas &c, const Object &o);
+  void DrawSlicer(const Canvas &c, uint32_t sheet, const Object &o);
+  void DrawHeads(cairo_t *cr, const Object &o);
   void Paginate();
   CellRange Printed(const Sheet &s);
   void PaginateSheet(uint32_t index, const CellRange &area);
@@ -172,6 +184,7 @@ private:
   std::vector<Page> m_Pages;
   std::vector<std::vector<RuleFacts>> m_Facts;
   std::map<std::string, KeptChart> m_Charts;
+  std::map<std::pair<uint32_t, uint32_t>, double> m_Scrolled; // Slicers, by sheets' ids and their own
   std::list<std::pair<std::string, cairo_surface_t *>> m_Pictures;
   PangoFontMap *m_FontMap = nullptr;
   PangoContext *m_Context = nullptr, *m_ChartContext = nullptr;

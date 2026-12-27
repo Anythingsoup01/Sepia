@@ -1,5 +1,7 @@
 #include "XLSXEdit/CellEdit.h"
 
+#include "XLSXEdit/Parts.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -36,19 +38,20 @@ CellEdit::CellEdit(XLSX::XLSXDocument &document) : m_Document(document), m_Book(
     Was(p.Sheet).Cells.try_emplace(KeyOf(p.At), kept);
   }
   for (const Sheet &s : m_Book.Sheets)
-    m_SheetsWere.emplace_back(s.Id, s.Name, s.Hidden, s.TabColour);
+    m_SheetsWere.emplace_back(s.Id, s.Name, s.Hidden, s.TabColour), m_PanesWere[s.Id] = {s.FrozenRows, s.FrozenColumns, s.SplitX, s.SplitY};
   // Charts and what else is over the cells are read from the file's parts.
-  m_Book.FormulaNow = [this](const Sheet &s, const std::string &formula) { return m_Log.empty() ? formula : FormulaNow(m_Log, s.Id, formula, true); };
-  m_Book.AnchorNow = [this](const Sheet &s, Corner &from, Corner &to, bool sizes) {
-    bool there = true;
-    Through(m_Log, s.Id, [&](const Move &move, uint32_t on) { there = there && (on != move.Id || AnchorAfter(move, from, to, sizes)); });
-    return there;
+  m_Book.DrawingOf = [this](const Sheet &s, const std::string &part) -> std::unique_ptr<XLSX::DrawingNow> {
+    return DrawingAfter(part.empty() ? std::nullopt : m_Book.Package.Read(part), Follower(m_Log, s.Id), !s.SavedAs.empty());
+  };
+  m_Book.ChartOf = [this](const Sheet &s, const std::string &part) -> std::optional<std::string> {
+    const auto bytes = m_Log.empty() ? std::nullopt : m_Book.Package.Read(part);
+    return bytes ? ChartAfter(*bytes, Follower(m_Log, s.Id), part) : std::nullopt;
   };
 }
 
 CellEdit::~CellEdit() {
-  m_Book.FormulaNow = nullptr;
-  m_Book.AnchorNow = nullptr;
+  m_Book.DrawingOf = nullptr;
+  m_Book.ChartOf = nullptr;
 }
 
 CellEdit::Original &CellEdit::Was(uint32_t sheet) { return m_Original[m_Book.Sheets[sheet].Id]; }
@@ -67,6 +70,13 @@ std::optional<int32_t> CellEdit::TabColourOf(uint32_t sheet) const {
     if (id == first)
       return colour == s.TabColour ? std::nullopt : std::optional(s.TabColour);
   return s.TabColour < 0 ? std::nullopt : std::optional(s.TabColour);
+}
+
+bool CellEdit::PanesChanged(uint32_t sheet) const {
+  const Sheet &s = m_Book.Sheets[sheet];
+  const auto was = m_PanesWere.find(SourceOf(m_Log, s.Id));
+  return std::tuple(s.FrozenRows, s.FrozenColumns, s.SplitX, s.SplitY) !=
+         (was == m_PanesWere.end() ? std::tuple(0u, 0u, 0.0f, 0.0f) : was->second);
 }
 
 bool CellEdit::SheetsChanged() const {
@@ -265,9 +275,9 @@ void CellEdit::Go(const Step &step, bool forward) {
     Reshape(*moved, false);
   if (moved && moved->What == Shape::Kind::Lines)
     Resite(moved->Sheet);
-  if (moved)
+  if (moved && !moved->Quiet)
     m_Calc.Forget();
-  else
+  else if (!moved)
     for (const Place &p : formulas)
       m_Calc.FormulaChanged(p);
   m_Document.CellsChanged();

@@ -6,7 +6,9 @@
 #include "XLSXEdit/SheetWriter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <tuple>
 
 namespace XLSXEdit {
@@ -71,8 +73,10 @@ bool Follower::Rule(std::vector<CellRange> &where, const std::vector<std::string
   return there;
 }
 
-std::string Follower::SheetName(std::string name) const {
+std::string Follower::SheetName(std::string name, size_t since) const {
   Through(m_Log, m_Id, [&](const Move &move, uint32_t on) {
+    if (static_cast<size_t>(&move - m_Log.data()) < since)
+      return;
     const bool copied = move.What == Move::Kind::CopySheet && on == move.ToId;
     if ((move.What == Move::Kind::Rename || copied) && XLSX::Folded(move.Sheet) == XLSX::Folded(name))
       name = move.Name;
@@ -235,6 +239,68 @@ static void FilterColumns(Tree &tree, xmlNode *filter, const std::function<std::
     else if (*to != was)
       xmlSetProp(f, X("colId"), X(std::to_string(*to))), tree.Changed = true;
     f = next;
+  }
+}
+
+// What a sheet is frozen or split at, if its part says otherwise.
+static void Panes(Tree &tree, xmlNode *root, const XLSX::Sheet &sheet) {
+  xmlNode *view = Mutable(Sub(Sub(root, "sheetViews"), "sheetView"));
+  xmlNode *pane = Mutable(Sub(view, "pane"));
+  const bool frozen = sheet.FrozenRows || sheet.FrozenColumns, split = !frozen && (sheet.SplitX > 0 || sheet.SplitY > 0);
+  auto twips = [](float size, double heading) { return size > 0 ? std::lround((size + heading) * 20) : 0; };
+  const long x = frozen ? long(sheet.FrozenColumns) : twips(sheet.SplitX, XLSX::SplitHeadingX);
+  const long y = frozen ? long(sheet.FrozenRows) : twips(sheet.SplitY, XLSX::SplitHeadingY);
+  const bool was = pane && Text(pane, "state").value_or("split").rfind("frozen", 0) == 0;
+  auto near = [&](const char *name, long now) { return std::fabs(XLSX::Real(pane, name).value_or(0) - double(now)) < 1; };
+  if (!frozen && !split ? !pane : pane && was == frozen && near("xSplit", x) && near("ySplit", y))
+    return;
+  if (!view) {
+    // After what comes before it in a sheet.
+    xmlNode *views = xmlNewNode(root->ns, X("sheetViews"));
+    xmlNode *before = Mutable(Sub(root, "dimension") ? Sub(root, "dimension") : Sub(root, "sheetPr"));
+    if (before)
+      xmlAddNextSibling(before, views);
+    else if (root->children)
+      xmlAddPrevSibling(root->children, views);
+    else
+      xmlAddChild(root, views);
+    view = xmlNewChild(views, root->ns, X("sheetView"), nullptr);
+    xmlSetProp(view, X("workbookViewId"), X("0"));
+  }
+  tree.Changed = true;
+  // Each part has a selection of its own: the last one's is kept.
+  std::string cell = "A1", ranges = "A1";
+  for (const char *name : {"pane", "selection", "pivotSelection"})
+    while (xmlNode *n = Mutable(Sub(view, name))) {
+      if (std::string(name) == "selection")
+        ranges = Text(n, "sqref").value_or("A1"), cell = Text(n, "activeCell").value_or("A1");
+      Remove(n);
+    }
+  xmlNode *const first = view->children;
+  auto add = [&](const char *name) {
+    xmlNode *n = xmlNewNode(root->ns, X(name));
+    return first ? xmlAddPrevSibling(first, n) : xmlAddChild(view, n);
+  };
+  std::vector<const char *> parts{nullptr};
+  if (frozen || split) {
+    pane = add("pane");
+    if (x)
+      xmlSetProp(pane, X("xSplit"), X(std::to_string(x)));
+    if (y)
+      xmlSetProp(pane, X("ySplit"), X(std::to_string(y)));
+    const CellRef at = frozen ? CellRef{sheet.FrozenRows, sheet.FrozenColumns} : sheet.Last;
+    xmlSetProp(pane, X("topLeftCell"), X(DocumentCore::CellName(at)));
+    parts = x && y ? std::vector<const char *>{"topRight", "bottomLeft", "bottomRight"} : x ? std::vector<const char *>{"topRight"} : std::vector<const char *>{"bottomLeft"};
+    xmlSetProp(pane, X("activePane"), X(parts.back()));
+    if (frozen)
+      xmlSetProp(pane, X("state"), X("frozen"));
+  }
+  for (const char *part : parts) {
+    xmlNode *n = add("selection");
+    if (part)
+      xmlSetProp(n, X("pane"), X(part));
+    xmlSetProp(n, X("activeCell"), X(cell));
+    xmlSetProp(n, X("sqref"), X(ranges));
   }
 }
 
@@ -493,6 +559,26 @@ std::optional<std::string> SheetAfter(const std::string &xml, const Follower &fo
   });
   if (xmlNode *list = Mutable(Sub(root, "extLst")); list && !Sub(list, "ext"))
     Remove(list);
+  if (how.Panes)
+    Panes(tree, root, *how.Panes);
+  if (!how.Drawing.empty() && !Sub(root, "drawing")) {
+    const xmlNs *link = nullptr;
+    const std::string space = root->ns && root->ns->href && std::string(reinterpret_cast<const char *>(root->ns->href)).find("purl.oclc.org") != std::string::npos
+                                  ? "http://purl.oclc.org/ooxml/officeDocument/relationships"
+                                  : "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    link = xmlSearchNsByHref(tree.Doc, root, X(space));
+    if (!link || !link->prefix)
+      link = xmlNewNs(root, X(space), X(xmlSearchNs(tree.Doc, root, X("r")) ? "rels" : "r"));
+    xmlNode *drawing = xmlNewNode(root->ns, X("drawing"));
+    xmlSetNsProp(drawing, const_cast<xmlNs *>(link), X("id"), X(how.Drawing));
+    xmlNode *next = nullptr;
+    for (xmlNode *n = root->children; n && !next; n = n->next)
+      for (const char *name : {"legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"})
+        if (Named(n, name))
+          next = n;
+    next ? xmlAddPrevSibling(next, drawing) : xmlAddChild(root, drawing);
+    tree.Changed = true;
+  }
   if (how.Copy)
     if (xmlNode *properties = Mutable(Sub(root, "sheetPr")); properties && Text(properties, "codeName"))
       xmlUnsetProp(properties, X("codeName")), tree.Changed = true;
@@ -660,66 +746,205 @@ std::optional<std::string> TableAfter(const std::string &xml, const Follower &fo
 // ---------------------------------------------------------------------------
 // What's over the cells
 
-std::optional<std::string> DrawingAfter(const std::string &xml, const Follower &follower, bool copy) {
-  Tree tree(xml);
-  xmlNode *root = tree.Root();
-  if (!root)
-    return {};
-  for (xmlNode *a = root->children; a;) {
-    xmlNode *next = a->next;
-    if (a->type != XML_ELEMENT_NODE) {
-      a = next;
-      continue;
-    }
-    bool slicer = false;
-    if (copy)
-      Walk(a, [&](xmlNode *n) { return slicer |= Local(n) == "slicer" || Local(n) == "timeslicer", !slicer; });
-    const xmlNode *from = Sub(a, "from"), *to = Sub(a, "to");
-    auto corner = [&](const xmlNode *n) {
-      auto number = [&](const char *name) { return DOCX::Number(DOCX::TextOf(Sub(n, name))).value_or(0); };
-      return Corner{static_cast<uint32_t>(std::max(0l, number("col"))), static_cast<uint32_t>(std::max(0l, number("row"))), number("colOff"), number("rowOff")};
-    };
-    auto put = [&](const xmlNode *n, const Corner &was, const Corner &now) {
-      if (was.Column != now.Column)
-        SetNumber(Sub(n, "col"), std::to_string(now.Column)), tree.Changed = true;
-      if (was.Row != now.Row)
-        SetNumber(Sub(n, "row"), std::to_string(now.Row)), tree.Changed = true;
-      if (was.X != now.X && Sub(n, "colOff"))
-        SetNumber(Sub(n, "colOff"), std::to_string(now.X)), tree.Changed = true;
-      if (was.Y != now.Y && Sub(n, "rowOff"))
-        SetNumber(Sub(n, "rowOff"), std::to_string(now.Y)), tree.Changed = true;
-    };
-    const std::string moves = Text(a, "editAs").value_or("twoCell");
-    bool there = !slicer;
-    if (from && moves != "absolute" && there) {
-      const Corner start = corner(from), stop = to ? corner(to) : start;
-      Corner startNow = start, stopNow = stop;
-      there = follower.Anchor(startNow, stopNow, to && moves == "twoCell");
-      if (there) {
-        put(from, start, startNow);
-        if (to)
-          put(to, stop, stopNow);
-      }
-    }
-    if (!there)
-      Remove(a), tree.Changed = true;
-    a = next;
-  }
-  Walk(root, [&](xmlNode *n) {
-    if (const auto link = Text(n, "textlink"); link && !link->empty())
-      if (const std::string now = follower.Formula(*link, true); now != *link)
-        xmlSetProp(n, X("textlink"), X(now)), tree.Changed = true;
-    return true;
-  });
-  return tree.Written();
+std::string Drawing::Written() const {
+  xmlChar *text = nullptr;
+  int size = 0;
+  xmlDocDumpMemoryEnc(Doc, &text, &size, "UTF-8");
+  std::string out(text ? reinterpret_cast<const char *>(text) : "", static_cast<size_t>(size));
+  xmlFree(text);
+  return out;
 }
 
-std::optional<std::string> ChartAfter(const std::string &xml, const Follower &follower) {
-  Tree tree(xml);
+std::set<std::string> LinksIn(const xmlNode *node) {
+  std::set<std::string> out;
+  auto of = [&](const xmlNode *n) {
+    for (const xmlAttr *a = n->properties; a; a = a->next)
+      if (a->ns && a->ns->href) {
+        const std::string space = reinterpret_cast<const char *>(a->ns->href);
+        if (space.find("/relationships") != std::string::npos)
+          out.insert(DOCX::TextOf(reinterpret_cast<const xmlNode *>(a)));
+      }
+  };
+  if (!node)
+    return out;
+  of(node);
+  Walk(const_cast<xmlNode *>(node), [&](xmlNode *n) { return of(n), true; });
+  return out;
+}
+
+std::string AnchorXml(const xmlNode *anchor) {
+  xmlDoc *doc = xmlNewDoc(X("1.0"));
+  xmlNode *copy = xmlDocCopyNode(const_cast<xmlNode *>(anchor), doc, 1);
+  xmlDocSetRootElement(doc, copy);
+  // Those declared above it too: a prefix can be named in a value.
+  if (xmlNs **all = xmlGetNsList(anchor->doc, anchor)) {
+    for (xmlNs **n = all; *n; ++n)
+      if ((*n)->prefix && !xmlSearchNs(doc, copy, (*n)->prefix))
+        xmlNewNs(copy, (*n)->href, (*n)->prefix);
+    xmlFree(all);
+  }
+  xmlBuffer *buffer = xmlBufferCreate();
+  xmlNodeDump(buffer, doc, copy, 0, 0);
+  std::string out(reinterpret_cast<const char *>(xmlBufferContent(buffer)), static_cast<size_t>(xmlBufferLength(buffer)));
+  xmlBufferFree(buffer);
+  xmlFreeDoc(doc);
+  return out;
+}
+
+std::unique_ptr<Drawing> DrawingAfter(const std::optional<std::string> &xml, const Follower &follower, bool copy) {
+  auto out = std::make_unique<Drawing>();
+  if (xml)
+    out->Doc = DOCX::Parse(*xml);
+  if (xml && !out->Doc)
+    return nullptr;
+  xmlNode *root = out->Doc ? xmlDocGetRootElement(out->Doc) : nullptr;
+  auto corner = [](const xmlNode *n) {
+    auto number = [&](const char *name) { return DOCX::Number(DOCX::TextOf(Sub(n, name))).value_or(0); };
+    return Corner{static_cast<uint32_t>(std::max(0l, number("col"))), static_cast<uint32_t>(std::max(0l, number("row"))), number("colOff"), number("rowOff")};
+  };
+  // Each anchor, and where it is: written down in it at the end.
+  struct Anchored {
+    xmlNode *Node;
+    uint32_t Key;
+    size_t Since; // What it says is as it was then
+    Corner Start, Stop, From, To;
+    bool Moves, Sizes;
+  };
+  std::vector<Anchored> all;
+  auto anchored = [&](xmlNode *n, uint32_t key, size_t since) {
+    Anchored a{n, key, since, {}, {}, {}, {}, false, false};
+    const xmlNode *from = Sub(n, "from"), *to = Sub(n, "to");
+    const std::string moves = Text(n, "editAs").value_or("twoCell");
+    a.Moves = from && moves != "absolute";
+    a.Sizes = to && moves == "twoCell";
+    if (from)
+      a.Start = a.From = corner(from), a.Stop = a.To = to ? corner(to) : a.Start;
+    return a;
+  };
+  uint32_t key = 0;
+  for (xmlNode *n = root ? root->children : nullptr; n; n = n->next)
+    if (n->type == XML_ELEMENT_NODE)
+      all.push_back(anchored(n, key++, 0));
+  const std::vector<Move> &log = follower.Log();
+  Through(log, follower.Id(), [&](const Move &move, uint32_t on) {
+    if (on != move.Id)
+      return;
+    auto found = std::find_if(all.begin(), all.end(), [&](const Anchored &a) { return a.Key == move.Object; });
+    switch (move.What) {
+    case Move::Kind::Object: {
+      xmlDoc *doc = DOCX::Parse(move.Xml);
+      xmlNode *made = doc ? xmlDocGetRootElement(doc) : nullptr;
+      if (made && !root) {
+        // A sheet's first: a drawing as this one's is written.
+        out->Doc = xmlNewDoc(X("1.0"));
+        out->Doc->standalone = 1;
+        root = xmlNewDocNode(out->Doc, nullptr, X("wsDr"), nullptr);
+        xmlDocSetRootElement(out->Doc, root);
+        if (made->ns)
+          xmlSetNs(root, xmlNewNs(root, made->ns->href, X("xdr")));
+      }
+      if (made) {
+        xmlNode *node = xmlDocCopyNode(made, out->Doc, 1);
+        const size_t since = static_cast<size_t>(&move - log.data()) + 1;
+        if (found != all.end()) {
+          xmlAddPrevSibling(found->Node, node);
+          Remove(found->Node);
+          *found = anchored(node, move.Object, since);
+        } else {
+          xmlAddChild(root, node);
+          all.push_back(anchored(node, move.Object, since));
+        }
+        out->More.insert(move.Links.begin(), move.Links.end());
+        out->Changed = true;
+      }
+      if (doc)
+        xmlFreeDoc(doc);
+      return;
+    }
+    case Move::Kind::ObjectGone:
+      if (found != all.end()) {
+        Remove(found->Node);
+        all.erase(found);
+        out->Changed = true;
+      }
+      return;
+    case Move::Kind::ObjectOrder: {
+      std::vector<Anchored> now;
+      for (uint32_t k : move.Keys)
+        for (const Anchored &a : all)
+          if (a.Key == k)
+            now.push_back(a);
+      for (const Anchored &a : all)
+        if (std::find(move.Keys.begin(), move.Keys.end(), a.Key) == move.Keys.end())
+          now.push_back(a);
+      for (const Anchored &a : now) {
+        xmlUnlinkNode(a.Node);
+        xmlAddChild(root, a.Node);
+      }
+      all = std::move(now);
+      out->Changed = true;
+      return;
+    }
+    default:
+      std::erase_if(all, [&](Anchored &a) {
+        if (!a.Moves || AnchorAfter(move, a.From, a.To, a.Sizes))
+          return false;
+        Remove(a.Node);
+        out->Changed = true;
+        return true;
+      });
+    }
+  });
+  if (!root)
+    return nullptr;
+  auto put = [&](const xmlNode *n, const Corner &was, const Corner &now) {
+    if (was.Column != now.Column)
+      SetNumber(Sub(n, "col"), std::to_string(now.Column)), out->Changed = true;
+    if (was.Row != now.Row)
+      SetNumber(Sub(n, "row"), std::to_string(now.Row)), out->Changed = true;
+    if (was.X != now.X && Sub(n, "colOff"))
+      SetNumber(Sub(n, "colOff"), std::to_string(now.X)), out->Changed = true;
+    if (was.Y != now.Y && Sub(n, "rowOff"))
+      SetNumber(Sub(n, "rowOff"), std::to_string(now.Y)), out->Changed = true;
+  };
+  for (Anchored &a : all) {
+    bool slicer = false;
+    if (copy)
+      Walk(a.Node, [&](xmlNode *n) { return slicer |= Local(n) == "slicer" || Local(n) == "timeslicer", !slicer; });
+    if (slicer) {
+      Remove(a.Node), out->Changed = true;
+      continue;
+    }
+    if (a.Moves) {
+      put(Sub(a.Node, "from"), a.Start, a.From);
+      if (const xmlNode *to = Sub(a.Node, "to"))
+        put(to, a.Stop, a.To);
+    }
+    Walk(a.Node, [&](xmlNode *n) {
+      if (const auto link = Text(n, "textlink"); link && !link->empty())
+        if (const std::string now = follower.Formula(*link, true, a.Since); now != *link)
+          xmlSetProp(n, X("textlink"), X(now)), out->Changed = true;
+      return true;
+    });
+    out->Keys.push_back(a.Key);
+  }
+  return out;
+}
+
+std::optional<std::string> ChartAfter(const std::string &given, const Follower &follower, const std::string &part) {
+  // From what it was last made, if it was.
+  const std::vector<Move> &log = follower.Log();
+  const std::string *xml = &given;
+  size_t since = 0;
+  Through(log, follower.Id(), [&](const Move &move, uint32_t on) {
+    if (move.What == Move::Kind::Chart && on == move.Id && move.Name == part)
+      xml = &move.Xml, since = static_cast<size_t>(&move - log.data()) + 1;
+  });
+  Tree tree(*xml);
   Walk(tree.Root(), [&](xmlNode *n) {
     const std::string name = Local(n);
     if (name == "f") {
-      const std::string was = DOCX::TextOf(n), now = follower.Formula(was, true);
+      const std::string was = DOCX::TextOf(n), now = follower.Formula(was, true, since);
       if (was != now)
         SetText(n, now), tree.Changed = true;
       return false;
@@ -729,14 +954,15 @@ std::optional<std::string> ChartAfter(const std::string &xml, const Follower &fo
         const std::string was = DOCX::TextOf(source);
         const size_t open = was.find(']'), mark = was.rfind('!');
         if (open != std::string::npos && mark != std::string::npos && mark > open)
-          if (const std::string sheet = was.substr(open + 1, mark - open - 1), now = follower.SheetName(sheet); now != sheet)
+          if (const std::string sheet = was.substr(open + 1, mark - open - 1), now = follower.SheetName(sheet, since); now != sheet)
             SetText(Mutable(source), was.substr(0, open + 1) + now + was.substr(mark)), tree.Changed = true;
       }
       return false;
     }
     return true;
   });
-  return tree.Written();
+  auto written = tree.Written();
+  return !written && since ? std::optional(*xml) : written;
 }
 
 std::optional<std::string> CommentsAfter(const std::string &xml, const Follower &follower) {

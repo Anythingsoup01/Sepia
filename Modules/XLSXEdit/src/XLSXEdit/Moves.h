@@ -26,6 +26,11 @@ struct Move {
     DropSheet,
     CopySheet, // As ToId, called Name
     Headings,  // Of the table called Name: Named
+    // What's over the sheet's cells: these name no cells, and move none.
+    Object,      // The one with the key Object is Xml now, or added so
+    ObjectGone,
+    ObjectOrder, // From the back to the front: Keys
+    Chart,       // What's drawn in its chart part called Name is Xml now
   } What = Kind::AddRows;
   uint32_t Id = 0;   // The sheet's
   std::string Sheet; // What it's called then
@@ -38,9 +43,14 @@ struct Move {
   // all if the table is.
   std::vector<std::pair<std::string, std::optional<std::string>>> Named;
   std::string Before, After; // A dropped sheet's neighbours, "" for none
+  uint32_t Object = 0;
+  std::string Xml;           // An anchor of a drawing, or a chart part
+  DOCX::Relationships Links; // That Xml uses, and the drawing's file hasn't
+  std::vector<uint32_t> Keys;
 
   bool IsLines() const { return What <= Kind::DropColumns; }
   bool IsRows() const { return What == Kind::AddRows || What == Kind::DropRows; }
+  bool IsObject() const { return What >= Kind::Object; }
   bool IsDrop() const { return What == Kind::DropRows || What == Kind::DropColumns; }
 };
 
@@ -69,7 +79,10 @@ void Through(const std::vector<Move> &log, uint32_t id, const std::function<void
 // copy's names the copy where it named the sheet).
 // The sheet of the file one is, or was first copied from.
 uint32_t SourceOf(const std::vector<Move> &log, uint32_t id);
-std::string FormulaNow(const std::vector<Move> &log, uint32_t id, std::string formula, bool follows);
+// since: only what's happened from that place of the log on.
+std::string FormulaNow(const std::vector<Move> &log, uint32_t id, std::string formula, bool follows, size_t since = 0);
+// Whether anything but what's over the cells was changed.
+bool HasMoved(const std::vector<Move> &log);
 
 // What names no sheet names this one from now on.
 std::string Qualified(const std::string &formula, const std::string &sheet);

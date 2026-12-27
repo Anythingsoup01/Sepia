@@ -773,7 +773,11 @@ private:
     std::vector<std::vector<std::array<char, 32>>> Values; // [category][series]
   } m_ChartEditor;
   char m_ChartTitle[256] = {};
-  void DrawChartTools();
+  void DrawChartTools(DocumentCore::ChartData chart, const std::function<void(const DocumentCore::ChartData &)> &set,
+                      const std::function<void()> &edit);
+  void DrawFlowChartTools();
+  void DrawGridChartSection();
+  uint64_t m_GridChartShown = ~0ull; // The change its title was last read after
   void DrawChartEditor();
   void OpenChartEditor();
   // On slides: the chosen shape's, if it's a chart (page, shape, version).

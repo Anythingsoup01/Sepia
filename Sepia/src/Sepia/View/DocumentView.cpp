@@ -1267,8 +1267,9 @@ bool DocumentView::EditGrid(const EditFunction &edit, std::string &error) {
     changed = cells->GetStepCount() != before;
     ReadDocumentState();
   }
-  if (changed) {
+  if (changed)
     m_Annotations.ContentEdited();
+  if (ok || changed) { // (One that joined the last isn't another step)
     ++m_ContentVersion;
     m_GridPagesOld = true;
     m_Grid->Refresh();
